@@ -1,3 +1,6 @@
+# Local agent working folder
+.anvilkit/
+
 # Rust build artifacts
 /hub/target/
 **/*.rs.bk
