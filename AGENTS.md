@@ -62,68 +62,23 @@ Don't mutate state outside the working tree without being told to.
 ---
 
 ## Project Commands
-- Toolchain: `mise install` (pinned in `mise.toml`, locked in `mise.lock`; first checkout needs `mise trust`)
-- Full local CI: `mise run ci` (runs `repo:ci`, `hub:ci`, `webext:ci`; CI runs the same tasks)
-- Hub (Rust workspace in `hub/`):
-  - `mise run hub:fmt` / `hub:clippy` / `hub:test` / `hub:audit` / `hub:build`
-  - Coverage gate: `mise run hub:coverage` (90% line coverage via `cargo llvm-cov`). Raise it as tests grow; never lower without recording why.
-- WebExtension (TypeScript + WXT + Vite+ in `extensions/webext/`):
-  - `mise run webext:install` (`pnpm install --frozen-lockfile`)
-  - `mise run webext:check` (`vp check`: Oxfmt, Oxlint, type check)
-  - `mise run webext:test` (`vp test`)
-  - `mise run webext:build` (`wxt build`, Chromium MV3)
-- Run the hub: `cargo run -p surftap -- serve` from `hub/`
-
-## Layout
-- `hub/` is a Cargo workspace. `crates/surftap` is the binary and server
-  library; `crates/surftap-protocol` holds wire types shared with clients. Put
-  new crates under `hub/crates/` and shared dependency versions in
-  `[workspace.dependencies]`.
-- `extensions/webext/` builds every WebExtension target (Chromium, Firefox).
-  `extensions/safari/` is reserved for the Xcode wrapper.
-- `protocol/fixtures/` is the cross-language contract both sides test against.
+- Toolchain: `mise install` (first checkout needs `mise trust`). `mise tasks` lists every task.
+- Full gate: `mise run ci`. CI runs the same `repo:ci`, `hub:ci`, and `webext:ci` tasks.
+- Coverage gate: 90% hub line coverage (`mise run hub:coverage`). Raise it as tests grow; never lower without recording why.
 
 ## Invariants
-- **Permissions stay minimal:** `extensions/webext` requests only `bookmarks`,
-  `storage`, `alarms`, and `notifications` in `0.1.0`. Future capabilities go
-  behind MV3 `optional_permissions`.
-- **No remote code execution:** incoming MCP calls must dispatch strictly into
-  a static, bundled, schema-validated handler table inside the extension.
-- **Strict lease enforcement:** timed unlock leases (`1m`, `5m`, `10m`, `30m`,
-  `1h`) must persist `unlockExpiresAt` in `storage.local` and check
-  `Date.now() < unlockExpiresAt` immediately before every tool call executes.
-- **Cross-language protocol parity:** changes to wire types, target
-  normalization, or bookmark schemas must update `protocol/fixtures/` and pass
-  both `mise run hub:test` and `mise run webext:test`. Both sides reject
-  fixture keys their types do not declare.
-- **Target normalization is ASCII-only:** remove ASCII whitespace, `-`, `_`;
-  lowercase ASCII letters; pass other characters through. Do not add Unicode
-  case folding on one side only.
-- **stdout belongs to protocols:** the hub logs to stderr. `surftap mcp` uses
-  stdout for JSON-RPC.
-- **Health check contract:** keep `GET /healthz` returning HTTP 200 JSON with
-  `{"status":"ok",...}`; Docker `HEALTHCHECK` depends on it.
-- **Tests bind their own `TcpListener`** and pass it to `serve_with_shutdown`;
-  do not call `shutdown_signal()` from tests, since it installs process-wide
-  signal handlers. Use the subprocess pattern in
-  `hub/crates/surftap/tests/cli.rs` for signal-path coverage.
-- **Readiness follows signal registration:** call `shutdown_signal()` before
-  logging that the hub is listening, so an early SIGTERM still shuts down
-  gracefully.
+- **Permissions stay minimal:** `extensions/webext` requests only `bookmarks`, `storage`, `alarms`, and `notifications` in `0.1.0`. Future capabilities go behind MV3 `optional_permissions`.
+- **No remote code execution:** incoming MCP calls dispatch only into a static, bundled, schema-validated handler table inside the extension.
+- **Strict lease enforcement:** timed unlock leases persist `unlockExpiresAt` in `storage.local` and check `Date.now() < unlockExpiresAt` immediately before every tool call executes.
+- **Cross-language protocol parity:** changes to wire types, target normalization, or bookmark schemas update `protocol/fixtures/` and pass both `hub:test` and `webext:test`.
+- **Health check contract:** keep `GET /healthz` returning HTTP 200 JSON with `{"status":"ok",...}`; Docker `HEALTHCHECK` depends on it.
+- **Tests bind their own `TcpListener`** and pass it to `serve_with_shutdown`. Never call `shutdown_signal()` from tests (process-wide handlers); use the subprocess pattern in `hub/crates/surftap/tests/cli.rs` for signal paths.
 
 ## Conventions
-- CI uses SHA-pinned actions with `# vX.Y.Z` comments and digest-pinned Docker
-  base images. Dependabot maintains both, but NOT `mise.toml` (it cannot parse
-  it) or `jdx/mise-action`'s `version:`/`sha256:` inputs: bump those by hand
-  (`mise outdated` lists tools), run `mise lock`, and keep the mise action
-  inputs identical across `ci.yml` and `audit.yml`.
-- Keep the Rust version in step across `mise.toml`, `rust-version` in
-  `hub/Cargo.toml`, and the `rust:` builder tag in `Dockerfile`.
-- The extension uses the project-local `vite-plus` package through pnpm
-  scripts; mise pins Node and pnpm, so CI does not use `setup-vp`. WXT owns
-  `dev` and `build`; Vite+ owns format, lint, type check, and tests.
-- Versioning: `Cargo.toml` and `package.json` stay at `0.0.0` until a release
-  workflow exists. Do not bump by hand.
+- Actions are SHA-pinned and Docker base images digest-pinned; Dependabot maintains both. It cannot update `mise.toml` or the `jdx/mise-action` `version`/`sha256` inputs: bump those by hand, run `mise lock`, and keep the action inputs identical across workflows.
+- Keep the Rust version in step across `mise.toml`, `rust-version` in `hub/Cargo.toml`, and the `Dockerfile` builder tag.
+- The extension runs the project-local `vite-plus` through pnpm scripts; CI does not use `setup-vp` because mise pins Node and pnpm.
+- Versions stay at `0.0.0` until a release workflow exists. Do not bump by hand.
 
 ## AI Artifacts
 Do not commit scratch notes, plans, drafts, or transcripts to the repository. Do not reference local scratch workspaces in any committed file, including source code, comments, docstrings, or documentation. Follow local artifact conventions if the developer's environment provides them; otherwise keep these out of the tree entirely.
