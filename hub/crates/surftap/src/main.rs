@@ -41,7 +41,9 @@ enum Command {
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Logs go to stderr: `surftap mcp` speaks JSON-RPC on stdout.
     tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
@@ -52,8 +54,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Command::Serve { bind, data_dir } => {
             let listener = TcpListener::bind(bind).await?;
             let local_addr = listener.local_addr()?;
+            let shutdown = surftap::shutdown_signal()?;
             info!(%local_addr, ?data_dir, "surftap hub listening");
-            surftap::serve_with_shutdown(listener, shutdown_signal()).await?;
+            surftap::serve_with_shutdown(listener, shutdown).await?;
         }
         Command::Mcp { hub } => {
             eprintln!("surftap mcp bridge to {hub} is not implemented in the initial scaffold yet");
@@ -66,27 +69,4 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     Ok(())
-}
-
-async fn shutdown_signal() {
-    let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
-    };
-
-    #[cfg(unix)]
-    let terminate = async {
-        if let Ok(mut sig) =
-            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-        {
-            sig.recv().await;
-        }
-    };
-
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-
-    tokio::select! {
-        _ = ctrl_c => {},
-        _ = terminate => {},
-    }
 }

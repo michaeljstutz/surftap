@@ -18,7 +18,7 @@ pub enum BookmarkKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BookmarkNode {
     pub id: String,
     pub parent_id: Option<String>,
@@ -74,7 +74,7 @@ impl UnlockDuration {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TargetIdentity {
     pub instance_id: String,
     pub machine: String,
@@ -89,70 +89,16 @@ pub struct TargetIdentity {
     pub capabilities: Vec<String>,
 }
 
-/// Folds case, whitespace, hyphens, and underscores so natural labels like
+/// Removes ASCII whitespace, `-`, and `_`, then lowercases ASCII letters, so
 /// "Mac Mini", "mac-mini", and "macmini" resolve to the same lookup key.
+///
+/// Non-ASCII characters pass through unchanged. The TypeScript twin in
+/// `extensions/webext/src/protocol.ts` must produce identical output; Unicode
+/// case folding differs between Rust and JavaScript, so neither side applies it.
 pub fn normalize_target_key(input: &str) -> String {
     input
-        .trim()
         .chars()
-        .filter(|c| !c.is_whitespace() && *c != '-' && *c != '_')
-        .flat_map(char::to_lowercase)
+        .filter(|c| !c.is_ascii_whitespace() && *c != '-' && *c != '_')
+        .map(|c| c.to_ascii_lowercase())
         .collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct RoutingFixture {
-        normalization_cases: Vec<NormCase>,
-        sample_target: TargetIdentity,
-        unlock_durations: Vec<UnlockDuration>,
-    }
-
-    #[derive(Deserialize)]
-    struct NormCase {
-        input: String,
-        expected: String,
-    }
-
-    #[derive(Deserialize)]
-    #[serde(rename_all = "camelCase")]
-    struct BookmarkFixture {
-        root_bar: BookmarkNode,
-    }
-
-    #[test]
-    fn target_routing_fixture_matches_rust_types() {
-        let raw = include_str!("../../protocol/fixtures/target-routing.json");
-        let fixture: RoutingFixture =
-            serde_json::from_str(raw).expect("target-routing.json must deserialize");
-
-        for case in fixture.normalization_cases {
-            assert_eq!(normalize_target_key(&case.input), case.expected);
-        }
-
-        assert_eq!(fixture.sample_target.slug, "mac-mini/brave/main");
-        assert_eq!(fixture.sample_target.access_mode, AccessMode::Manual);
-        assert_eq!(fixture.unlock_durations.len(), 5);
-        assert_eq!(fixture.unlock_durations[0].as_secs(), 60);
-        assert_eq!(fixture.unlock_durations[4].as_secs(), 3_600);
-    }
-
-    #[test]
-    fn bookmark_node_fixture_matches_rust_types() {
-        let raw = include_str!("../../protocol/fixtures/bookmark-node.json");
-        let fixture: BookmarkFixture =
-            serde_json::from_str(raw).expect("bookmark-node.json must deserialize");
-
-        assert_eq!(fixture.root_bar.role, Some(RootRole::Bar));
-        assert_eq!(fixture.root_bar.kind, BookmarkKind::Folder);
-        let daily = &fixture.root_bar.children.as_ref().unwrap()[0];
-        assert_eq!(daily.path, "/bar/Daily");
-        let leaf = &daily.children.as_ref().unwrap()[0];
-        assert_eq!(leaf.kind, BookmarkKind::Bookmark);
-        assert_eq!(leaf.url.as_deref(), Some("https://example.com/"));
-    }
 }

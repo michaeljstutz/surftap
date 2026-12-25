@@ -4,12 +4,18 @@ services:
       context: .
       dockerfile: Dockerfile
     ports:
+      # Loopback only. The scaffold hub has no authentication; do not expose it
+      # remotely. TLS reverse proxy / Tailscale exposure is planned for 0.1.0
+      # once pairing and bearer tokens exist (see SECURITY.md).
       - "127.0.0.1:47831:47831"
     environment:
       SURFTAP_BIND: "0.0.0.0:47831"
       SURFTAP_DATA_DIR: "/data"
-      # Set SURFTAP_MCP_TOKEN in your environment or secrets manager before exposing behind TLS/Tailscale.
-      SURFTAP_MCP_TOKEN: "${SURFTAP_MCP_TOKEN:-}"
     volumes:
-      - ./data:/data
+      # Named volume: Docker seeds it from the image's /data, owned by the
+      # non-root surftap user (uid 10001). A host bind mount would be root-owned.
+      - surftap-data:/data
     restart: unless-stopped
+
+volumes:
+  surftap-data:

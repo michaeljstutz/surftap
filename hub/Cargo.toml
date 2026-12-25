@@ -1,24 +1,24 @@
-[package]
-name = "surftap"
+# SPDX-License-Identifier: MIT
+
+[workspace]
+members = [
+    "crates/surftap",
+    "crates/surftap-protocol",
+]
+resolver = "3"
+
+[workspace.package]
 version = "0.0.0"
-edition = "2021"
+edition = "2024"
+rust-version = "1.100"
 authors = ["Michael Stutz <michaeljstutz@users.noreply.github.com>"]
-description = "Cross-browser WebExtension and Rust MCP hub for local and remote AI agents."
 license = "MIT"
 repository = "https://github.com/michaeljstutz/surftap"
 readme = "../README.md"
 
-[dependencies]
-axum = { version = "0.8", features = ["ws"] }
-clap = { version = "4", features = ["derive", "env"] }
+[workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net"] }
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-
-[dev-dependencies]
-tower = { version = "0.5", features = ["util"] }
 
 [profile.release]
 lto = "thin"

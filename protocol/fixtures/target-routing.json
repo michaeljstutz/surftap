@@ -1,10 +1,53 @@
 {
   "normalizationCases": [
-    { "input": "Mac Mini", "expected": "macmini" },
-    { "input": "mac-mini", "expected": "macmini" },
-    { "input": "mac_mini", "expected": "macmini" },
-    { "input": "  MAC   MINI  ", "expected": "macmini" },
-    { "input": "workstation/brave/main", "expected": "workstation/brave/main" }
+    {
+      "input": "Mac Mini",
+      "expected": "macmini"
+    },
+    {
+      "input": "mac-mini",
+      "expected": "macmini"
+    },
+    {
+      "input": "mac_mini",
+      "expected": "macmini"
+    },
+    {
+      "input": "  MAC   MINI  ",
+      "expected": "macmini"
+    },
+    {
+      "input": "workstation/brave/main",
+      "expected": "workstation/brave/main"
+    },
+    {
+      "input": "a\tb\nc\fd\re",
+      "expected": "abcde"
+    },
+    {
+      "input": "Büro Mac",
+      "expected": "büromac"
+    },
+    {
+      "input": "ÜBER-MINI",
+      "expected": "Übermini"
+    },
+    {
+      "input": "ΟΔΟΣ",
+      "expected": "ΟΔΟΣ"
+    },
+    {
+      "input": "mac mini",
+      "expected": "mac mini"
+    },
+    {
+      "input": "a\u000bb",
+      "expected": "a\u000bb"
+    },
+    {
+      "input": "a﻿b",
+      "expected": "a﻿b"
+    }
   ],
   "sampleTarget": {
     "instanceId": "0195f2c0-7a1b-7d2e-9f40-0a1b2c3d4e5f",
@@ -13,9 +56,21 @@
     "profile": "main",
     "slug": "mac-mini/brave/main",
     "displayName": "Mac Mini",
-    "aliases": ["mac mini", "macmini", "mini"],
+    "aliases": [
+      "mac mini",
+      "macmini",
+      "mini"
+    ],
     "accessMode": "manual",
-    "capabilities": ["bookmarks"]
+    "capabilities": [
+      "bookmarks"
+    ]
   },
-  "unlockDurations": ["1m", "5m", "10m", "30m", "1h"]
+  "unlockDurations": [
+    "1m",
+    "5m",
+    "10m",
+    "30m",
+    "1h"
+  ]
 }

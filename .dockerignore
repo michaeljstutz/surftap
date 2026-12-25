@@ -2,6 +2,7 @@
 .github/
 .gitignore
 .dockerignore
+.anvilkit/
 Dockerfile
 docker-compose.yml
 README.md
@@ -9,10 +10,16 @@ AGENTS.md
 CLAUDE.md
 SECURITY.md
 LICENSE
-.mise.toml
+mise.toml
+mise.lock
 extensions/
+protocol/
 hub/target/
 data/
+.env
+.env.*
+*.pem
+*.key
 .idea/
 .vscode/
 *.log

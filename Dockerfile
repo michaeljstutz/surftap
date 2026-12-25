@@ -1,19 +1,20 @@
 # syntax=docker/dockerfile:1.7
 
-FROM rust:1.98-bookworm@sha256:9a73a5088750b4c95158ab26629c854c3d6fc4b173cb7bc8079ad252d8ed7bfa AS builder
-WORKDIR /build
-
-COPY hub/Cargo.toml hub/Cargo.lock ./hub/
-COPY hub/src ./hub/src
-COPY protocol ./protocol
-
+# Keep the Rust tag in step with `rust` in mise.toml and `rust-version` in
+# hub/Cargo.toml.
+FROM rust:1.100.1-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS builder
 WORKDIR /build/hub
+
+COPY hub/Cargo.toml hub/Cargo.lock ./
+COPY hub/crates ./crates
 RUN --mount=type=cache,target=/build/hub/target \
     --mount=type=cache,target=/usr/local/cargo/registry \
-    cargo build --release --locked \
+    cargo build --release --locked --bin surftap \
     && cp target/release/surftap /usr/local/bin/surftap
 
 FROM debian:bookworm-slim@sha256:88200866dfff7ea7f5cbcb6ec7c8a701889efe6fe859fe64d6990e4b07ea4171 AS runtime
+# Debian point releases can retire exact package versions; keep the base image
+# digest-pinned and let security updates resolve from the current bookworm repo.
 # hadolint ignore=DL3008
 RUN apt-get update \
     && apt-get install -y --no-install-recommends curl ca-certificates \

@@ -34,9 +34,11 @@ export interface TargetIdentity {
 }
 
 /**
- * Folds case, whitespace, hyphens, and underscores to match `normalize_target_key`
- * in `hub/src/protocol.rs`.
+ * Removes ASCII whitespace, `-`, and `_`, then lowercases ASCII letters.
+ * Non-ASCII characters pass through unchanged. Must match
+ * `normalize_target_key` in `hub/crates/surftap-protocol/src/lib.rs`; Unicode
+ * case folding differs between Rust and JavaScript, so neither side applies it.
  */
 export function normalizeTargetKey(input: string): string {
-  return input.trim().replace(/[\s\-_]+/g, '').toLowerCase();
+  return input.replace(/[ \t\n\f\r_-]/g, '').replace(/[A-Z]/g, (c) => c.toLowerCase());
 }

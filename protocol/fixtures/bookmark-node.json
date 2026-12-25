@@ -31,5 +31,26 @@
         ]
       }
     ]
+  },
+  "rootOther": {
+    "id": "2",
+    "parentId": "0",
+    "index": 1,
+    "kind": "folder",
+    "title": "Other Bookmarks",
+    "role": "other",
+    "path": "/other",
+    "childCount": 1,
+    "children": [
+      {
+        "id": "101",
+        "parentId": "2",
+        "index": 0,
+        "kind": "folder",
+        "title": "Research",
+        "path": "/other/Research",
+        "childCount": 0
+      }
+    ]
   }
 }
