@@ -58,6 +58,7 @@ not write to it yet.
 
 ## Documentation
 
+- [CONTRIBUTING.md](./CONTRIBUTING.md): setup, commit messages, and pull requests
 - [AGENTS.md](./AGENTS.md): guidelines for AI coding agents working in this repo
 - [SECURITY.md](./SECURITY.md): security model and vulnerability reporting
 - [protocol/README.md](./protocol/README.md): wire protocol and golden fixtures

@@ -79,6 +79,7 @@ Don't mutate state outside the working tree without being told to.
 - Keep the Rust version in step across `mise.toml`, `rust-version` in `hub/Cargo.toml`, and the `Dockerfile` builder tag.
 - The extension runs the project-local `vite-plus` through pnpm scripts; CI does not use `setup-vp` because mise pins Node and pnpm.
 - Versions stay at `0.0.0` until a release workflow exists. Do not bump by hand.
+- Commit subjects use Conventional Commit-style prefixes, and pull requests merge with a merge commit (never squash or rebase-merge). See `CONTRIBUTING.md`.
 
 ## AI Artifacts
 Do not commit scratch notes, plans, drafts, or transcripts to the repository. Do not reference local scratch workspaces in any committed file, including source code, comments, docstrings, or documentation. Follow local artifact conventions if the developer's environment provides them; otherwise keep these out of the tree entirely.
