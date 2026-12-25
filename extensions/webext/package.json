@@ -3,20 +3,20 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@12.29.0",
   "scripts": {
     "postinstall": "wxt prepare",
     "dev": "wxt",
-    "dev:firefox": "wxt -b firefox",
+    "dev:firefox": "wxt -b firefox --mv3",
     "build": "wxt build",
-    "build:firefox": "wxt build -b firefox",
-    "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "build:firefox": "wxt build -b firefox --mv3",
+    "check": "vp check",
+    "test": "vp test run"
   },
   "devDependencies": {
-    "@types/node": "~22.15.0",
+    "@types/node": "~26.6.0",
     "typescript": "~5.8.0",
-    "vitest": "~3.2.0",
+    "vite-plus": "~1.11.1",
     "wxt": "~0.20.0"
-  }
+  },
+  "packageManager": "pnpm@12.29.0"
 }
