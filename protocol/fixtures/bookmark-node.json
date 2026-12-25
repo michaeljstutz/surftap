@@ -1,0 +1,35 @@
+{
+  "rootBar": {
+    "id": "1",
+    "parentId": "0",
+    "index": 0,
+    "kind": "folder",
+    "title": "Bookmarks Bar",
+    "role": "bar",
+    "path": "/bar",
+    "childCount": 1,
+    "children": [
+      {
+        "id": "42",
+        "parentId": "1",
+        "index": 0,
+        "kind": "folder",
+        "title": "Daily",
+        "path": "/bar/Daily",
+        "childCount": 1,
+        "children": [
+          {
+            "id": "99",
+            "parentId": "42",
+            "index": 0,
+            "kind": "bookmark",
+            "title": "Example",
+            "url": "https://example.com/",
+            "path": "/bar/Daily/Example",
+            "dateAdded": "2026-12-24T00:00:00Z"
+          }
+        ]
+      }
+    ]
+  }
+}

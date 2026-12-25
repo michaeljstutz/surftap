@@ -1,0 +1,15 @@
+services:
+  surftap:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:47831:47831"
+    environment:
+      SURFTAP_BIND: "0.0.0.0:47831"
+      SURFTAP_DATA_DIR: "/data"
+      # Set SURFTAP_MCP_TOKEN in your environment or secrets manager before exposing behind TLS/Tailscale.
+      SURFTAP_MCP_TOKEN: "${SURFTAP_MCP_TOKEN:-}"
+    volumes:
+      - ./data:/data
+    restart: unless-stopped

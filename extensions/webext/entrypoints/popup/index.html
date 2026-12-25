@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SurfTap</title>
+    <style>
+      body {
+        font-family: system-ui, sans-serif;
+        margin: 0;
+        padding: 12px;
+        width: 280px;
+      }
+      header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        margin-bottom: 12px;
+      }
+      h1 {
+        font-size: 16px;
+        margin: 0;
+      }
+      .status {
+        font-size: 12px;
+        color: #555;
+      }
+      .controls {
+        display: flex;
+        gap: 8px;
+        margin-top: 10px;
+      }
+      button,
+      select {
+        font: inherit;
+        padding: 4px 8px;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>SurfTap</h1>
+      <span id="status" class="status">Locked</span>
+    </header>
+    <p id="target" class="status">Not paired</p>
+    <div class="controls">
+      <select id="duration" aria-label="Unlock duration">
+        <option value="1m">1m</option>
+        <option value="5m" selected>5m</option>
+        <option value="10m">10m</option>
+        <option value="30m">30m</option>
+        <option value="1h">1h</option>
+      </select>
+      <button id="enable-btn" type="button" disabled>Enable</button>
+      <button id="off-btn" type="button" disabled>Off</button>
+    </div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
