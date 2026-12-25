@@ -1,0 +1,45 @@
+# Local agent working folder
+.anvilkit/
+
+# Rust build artifacts
+/hub/target/
+**/*.rs.bk
+*.pdb
+Cargo.lock.bak
+
+# Node / pnpm / WXT
+node_modules/
+extensions/webext/.wxt/
+extensions/webext/.output/
+extensions/webext/dist/
+coverage/
+
+# Local runtime data
+/data/
+
+# IDE / editors
+.idea/
+.vscode/
+*.iml
+*.swp
+*.swo
+
+# Environment / secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Logs
+*.log
+
+# OS
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon?
+._*
+.Spotlight-V100
+.Trashes
+Thumbs.db

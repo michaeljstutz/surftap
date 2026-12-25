@@ -1,0 +1,22 @@
+{
+  "name": "surftap-webext",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "postinstall": "wxt prepare",
+    "dev": "wxt",
+    "dev:firefox": "wxt -b firefox --mv3",
+    "build": "wxt build",
+    "build:firefox": "wxt build -b firefox --mv3",
+    "check": "vp check",
+    "test": "vp test run"
+  },
+  "devDependencies": {
+    "@types/node": "~26.6.0",
+    "typescript": "~5.8.0",
+    "vite-plus": "~1.11.1",
+    "wxt": "~0.20.0"
+  },
+  "packageManager": "pnpm@12.29.0"
+}
