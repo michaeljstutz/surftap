@@ -11,14 +11,18 @@ capabilities to local and remote AI agents under per-extension approval rules.
 
 ```text
 surftap/
-├── .mise.toml                # Pinned Rust, Node, and pnpm versions
+├── mise.toml                 # Pinned toolchain (Rust, Node, pnpm, linters) and CI tasks
+├── mise.lock                 # Locked tool checksums for mise.toml
 ├── Dockerfile                # Multi-stage Rust hub container image
 ├── docker-compose.yml        # Self-hosted multi-machine hub example
 ├── protocol/                 # Shared wire-protocol docs and cross-language golden fixtures
-├── hub/                      # Rust binary (`surftap`): WS/HTTP hub, MCP server, and CLI
+├── hub/                      # Rust workspace
+│   └── crates/
+│       ├── surftap/          # Binary: WS/HTTP hub, MCP server, and CLI
+│       └── surftap-protocol/ # Wire types shared with clients
 └── extensions/
     ├── README.md             # Browser format map
-    ├── webext/               # TypeScript + WXT MV3 WebExtension (Chromium first, Firefox-ready)
+    ├── webext/               # TypeScript + WXT MV3 WebExtension, Vite+ checks (Chromium first, Firefox-ready)
     └── safari/               # Placeholder for future macOS Xcode Swift wrapper
 ```
 
@@ -28,20 +32,15 @@ surftap/
 mise trust
 mise install
 
-# Rust hub
-cd hub
-cargo fmt --all -- --check
-cargo clippy --all-targets -- -D warnings
-cargo test --all-targets
-cargo run -- serve
+# Every check CI runs (repo, hub, webext)
+mise run ci
 
-# WebExtension (Chromium MV3)
-cd ../extensions/webext
-pnpm install
-pnpm typecheck
-pnpm test
-pnpm build
+# Run the hub locally (binds 127.0.0.1:47831)
+cd hub && cargo run -p surftap -- serve
 ```
+
+Individual groups: `mise run hub:ci`, `mise run webext:ci`, `mise run repo:ci`.
+`mise tasks` lists every task.
 
 Load the unpacked build from `extensions/webext/.output/chrome-mv3` in Brave or
 Chrome (`brave://extensions` -> Developer mode -> Load unpacked).
@@ -52,8 +51,10 @@ Chrome (`brave://extensions` -> Developer mode -> Load unpacked).
 docker compose up --build
 ```
 
-The hub listens on port `47831` inside the container, persists state and
-bookmark snapshots under `/data`, and exposes `GET /healthz` for health checks.
+The hub listens on port `47831` inside the container (published on host
+loopback only) and exposes `GET /healthz` for health checks. `/data` is a
+named volume reserved for hub state and bookmark snapshots; the scaffold does
+not write to it yet.
 
 ## Documentation
 

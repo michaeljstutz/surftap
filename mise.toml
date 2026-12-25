@@ -1,0 +1,120 @@
+[settings]
+lockfile = true
+
+[tools]
+# `default` rustup profile is NOT used; mise installs minimal. rustfmt + clippy
+# are needed by the fmt/clippy tasks, llvm-tools-preview by cargo-llvm-cov.
+rust = { version = "1.100.1", components = "rustfmt,clippy,llvm-tools-preview" }
+node = "26.15.1"
+pnpm = "12.29.0"
+"aqua:taiki-e/cargo-llvm-cov" = "0.9.0"
+"aqua:rustsec/rustsec/cargo-audit" = "0.22.2"
+actionlint = "1.7.12"
+gitleaks = "8.30.1"
+trivy = "0.74.0"
+# actionlint shells out to shellcheck for `run:` blocks. Pin it so local
+# workflow linting matches CI.
+shellcheck = "0.11.0"
+
+# Hub (Rust workspace in hub/)
+
+[tasks."hub:fmt"]
+description = "Check Rust formatting"
+dir = "{{config_root}}/hub"
+run = "cargo fmt --all -- --check"
+
+[tasks."hub:clippy"]
+description = "Run Rust lints"
+dir = "{{config_root}}/hub"
+run = "cargo clippy --all-targets --locked -- -D warnings"
+
+[tasks."hub:test"]
+description = "Run all Rust tests"
+dir = "{{config_root}}/hub"
+run = "cargo test --all-targets --locked"
+
+[tasks."hub:coverage"]
+description = "Run Rust tests with the line coverage gate"
+dir = "{{config_root}}/hub"
+run = "cargo llvm-cov --workspace --all-targets --locked --summary-only --fail-under-lines 90"
+
+[tasks."hub:audit"]
+description = "Scan Rust dependencies for security advisories"
+dir = "{{config_root}}/hub"
+run = "cargo audit"
+
+[tasks."hub:build"]
+description = "Build the release binary"
+dir = "{{config_root}}/hub"
+run = "cargo build --release --locked"
+
+[tasks."hub:ci"]
+description = "Run all hub checks"
+run = [
+    { task = "hub:fmt" },
+    { task = "hub:clippy" },
+    { task = "hub:audit" },
+    { task = "hub:coverage" },
+    { task = "hub:build" },
+]
+
+# WebExtension (TypeScript + WXT in extensions/webext/)
+
+[tasks."webext:install"]
+description = "Install extension dependencies from the lockfile"
+dir = "{{config_root}}/extensions/webext"
+run = "pnpm install --frozen-lockfile"
+
+[tasks."webext:check"]
+description = "Format, lint, and type check the extension (Vite+)"
+dir = "{{config_root}}/extensions/webext"
+run = "pnpm check"
+
+[tasks."webext:test"]
+description = "Run extension tests (Vite+)"
+dir = "{{config_root}}/extensions/webext"
+run = "pnpm test"
+
+[tasks."webext:build"]
+description = "Build the Chromium MV3 extension"
+dir = "{{config_root}}/extensions/webext"
+run = "pnpm build"
+
+[tasks."webext:ci"]
+description = "Run all extension checks"
+run = [
+    { task = "webext:install" },
+    { task = "webext:check" },
+    { task = "webext:test" },
+    { task = "webext:build" },
+]
+
+# Repository
+
+[tasks.workflow-lint]
+description = "Lint GitHub Actions workflows"
+run = "actionlint"
+
+[tasks.secret-scan]
+description = "Scan committed history for leaked secrets"
+run = "gitleaks detect --source . --redact --no-banner"
+
+[tasks.security-scan]
+description = "Scan the filesystem for high-severity vulnerabilities and misconfigurations"
+run = "trivy fs --scanners vuln,misconfig --severity HIGH,CRITICAL --exit-code 1 --skip-dirs hub/target --skip-dirs extensions/webext/node_modules --skip-dirs extensions/webext/.output --skip-dirs extensions/webext/.wxt --skip-dirs .git --skip-dirs .anvilkit --no-progress ."
+
+[tasks."repo:ci"]
+description = "Run repository-wide checks"
+run = [
+    { task = "workflow-lint" },
+    { task = "secret-scan" },
+    { task = "security-scan" },
+]
+
+[tasks.ci]
+description = "Run every local CI check"
+run = [
+    { task = "repo:ci" },
+    { task = "hub:ci" },
+    { task = "webext:ci" },
+]

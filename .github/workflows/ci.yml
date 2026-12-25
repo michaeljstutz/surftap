@@ -14,14 +14,41 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Use only the tools each job installs via install_args; do not let
+  # `mise run` install the rest of mise.toml.
+  MISE_AUTO_INSTALL: "false"
 
+# Each job runs the matching `mise run <group>:ci` task, so local and CI checks
+# stay identical. Keep the mise `version` and `sha256` in lockstep across jobs
+# and audit.yml.
 jobs:
+  repo:
+    name: repo (workflows, secrets, security)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # gitleaks scans the full commit history.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install mise
+        uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c  # v4.3.0
+        with:
+          version: 2026.12.10
+          sha256: 9de5b9bcd0b7e06762581ec0294a6b3bca49da30833a63256287a6ef87572470
+          install: true
+          install_args: --locked actionlint shellcheck gitleaks trivy
+          cache: true
+
+      - name: Run repository checks
+        run: mise run repo:ci
+
   hub:
     name: hub (rust)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: hub
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -30,36 +57,27 @@ jobs:
       - name: Install mise
         uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c  # v4.3.0
         with:
-          version: 2026.5.4
+          version: 2026.12.10
+          sha256: 9de5b9bcd0b7e06762581ec0294a6b3bca49da30833a63256287a6ef87572470
           install: true
+          install_args: --locked rust aqua:taiki-e/cargo-llvm-cov aqua:rustsec/rustsec/cargo-audit
           cache: true
 
       - name: Install Rust components
-        run: rustup component add rustfmt clippy
+        run: rustup component add rustfmt clippy llvm-tools-preview
 
       - name: Cargo cache
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6  # v2.9.2
         with:
           workspaces: hub
 
-      - name: Format
-        run: cargo fmt --all -- --check
-
-      - name: Clippy
-        run: cargo clippy --all-targets -- -D warnings
-
-      - name: Test
-        run: cargo test --all-targets --locked
-
-      - name: Build (release)
-        run: cargo build --release --locked
+      - name: Run hub checks
+        run: mise run hub:ci
 
   webext:
     name: extension (webext)
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: extensions/webext
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -68,26 +86,22 @@ jobs:
       - name: Install mise
         uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c  # v4.3.0
         with:
-          version: 2026.5.4
+          version: 2026.12.10
+          sha256: 9de5b9bcd0b7e06762581ec0294a6b3bca49da30833a63256287a6ef87572470
           install: true
+          install_args: --locked node pnpm
           cache: true
 
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Typecheck
-        run: pnpm typecheck
-
-      - name: Test
-        run: pnpm test
-
-      - name: Build (Chromium MV3)
-        run: pnpm build
+      - name: Run extension checks
+        run: mise run webext:ci
 
   docker:
     name: docker build
+    # PR-only amd64 smoke build: proves the Dockerfile still builds without
+    # QEMU. Multi-arch builds arrive with the release/nightly publishing jobs.
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
