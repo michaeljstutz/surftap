@@ -147,6 +147,11 @@ export class Bookmarks {
     return { nodes: start.map((entry) => this.toNode(entry, shape)) };
   }
 
+  /** Every node in tree order, each without `children`, for a snapshot. */
+  flat(): BookmarkNode[] {
+    return this.ordered.map((entry) => this.toNode(entry, SHALLOW));
+  }
+
   getChildren(args: GetChildrenArgs): NodesResult {
     if ((args.folderId == null) === (args.path == null)) {
       throw new InvalidArgs('give exactly one of folderId and path');

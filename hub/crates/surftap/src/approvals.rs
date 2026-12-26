@@ -161,6 +161,17 @@ impl Approvals {
         })
     }
 
+    /// The tool request `id` is for, while it still waits for an answer.
+    pub fn waiting_tool(&self, id: &str) -> Option<String> {
+        let requests = self.requests.lock().unwrap();
+        requests
+            .get(id)
+            .filter(|request| {
+                request.removed_at > Instant::now() && request.outcome.borrow().is_none()
+            })
+            .map(|request| request.tool.clone())
+    }
+
     /// Waits up to `hold` for the answer to `caller`'s request `id`.
     pub async fn wait(&self, id: &str, caller: &str, hold: Duration) -> Waited {
         let (mut outcome, expires_at) = {
@@ -254,8 +265,13 @@ mod tests {
         assert!(approvals.info(&id, "other").is_none());
         assert_eq!(approvals.info(&id, "agent").unwrap().tool, "bookmarks_get");
         assert!(approvals.waiting(&id));
+        assert_eq!(
+            approvals.waiting_tool(&id).as_deref(),
+            Some("bookmarks_get")
+        );
 
         approvals.resolve(&id, Ok(json!(1)));
+        assert!(approvals.waiting_tool(&id).is_none());
         approvals.resolve(&id, Ok(json!(2)));
         assert!(!approvals.waiting(&id));
         assert_ne!(

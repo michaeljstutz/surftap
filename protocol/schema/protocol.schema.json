@@ -331,6 +331,21 @@
         }
       ]
     },
+    "ExportSnapshotArgs": {
+      "description": "`bookmarks_export_snapshot` arguments, after the hub removes `target`.",
+      "type": "object",
+      "properties": {
+        "note": {
+          "description": "Saved with the snapshot to say why it was taken; up to 200 characters.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        }
+      },
+      "additionalProperties": false
+    },
     "ExtensionMessage": {
       "description": "Messages the extension sends. The hub tolerates unknown fields here so a\nnewer extension can add optional fields without a version bump.\n\nNonces, public keys, and signatures are base64url without padding.",
       "oneOf": [
@@ -561,6 +576,34 @@
             "type",
             "access",
             "pendingApprovals"
+          ]
+        },
+        {
+          "description": "Part of a snapshot for the hub to save while a call runs:\nconsecutive pieces of a `SnapshotData` JSON text. After the piece\nwith `last`, the hub answers `snapshot_saved` or `snapshot_failed`\nfor the same `callId`.",
+          "type": "object",
+          "properties": {
+            "callId": {
+              "type": "integer",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0
+            },
+            "data": {
+              "type": "string"
+            },
+            "last": {
+              "type": "boolean"
+            },
+            "type": {
+              "type": "string",
+              "const": "snapshot_part"
+            }
+          },
+          "required": [
+            "type",
+            "callId",
+            "data",
+            "last"
           ]
         },
         {
@@ -864,6 +907,56 @@
           ]
         },
         {
+          "description": "The snapshot sent for this call is saved.",
+          "type": "object",
+          "properties": {
+            "callId": {
+              "type": "integer",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0
+            },
+            "snapshot": {
+              "$ref": "#/$defs/SnapshotResult"
+            },
+            "type": {
+              "type": "string",
+              "const": "snapshot_saved"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "callId",
+            "snapshot"
+          ]
+        },
+        {
+          "description": "The snapshot sent for this call could not be saved; a call that\nchanges bookmarks must not go ahead.",
+          "type": "object",
+          "properties": {
+            "callId": {
+              "type": "integer",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0
+            },
+            "message": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "snapshot_failed"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "callId",
+            "message"
+          ]
+        },
+        {
           "type": "object",
           "properties": {
             "code": {
@@ -1048,6 +1141,54 @@
       },
       "required": [
         "truncated"
+      ]
+    },
+    "SnapshotData": {
+      "description": "What the browser sends the hub to save, before a call changes anything or\nfor `bookmarks_export_snapshot`: every node, flat and in tree order, each\nwithout `children`.",
+      "type": "object",
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BookmarkNode"
+          }
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "nodes"
+      ]
+    },
+    "SnapshotResult": {
+      "description": "A snapshot the hub saved; also the `bookmarks_export_snapshot` result.",
+      "type": "object",
+      "properties": {
+        "bookmarkCount": {
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0
+        },
+        "folderCount": {
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0
+        },
+        "snapshotId": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "snapshotId",
+        "folderCount",
+        "bookmarkCount"
       ]
     },
     "TargetIdentity": {

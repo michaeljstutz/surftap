@@ -3,9 +3,9 @@ use schemars::transform::RecursiveTransform;
 use schemars::{Schema, json_schema};
 
 use crate::{
-    BookmarkNode, Capabilities, ExtensionMessage, GetArgs, GetChildrenArgs, GetTreeArgs,
-    HubMessage, NodesResult, PolicyConfig, SearchArgs, SearchResult, TargetIdentity,
-    UnlockDuration,
+    BookmarkNode, Capabilities, ExportSnapshotArgs, ExtensionMessage, GetArgs, GetChildrenArgs,
+    GetTreeArgs, HubMessage, NodesResult, PolicyConfig, SearchArgs, SearchResult, SnapshotData,
+    SnapshotResult, TargetIdentity, UnlockDuration,
 };
 
 /// JSON Schema for every wire type, committed as
@@ -26,6 +26,9 @@ pub fn protocol_schema() -> Schema {
     generator.subschema_for::<SearchArgs>();
     generator.subschema_for::<NodesResult>();
     generator.subschema_for::<SearchResult>();
+    generator.subschema_for::<ExportSnapshotArgs>();
+    generator.subschema_for::<SnapshotData>();
+    generator.subschema_for::<SnapshotResult>();
     generator.subschema_for::<TargetIdentity>();
     generator.subschema_for::<UnlockDuration>();
     let defs = generator.take_definitions(true);

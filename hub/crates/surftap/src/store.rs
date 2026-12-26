@@ -362,7 +362,7 @@ fn invalid_data(message: String) -> io::Error {
 /// Reads a file that must be a regular file owned by this user with none of
 /// the `forbidden` mode bits. It is opened without following symlinks and
 /// checked through the open descriptor, so the checked file is the one read.
-fn read_private(path: &Path, forbidden: u32) -> io::Result<Vec<u8>> {
+pub(crate) fn read_private(path: &Path, forbidden: u32) -> io::Result<Vec<u8>> {
     use std::io::Read;
     let mut options = fs::OpenOptions::new();
     options.read(true);
@@ -426,12 +426,47 @@ fn check_mode_and_owner(
     Ok(())
 }
 
+/// Whether `path` exists as a real directory (not a symlink) owned by this
+/// user and closed to others; an error if it exists but is not.
+pub(crate) fn check_private_dir(path: &Path) -> io::Result<bool> {
+    let metadata = match fs::symlink_metadata(path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
+        metadata => metadata?,
+    };
+    if !metadata.is_dir() {
+        return Err(permission_denied(format!(
+            "{} must be a directory, not a file or symlink",
+            path.display()
+        )));
+    }
+    check_private(path, &metadata, 0o077)?;
+    Ok(true)
+}
+
+/// Creates `path` as a private directory unless it is one already.
+pub(crate) fn ensure_private_dir(path: &Path) -> io::Result<()> {
+    if !check_private_dir(path)? {
+        create_private_dir(path)?;
+        check_private_dir(path)?;
+    }
+    Ok(())
+}
+
+/// Makes renames and new entries in directory `path` durable.
+pub(crate) fn sync_dir(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    fs::File::open(path)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 fn permission_denied(message: String) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, message)
 }
 
 #[cfg(unix)]
-fn create_private_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     fs::DirBuilder::new()
         .recursive(true)
@@ -440,12 +475,12 @@ fn create_private_dir(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(not(unix))]
-fn create_private_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
     fs::create_dir_all(path)
 }
 
 /// `create_new` so a concurrent first start cannot silently replace a key.
-fn write_private_file(path: &Path, contents: &[u8]) -> io::Result<()> {
+pub(crate) fn write_private_file(path: &Path, contents: &[u8]) -> io::Result<()> {
     let mut options = fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]

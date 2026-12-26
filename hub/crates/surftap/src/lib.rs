@@ -19,6 +19,7 @@ pub mod client;
 mod filter;
 mod mcp;
 mod pairing;
+mod snapshots;
 mod store;
 mod tokens;
 mod web;
@@ -404,6 +405,28 @@ impl Hub {
         })
         .await;
         outcome.unwrap_or(Err(CallError::Timeout))
+    }
+
+    /// Saves the snapshot a browser sent while running a call to `tool`.
+    pub(crate) async fn save_snapshot(
+        &self,
+        instance_id: &str,
+        tool: &str,
+        data: surftap_protocol::SnapshotData,
+    ) -> std::io::Result<surftap_protocol::SnapshotResult> {
+        let (dir, instance_id, tool) = (
+            self.data_dir.clone(),
+            instance_id.to_owned(),
+            tool.to_owned(),
+        );
+        let now_ms = SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        tokio::task::spawn_blocking(move || {
+            snapshots::save(&dir, &instance_id, &tool, data, now_ms)
+        })
+        .await
+        .map_err(std::io::Error::other)?
     }
 
     fn set_status(&self, instance_id: &str, id: u64, access: Access, pending_approvals: u32) {

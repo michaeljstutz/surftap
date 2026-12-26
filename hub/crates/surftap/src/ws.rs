@@ -118,6 +118,8 @@ async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
     let mut approving: HashMap<u32, String> = HashMap::new();
     // Result text received so far for calls answering in parts.
     let mut parts: HashMap<u32, String> = HashMap::new();
+    // Snapshot uploads refused before their last piece arrived.
+    let mut rejected: std::collections::HashSet<u32> = std::collections::HashSet::new();
     // Frees partial results of calls that timed out on an idle connection.
     let mut prune = tokio::time::interval(crate::CALL_TIMEOUT);
     prune.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -130,7 +132,7 @@ async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
                 break;
             }
             _ = prune.tick() => {
-                forget_abandoned(&hub, &mut pending, &mut approving, &mut parts);
+                forget_abandoned(&hub, &mut pending, &mut approving, &mut parts, &mut rejected);
             }
             Some(call) = calls.recv() => {
                 // The caller timed out while the call waited in the queue.
@@ -139,7 +141,7 @@ async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
                 }
                 // Forget calls whose callers gave up, so an extension that
                 // never answers cannot grow the maps.
-                forget_abandoned(&hub, &mut pending, &mut approving, &mut parts);
+                forget_abandoned(&hub, &mut pending, &mut approving, &mut parts, &mut rejected);
                 let call_id = allocate_call_id(
                     |id| pending.contains_key(&id) || approving.contains_key(&id),
                     &mut next_call_id,
@@ -174,6 +176,41 @@ async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
                             || approving.contains_key(&call_id);
                         if let Some(answer) = add_part(&mut parts, live, call_id, &data, last) {
                             finish(&hub, &mut pending, &mut approving, call_id, answer);
+                        }
+                    }
+                    Ok(ExtensionMessage::SnapshotPart { call_id, data, last }) => {
+                        // The rest of an upload already refused: one answer per upload.
+                        if rejected.contains(&call_id) {
+                            if last {
+                                rejected.remove(&call_id);
+                            }
+                            continue;
+                        }
+                        // Only a call still running may save a snapshot.
+                        let tool = match pending.get(&call_id) {
+                            Some(waiting) if !waiting.reply.is_closed() => Some(waiting.tool.clone()),
+                            Some(_) => None,
+                            None => approving.get(&call_id).and_then(|id| hub.approvals.waiting_tool(id)),
+                        };
+                        // A stale call still gets an answer once its last piece arrives.
+                        let answer = if tool.is_some() {
+                            add_part(&mut parts, true, call_id, &data, last)
+                        } else {
+                            parts.remove(&call_id);
+                            last.then_some(Err(CallError::Disconnected))
+                        };
+                        let Some(answer) = answer else {
+                            continue;
+                        };
+                        if answer.is_err() && !last {
+                            rejected.insert(call_id);
+                        }
+                        let reply = match save_snapshot(&hub, &instance_id, tool.as_deref(), answer).await {
+                            Ok(snapshot) => HubMessage::SnapshotSaved { call_id, snapshot },
+                            Err(message) => HubMessage::SnapshotFailed { call_id, message },
+                        };
+                        if send(&mut socket, &reply).await.is_err() {
+                            break;
                         }
                     }
                     Ok(ExtensionMessage::CallError { call_id, code, message }) => {
@@ -251,10 +288,34 @@ fn forget_abandoned(
     pending: &mut HashMap<u32, Waiting>,
     approving: &mut HashMap<u32, String>,
     parts: &mut HashMap<u32, String>,
+    rejected: &mut std::collections::HashSet<u32>,
 ) {
     pending.retain(|_, waiting| !waiting.reply.is_closed());
     approving.retain(|_, id| hub.approvals.waiting(id));
-    parts.retain(|call_id, _| pending.contains_key(call_id) || approving.contains_key(call_id));
+    let live = |call_id: &u32| pending.contains_key(call_id) || approving.contains_key(call_id);
+    parts.retain(|call_id, _| live(call_id));
+    rejected.retain(live);
+}
+
+/// Checks and saves a snapshot sent in parts; the error is for the browser.
+async fn save_snapshot(
+    hub: &Hub,
+    instance_id: &str,
+    tool: Option<&str>,
+    answer: Result<serde_json::Value, CallError>,
+) -> Result<surftap_protocol::SnapshotResult, String> {
+    let tool = tool.ok_or("the call is no longer waiting")?;
+    let value = answer.map_err(|err| match err {
+        CallError::TooLarge => "the snapshot is larger than this connection may send".to_owned(),
+        _ => "the snapshot is not valid JSON".to_owned(),
+    })?;
+    let data = serde_json::from_value(value).map_err(|err| format!("invalid snapshot: {err}"))?;
+    hub.save_snapshot(instance_id, tool, data)
+        .await
+        .map_err(|err| {
+            tracing::warn!(%err, %instance_id, "could not save a snapshot");
+            "the hub could not save the snapshot".to_owned()
+        })
 }
 
 /// Adds one piece of a result sent in parts for a call still `live`.

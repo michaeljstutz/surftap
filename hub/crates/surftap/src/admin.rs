@@ -1,7 +1,7 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::extract::{ConnectInfo, Path, Query, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -11,6 +11,7 @@ use data_encoding::BASE64URL_NOPAD;
 use serde::{Deserialize, Serialize};
 
 use crate::Hub;
+use crate::snapshots::{self, SnapshotSummary, StoredSnapshot};
 use crate::tokens::{CreatedToken, TokenError, TokenSummary};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -104,6 +105,8 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
         .route("/sessions", delete(logout_all))
         .route("/tokens", get(tokens))
         .route("/tokens/{name}", post(create_token).delete(revoke_token))
+        .route("/snapshots", get(snapshots))
+        .route("/snapshots/{id}", get(snapshot))
         .route_layer(middleware::from_fn_with_state(hub, require_admin))
 }
 
@@ -230,6 +233,45 @@ async fn revoke_token(State(hub): State<Arc<Hub>>, Path(name): Path<String>) -> 
         Err(err) => {
             tracing::error!(%err, "could not save tokens");
             (StatusCode::INTERNAL_SERVER_ERROR, "could not save tokens").into_response()
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct SnapshotQuery {
+    target: Option<String>,
+}
+
+async fn snapshots(State(hub): State<Arc<Hub>>, Query(query): Query<SnapshotQuery>) -> Response {
+    let dir = hub.data_dir.clone();
+    let listed =
+        tokio::task::spawn_blocking(move || snapshots::list(&dir, query.target.as_deref())).await;
+    match listed.map_err(std::io::Error::other).and_then(|r| r) {
+        Ok(list) => Json::<Vec<SnapshotSummary>>(list).into_response(),
+        Err(err) => {
+            tracing::error!(%err, "could not list snapshots");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "could not read snapshots",
+            )
+                .into_response()
+        }
+    }
+}
+
+async fn snapshot(State(hub): State<Arc<Hub>>, Path(id): Path<String>) -> Response {
+    let dir = hub.data_dir.clone();
+    let read = tokio::task::spawn_blocking(move || snapshots::read(&dir, &id)).await;
+    match read.map_err(std::io::Error::other).and_then(|r| r) {
+        Ok(Some(snapshot)) => Json::<StoredSnapshot>(snapshot).into_response(),
+        Ok(None) => (StatusCode::NOT_FOUND, "no such snapshot").into_response(),
+        Err(err) => {
+            tracing::error!(%err, "could not read a snapshot");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "could not read the snapshot",
+            )
+                .into_response()
         }
     }
 }

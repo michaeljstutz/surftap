@@ -18,8 +18,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use surftap_protocol::{
-    Access, Capabilities, GetArgs, GetChildrenArgs, GetTreeArgs, NodesResult, SearchArgs,
-    SearchResult,
+    Access, Capabilities, ExportSnapshotArgs, GetArgs, GetChildrenArgs, GetTreeArgs, NodesResult,
+    SearchArgs, SearchResult, SnapshotResult,
 };
 
 use crate::approvals::Waited;
@@ -275,6 +275,23 @@ impl McpServer {
     }
 
     #[tool(
+        description = "Save a snapshot of a browser's whole bookmark tree on the hub, with an optional `note`, and return its `snapshotId` and folder and bookmark counts. The user can list and view snapshots with `surftap snapshots`. Needs the browser's read access, like bookmarks_get_tree."
+    )]
+    async fn bookmarks_export_snapshot(
+        &self,
+        Parameters(args): Parameters<ToolArgs<ExportSnapshotArgs>>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<Json<Targeted<SnapshotResult>>, ErrorData> {
+        self.forward(
+            &parts,
+            "bookmarks_export_snapshot",
+            &args.target,
+            &args.args,
+        )
+        .await
+    }
+
+    #[tool(
         description = "List paired browsers. With `query`, returns ranked candidates and why each matched; it never picks one. If several match, ask the user which they mean. Bookmark tools need the exact `instanceId`."
     )]
     async fn surftap_list_targets(
@@ -437,6 +454,7 @@ fn checked_result(tool: &str, result: serde_json::Value) -> Result<serde_json::V
             via::<NodesResult>(result)
         }
         "bookmarks_search" => via::<SearchResult>(result),
+        "bookmarks_export_snapshot" => via::<SnapshotResult>(result),
         _ => Err(format!("no result type for {tool}")),
     }
 }

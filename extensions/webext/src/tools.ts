@@ -4,7 +4,7 @@
 import { browser } from 'wxt/browser';
 import { AccessDenied, describeAccess, loadAccess, requireAccess, unlock } from './access';
 import { Bookmarks, type TreeNode } from './bookmarks';
-import type { Dispatch, ToolCall } from './connection';
+import type { Dispatch, SaveSnapshot, ToolCall } from './connection';
 import { InvalidArgs, ToolError } from './errors';
 import type { Prompts } from './prompts';
 import type { Capabilities, Capability, UnlockDuration } from './protocol';
@@ -21,8 +21,15 @@ export interface Tool {
   capability?: Capability;
   /** Throws `InvalidArgs` for bad arguments, before the gate can prompt. */
   check?(args: unknown): void;
-  run(args: unknown): Promise<unknown>;
+  run(args: unknown, context: ToolContext): Promise<unknown>;
 }
+
+export interface ToolContext {
+  saveSnapshot: SaveSnapshot;
+}
+
+const noSnapshots: SaveSnapshot = () =>
+  Promise.reject(new ToolError('internal', 'snapshots need a hub connection'));
 
 export interface DispatchDeps {
   /** `approved`: the user approved this call in the browser. */
@@ -36,7 +43,7 @@ export interface DispatchDeps {
 
 /** Builds the dispatcher over `tools`, so tests can supply fakes. */
 export function createDispatch(tools: ReadonlyMap<string, Tool>, deps: DispatchDeps): Dispatch {
-  return async (call, onPending) => {
+  return async (call, onPending, saveSnapshot = noSnapshots) => {
     const { callId } = call;
     const tool = tools.get(call.tool);
     if (!tool) {
@@ -50,7 +57,7 @@ export function createDispatch(tools: ReadonlyMap<string, Tool>, deps: DispatchD
     const run = async () => {
       const ended = deps.started?.(call);
       try {
-        return await tool.run(call.args);
+        return await tool.run(call.args, { saveSnapshot });
       } finally {
         ended?.();
       }
@@ -161,6 +168,18 @@ export function bundledTools(getTree: GetTree = browserTree): Map<string, Tool> 
     ['bookmarks_get_children', read(validate.GetChildrenArgs, (b, args) => b.getChildren(args))],
     ['bookmarks_get', read(validate.GetArgs, (b, args) => b.get(args))],
     ['bookmarks_search', read(validate.SearchArgs, (b, args) => b.search(args))],
+    [
+      'bookmarks_export_snapshot',
+      {
+        capability: 'read',
+        check: (args) => parse(validate.ExportSnapshotArgs, args),
+        run: async (args, { saveSnapshot }) => {
+          const { note } = parse(validate.ExportSnapshotArgs, args);
+          const nodes = new Bookmarks(await getTree()).flat();
+          return saveSnapshot(note == null ? { nodes } : { note, nodes });
+        },
+      },
+    ],
   ]);
 }
 

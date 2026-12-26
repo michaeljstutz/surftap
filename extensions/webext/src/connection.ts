@@ -12,17 +12,26 @@ import {
   type ExtensionMessage,
   type ExtensionMeta,
   type HubMessage,
+  type SnapshotData,
+  type SnapshotResult,
 } from './protocol';
+import { ToolError } from './errors';
 
 export type ToolCall = Extract<HubMessage, { type: 'call' }>;
 export type StatusMessage = Extract<ExtensionMessage, { type: 'status' }>;
 /** A call is waiting for the user; its answer follows on the same call ID. */
 export type OnPending = (pending: { requestId: string; expiresAt: string }) => void;
+/** Sends a snapshot to the hub for this call; rejects if it was not saved. */
+export type SaveSnapshot = (data: SnapshotData) => Promise<SnapshotResult>;
 /**
  * Runs a tool call; resolves to `call_result` or `call_error`, never
  * rejects. Calls `onPending` first if the call waits for approval.
  */
-export type Dispatch = (call: ToolCall, onPending: OnPending) => Promise<ExtensionMessage>;
+export type Dispatch = (
+  call: ToolCall,
+  onPending: OnPending,
+  saveSnapshot?: SaveSnapshot,
+) => Promise<ExtensionMessage>;
 
 /** How long to wait for `pong` before treating the socket as dead. */
 export const PONG_TIMEOUT_MS = 10_000;
@@ -62,6 +71,11 @@ export class Connection {
   /** The channel once the handshake completed. */
   private ready: Channel | undefined;
   private statusQueue: Promise<void> = Promise.resolve();
+  /** Calls waiting for the hub to save their snapshot, by call ID. */
+  private readonly snapshots = new Map<
+    number,
+    { resolve(result: SnapshotResult): void; reject(error: Error): void }
+  >();
   private readonly stopping = new AbortController();
   private wake: (() => void) | undefined;
 
@@ -197,6 +211,12 @@ export class Connection {
       this.channel = undefined;
       this.ready = undefined;
       channel.close();
+      for (const waiter of this.snapshots.values()) {
+        waiter.reject(
+          new ToolError('internal', 'the hub connection closed before the snapshot was saved'),
+        );
+      }
+      this.snapshots.clear();
       this.options.onClosed?.();
     }
   }
@@ -224,6 +244,16 @@ export class Connection {
         void this.runCall(channel, message);
         continue;
       }
+      if (message.type === 'snapshot_saved' || message.type === 'snapshot_failed') {
+        const waiter = this.snapshots.get(message.callId);
+        this.snapshots.delete(message.callId);
+        if (message.type === 'snapshot_saved') {
+          waiter?.resolve(message.snapshot);
+        } else {
+          waiter?.reject(new ToolError('internal', `snapshot not saved: ${message.message}`));
+        }
+        continue;
+      }
       // Besides calls, only `pong` is expected; anything else fails the session.
       expectMessage(message, 'pong');
       pongDeadline = undefined;
@@ -231,12 +261,37 @@ export class Connection {
   }
 
   private async runCall(channel: Channel, call: ToolCall): Promise<void> {
-    const reply = await this.options.dispatch(call, ({ requestId, expiresAt }) => {
-      trySend(channel, { type: 'call_pending', callId: call.callId, requestId, expiresAt });
-    });
+    const reply = await this.options.dispatch(
+      call,
+      ({ requestId, expiresAt }) => {
+        trySend(channel, { type: 'call_pending', callId: call.callId, requestId, expiresAt });
+      },
+      (data) => this.saveSnapshot(channel, call.callId, data),
+    );
     for (const message of splitReply(reply)) {
       trySend(channel, message);
     }
+  }
+
+  private saveSnapshot(
+    channel: Channel,
+    callId: number,
+    data: SnapshotData,
+  ): Promise<SnapshotResult> {
+    if (this.ready !== channel || this.snapshots.has(callId)) {
+      return Promise.reject(new ToolError('internal', 'cannot send a snapshot now'));
+    }
+    return new Promise<SnapshotResult>((resolve, reject) => {
+      this.snapshots.set(callId, { resolve, reject });
+      try {
+        for (const piece of splitText(JSON.stringify(data))) {
+          channel.send({ type: 'snapshot_part', callId, ...piece });
+        }
+      } catch {
+        this.snapshots.delete(callId);
+        reject(new ToolError('internal', 'the hub connection closed before the snapshot was sent'));
+      }
+    });
   }
 
   private sleep(ms: number): Promise<void> {
@@ -276,20 +331,24 @@ export function splitReply(reply: ExtensionMessage): ExtensionMessage[] {
   if (text.length <= PART_UNITS) {
     return [reply];
   }
-  const parts: ExtensionMessage[] = [];
-  for (let start = 0; start < text.length;) {
+  return splitText(text).map((piece) => ({
+    type: 'call_result_part',
+    callId: reply.callId,
+    ...piece,
+  }));
+}
+
+/** Pieces of `text` of at most `PART_UNITS`, never splitting a surrogate pair. */
+function splitText(text: string): { data: string; last: boolean }[] {
+  const pieces: { data: string; last: boolean }[] = [];
+  let start = 0;
+  do {
     let end = Math.min(start + PART_UNITS, text.length);
-    // Never split a surrogate pair across pieces.
     if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]!)) {
       end--;
     }
-    parts.push({
-      type: 'call_result_part',
-      callId: reply.callId,
-      data: text.slice(start, end),
-      last: end === text.length,
-    });
+    pieces.push({ data: text.slice(start, end), last: end === text.length });
     start = end;
-  }
-  return parts;
+  } while (start < text.length);
+  return pieces;
 }

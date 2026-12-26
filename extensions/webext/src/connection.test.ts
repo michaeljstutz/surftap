@@ -307,6 +307,71 @@ describe('Connection', () => {
     await until(() => closed === 1);
   });
 
+  it('sends snapshots in parts and waits for the hub to save them', async () => {
+    const hub = await fakeHub(['ok']);
+    const results: unknown[] = [];
+    const connection = new Connection({
+      connect: hub.connect,
+      hub: hub.pinned,
+      keyPair: hub.extKeys,
+      meta: async () => META,
+      dispatch: async (call, _onPending, saveSnapshot) => {
+        try {
+          results.push(await saveSnapshot!({ note: 'x'.repeat(PART_UNITS), nodes: [] }));
+        } catch (error) {
+          results.push((error as Error).message);
+        }
+        return { type: 'call_result', callId: call.callId, result: null };
+      },
+      onStatus: () => {},
+      pingIntervalMs: 1000,
+    });
+    connection.ensure();
+    await until(() => hub.channels[0]?.sent.some((m) => m.type === 'auth') ?? false);
+    const channel = hub.channels[0]!;
+    await until(() => connection['ready'] !== undefined);
+    const call = (callId: number) =>
+      channel.push({
+        type: 'call',
+        callId,
+        tool: 't',
+        caller: 'agent',
+        callerId: 'tok_a',
+        args: {},
+      });
+
+    call(1);
+    await until(() => channel.sent.some((m) => m.type === 'snapshot_part' && m.last));
+    const parts = channel.sent.filter((m) => m.type === 'snapshot_part');
+    expect(parts.length).toBe(2);
+    expect(JSON.parse(parts.map((m) => (m as { data: string }).data).join(''))).toMatchObject({
+      nodes: [],
+    });
+    channel.push({
+      type: 'snapshot_saved',
+      callId: 1,
+      snapshot: { snapshotId: 'snap_1', folderCount: 0, bookmarkCount: 0 },
+    });
+    await until(() => results.length === 1);
+    expect(results[0]).toEqual({ snapshotId: 'snap_1', folderCount: 0, bookmarkCount: 0 });
+
+    call(2);
+    await until(
+      () => channel.sent.filter((m) => m.type === 'snapshot_part' && m.last).length === 2,
+    );
+    channel.push({ type: 'snapshot_failed', callId: 2, message: 'disk full' });
+    await until(() => results.length === 2);
+    expect(results[1]).toBe('snapshot not saved: disk full');
+
+    call(3);
+    await until(
+      () => channel.sent.filter((m) => m.type === 'snapshot_part' && m.last).length === 3,
+    );
+    connection.stop();
+    await until(() => results.length === 3);
+    expect(results[2]).toMatch(/connection closed/);
+  });
+
   it('sends status reports in the order they were asked for', async () => {
     const hub = await fakeHub(['ok']);
     const releases: (() => void)[] = [];

@@ -84,6 +84,12 @@ export type ExtensionMessage =
     }
   | {
       callId: number;
+      data: string;
+      last: boolean;
+      type: "snapshot_part";
+    }
+  | {
+      callId: number;
       code: ToolErrorCode;
       message: string;
       type: "call_error";
@@ -142,6 +148,16 @@ export type HubMessage =
       callerId: string;
       tool: string;
       type: "call";
+    }
+  | {
+      callId: number;
+      snapshot: SnapshotResult;
+      type: "snapshot_saved";
+    }
+  | {
+      callId: number;
+      message: string;
+      type: "snapshot_failed";
     }
   | {
       code: ErrorCode;
@@ -249,6 +265,15 @@ export interface DuplicateGroup {
   url: string;
 }
 /**
+ * `bookmarks_export_snapshot` arguments, after the hub removes `target`.
+ */
+export interface ExportSnapshotArgs {
+  /**
+   * Saved with the snapshot to say why it was taken; up to 200 characters.
+   */
+  note?: string | null;
+}
+/**
  * Self-reported and informational only; never grants access.
  */
 export interface ExtensionMeta {
@@ -309,6 +334,14 @@ export interface GetTreeArgs {
   path?: string | null;
 }
 /**
+ * A snapshot the hub saved; also the `bookmarks_export_snapshot` result.
+ */
+export interface SnapshotResult {
+  bookmarkCount: number;
+  folderCount: number;
+  snapshotId: string;
+}
+/**
  * Nodes from `bookmarks_get_tree`, `bookmarks_get_children`, and
  * `bookmarks_get`.
  */
@@ -367,6 +400,15 @@ export interface SearchResult {
    * More matched than `limit`.
    */
   truncated: boolean;
+}
+/**
+ * What the browser sends the hub to save, before a call changes anything or
+ * for `bookmarks_export_snapshot`: every node, flat and in tree order, each
+ * without `children`.
+ */
+export interface SnapshotData {
+  nodes: BookmarkNode[];
+  note?: string | null;
 }
 export interface TargetIdentity {
   aliases?: string[];

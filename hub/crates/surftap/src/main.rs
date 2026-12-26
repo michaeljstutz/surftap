@@ -73,8 +73,13 @@ enum Command {
         #[command(subcommand)]
         action: Option<AdminAction>,
     },
-    /// Manage saved pre-mutation bookmark snapshots.
-    Snapshots,
+    /// List or show bookmark snapshots saved before changes.
+    Snapshots {
+        #[command(flatten)]
+        admin: AdminArgs,
+        #[command(subcommand)]
+        action: Option<SnapshotsAction>,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -123,6 +128,18 @@ enum TokensAction {
     Create { name: String },
     /// Revoke a token; clients using it are refused from then on.
     Revoke { name: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum SnapshotsAction {
+    /// List snapshots, newest first (the default).
+    List {
+        /// Only this browser's, by instanceId.
+        #[arg(long)]
+        target: Option<String>,
+    },
+    /// Print a snapshot as JSON.
+    Show { snapshot_id: String },
 }
 
 fn parse_ws_url(value: &str) -> Result<String, String> {
@@ -229,9 +246,17 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 Some(AdminAction::LogoutAll) => client::logout_all(&client, &mut out).await?,
             }
         }
-        Command::Snapshots => {
-            eprintln!("command is not implemented in the initial scaffold yet");
-            std::process::exit(2);
+        Command::Snapshots { admin, action } => {
+            let client = admin.client()?;
+            let mut out = std::io::stdout();
+            match action.unwrap_or(SnapshotsAction::List { target: None }) {
+                SnapshotsAction::List { target } => {
+                    client::list_snapshots(&client, target.as_deref(), &mut out).await?;
+                }
+                SnapshotsAction::Show { snapshot_id } => {
+                    client::show_snapshot(&client, &snapshot_id, &mut out).await?;
+                }
+            }
         }
     }
 
