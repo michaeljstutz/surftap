@@ -101,6 +101,13 @@ consecutive pieces of that text, never splitting a surrogate pair, the
 final one marked `last`. The hub holds up to 16 MiB of such text per
 connection, across all calls answering in parts at once.
 
+A running call can ask the hub to save a snapshot first: the extension sends
+the JSON text of a `SnapshotData` (every node, flat and in tree order) as
+`snapshot_part` messages, split the same way and counted against the same
+16 MiB. After the `last` piece the hub answers `snapshot_saved` with a
+`SnapshotResult`, or `snapshot_failed` with a message, on that `callId`. A
+call that changes bookmarks must not go ahead without `snapshot_saved`.
+
 ## Pairing
 
 A new extension pairs over `/ws` before it has a key the hub trusts:
