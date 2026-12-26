@@ -82,6 +82,10 @@ pub enum CallError {
     Timeout,
     /// The connection closed before the extension answered.
     Disconnected,
+    /// Results sent in parts on this connection passed the shared size limit.
+    TooLarge,
+    /// The answer, sent in parts, was not valid JSON.
+    Malformed,
     /// The extension answered `call_error`.
     Failed {
         code: ToolErrorCode,

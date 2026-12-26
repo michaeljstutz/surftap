@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::RootRole;
+use crate::{BookmarkKind, BookmarkNode, RootRole};
 
 /// `surftap_get_capabilities`: what this browser offers and how its bookmark
 /// roots map to paths. Never includes bookmark contents.
@@ -17,6 +17,177 @@ pub struct Capabilities {
     /// Duplicate role folders, unknown roots, and similar surprises.
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// Absent from extensions older than the access gate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<Access>,
+}
+
+/// What a browser offers, as `Capabilities.access` and in the policy
+/// document. Bookmark tools need `read`, `write`, or `delete`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Capability {
+    Read,
+    Write,
+    Delete,
+}
+
+/// When a capability may run. The browser enforces this, never the hub.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CapabilitySetting {
+    /// Always rejected.
+    NotOffered,
+    /// Runs while the user has unlocked it; otherwise asks the user.
+    Prompt,
+    /// Runs while the user has unlocked it; otherwise rejected.
+    Silent,
+    /// Runs without asking, unless paused.
+    Always,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CapabilitySettings {
+    pub read: CapabilitySetting,
+    pub write: CapabilitySetting,
+    pub delete: CapabilitySetting,
+}
+
+/// The extension's stored policy document. Versioned so it can be exported
+/// and imported later.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyConfig {
+    #[schemars(range(min = 1, max = 1))]
+    pub version: u32,
+    pub capabilities: CapabilitySettings,
+}
+
+/// The browser's access settings and any open unlock window or pause.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Access {
+    pub settings: CapabilitySettings,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlock: Option<Unlock>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause: Option<Pause>,
+}
+
+/// An unlock window the user opened in the browser.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Unlock {
+    pub capabilities: Vec<Capability>,
+    /// ISO 8601.
+    pub expires_at: String,
+}
+
+/// Every capability is blocked while paused.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct Pause {
+    /// ISO 8601; absent when paused until the user resumes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<String>,
+}
+
+/// `bookmarks_get_tree` arguments, after the hub removes `target`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetTreeArgs {
+    /// Start at this folder instead of the whole tree. Give at most one of
+    /// `folderId` and `path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    /// Start at the folder with this exact path, e.g. `/bar/Dev`. Escape `/`
+    /// in a title as `\/` and `\` as `\\`; an empty title is `""` and a
+    /// title of exactly `""` is `\"\"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Folder levels to expand below the start, up to 40; 0 returns only the
+    /// start with `childCount`. Without it, every level is expanded, and a
+    /// tree nested deeper than 40 levels is an error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(max = 40))]
+    pub max_depth: Option<u32>,
+    /// `false` returns only folders, each with `childCount`, to map a large
+    /// tree cheaply. Defaults to `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_bookmarks: Option<bool>,
+}
+
+/// `bookmarks_get_children` arguments, after the hub removes `target`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GetChildrenArgs {
+    /// The folder to list. Give exactly one of `folderId` and `path`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_id: Option<String>,
+    /// The folder's exact path, e.g. `/other/Research`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+}
+
+/// `bookmarks_get` arguments, after the hub removes `target`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct GetArgs {
+    #[schemars(length(min = 1, max = 1000))]
+    pub ids: Vec<String>,
+}
+
+/// `bookmarks_search` arguments, after the hub removes `target`. Every
+/// given filter must match.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SearchArgs {
+    /// Words that must all appear in the title or URL, ignoring case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// An exact URL.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// A host name; also matches its subdomains.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domain: Option<String>,
+    /// Only items inside the folder with this exact path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path_prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<BookmarkKind>,
+    /// Return groups of bookmarks that share a URL instead of `nodes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub find_duplicates: Option<bool>,
+    /// At most this many nodes or groups; 100 by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = 1000))]
+    pub limit: Option<u32>,
+}
+
+/// Nodes from `bookmarks_get_tree`, `bookmarks_get_children`, and
+/// `bookmarks_get`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NodesResult {
+    pub nodes: Vec<BookmarkNode>,
+}
+
+/// `bookmarks_search` matches, in tree order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SearchResult {
+    #[serde(default)]
+    pub nodes: Vec<BookmarkNode>,
+    /// With `findDuplicates`: bookmarks grouped by shared URL.
+    #[serde(default)]
+    pub duplicates: Vec<DuplicateGroup>,
+    /// More matched than `limit`.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct DuplicateGroup {
+    pub url: String,
+    pub nodes: Vec<BookmarkNode>,
 }
 
 /// A top-level bookmark folder, such as the bookmarks bar.
@@ -58,4 +229,16 @@ pub enum ToolErrorCode {
     InvalidArgs,
     /// The handler failed, e.g. a browser API call threw.
     Internal,
+    /// The browser does not offer the tool's capability.
+    NotOffered,
+    /// The user paused all access in the browser.
+    Paused,
+    /// The capability runs only while the user has unlocked it.
+    Locked,
+    /// The capability needs the user to unlock it in the browser first.
+    ApprovalRequired,
+    /// No bookmark or folder has this ID or path.
+    NotFound,
+    /// A path matches more than one folder; the message lists their IDs.
+    AmbiguousPath,
 }

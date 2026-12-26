@@ -1,0 +1,215 @@
+import { fakeBrowser } from 'wxt/testing/fake-browser';
+import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+
+vi.mock('wxt/browser', () => ({ browser: fakeBrowser }));
+
+const {
+  checkAccess,
+  DEFAULT_POLICY,
+  describeAccess,
+  gatedCapabilities,
+  loadAccess,
+  lock,
+  pause,
+  requireAccess,
+  resume,
+  unlock,
+  UNTIL_RESUMED,
+} = await import('./access');
+type AccessState = import('./access').AccessState;
+type Capability = import('./protocol').Capability;
+
+const NOW = 1_800_000_000_000;
+const MINUTE = 60_000;
+
+function state(overrides: Partial<AccessState> = {}): AccessState {
+  return { policy: DEFAULT_POLICY, ...overrides };
+}
+
+function window(start: number, minutes: number, scope: Capability[] = ['read', 'write', 'delete']) {
+  return {
+    unlockStartedAt: start,
+    unlockSession: start,
+    unlockExpiresAt: start + minutes * MINUTE,
+    unlockScope: [...scope],
+  };
+}
+
+function code(fn: () => void): string | undefined {
+  try {
+    fn();
+    return undefined;
+  } catch (error) {
+    return (error as { code: string }).code;
+  }
+}
+
+describe('checkAccess', () => {
+  it('applies each setting outside a window', () => {
+    const policy = {
+      version: 1,
+      capabilities: { read: 'always', write: 'silent', delete: 'not_offered' },
+    } as const;
+    const s = state({ policy });
+    expect(code(() => checkAccess(s, 'read', NOW))).toBeUndefined();
+    expect(code(() => checkAccess(s, 'write', NOW))).toBe('locked');
+    expect(code(() => checkAccess(s, 'delete', NOW))).toBe('not_offered');
+    expect(code(() => checkAccess(state(), 'read', NOW))).toBe('approval_required');
+  });
+
+  it('opens gated capabilities in scope while the window lasts', () => {
+    const s = state(window(NOW, 5, ['read']));
+    expect(code(() => checkAccess(s, 'read', NOW))).toBeUndefined();
+    expect(code(() => checkAccess(s, 'read', NOW + 5 * MINUTE - 1))).toBeUndefined();
+    expect(code(() => checkAccess(s, 'read', NOW + 5 * MINUTE))).toBe('approval_required');
+    expect(code(() => checkAccess(s, 'write', NOW))).toBe('approval_required');
+  });
+
+  it('closes the window when the clock moves back or the browser restarted', () => {
+    const s = state(window(NOW, 5));
+    expect(code(() => checkAccess(s, 'read', NOW - 1))).toBe('approval_required');
+    const restarted = state({ ...window(NOW, 5), unlockSession: undefined });
+    expect(code(() => checkAccess(restarted, 'read', NOW))).toBe('approval_required');
+  });
+
+  it('never opens a capability that is not offered', () => {
+    const policy = {
+      version: 1,
+      capabilities: { read: 'not_offered', write: 'prompt', delete: 'prompt' },
+    } as const;
+    expect(code(() => checkAccess(state({ policy, ...window(NOW, 5) }), 'read', NOW))).toBe(
+      'not_offered',
+    );
+  });
+
+  it('pause blocks everything, including always and open windows', () => {
+    const policy = {
+      version: 1,
+      capabilities: { read: 'always', write: 'prompt', delete: 'prompt' },
+    } as const;
+    const s = state({ policy, ...window(NOW, 5), pausedUntil: NOW + MINUTE });
+    expect(code(() => checkAccess(s, 'read', NOW))).toBe('paused');
+    expect(code(() => checkAccess(s, 'write', NOW))).toBe('paused');
+    expect(code(() => checkAccess(s, 'read', NOW + MINUTE))).toBeUndefined();
+    const forever = state({ policy, pausedUntil: UNTIL_RESUMED });
+    expect(code(() => checkAccess(forever, 'read', NOW + 1e12))).toBe('paused');
+  });
+});
+
+describe('describeAccess', () => {
+  it('reports settings, an open window, and a pause', () => {
+    expect(describeAccess(state(), NOW)).toEqual({ settings: DEFAULT_POLICY.capabilities });
+    expect(describeAccess(state({ ...window(NOW, 5), pausedUntil: UNTIL_RESUMED }), NOW)).toEqual({
+      settings: DEFAULT_POLICY.capabilities,
+      unlock: {
+        capabilities: ['read', 'write', 'delete'],
+        expiresAt: new Date(NOW + 5 * MINUTE).toISOString(),
+      },
+      pause: {},
+    });
+    expect(describeAccess(state({ pausedUntil: NOW + MINUTE }), NOW).pause).toEqual({
+      until: new Date(NOW + MINUTE).toISOString(),
+    });
+    expect(
+      describeAccess(state({ ...window(NOW, 5), pausedUntil: NOW - 1 }), NOW + 5 * MINUTE),
+    ).toEqual({ settings: DEFAULT_POLICY.capabilities });
+  });
+});
+
+describe('stored state', () => {
+  beforeEach(() => {
+    fakeBrowser.reset();
+  });
+
+  it('defaults to every capability gated with a prompt', async () => {
+    expect((await loadAccess()).policy).toEqual(DEFAULT_POLICY);
+    await fakeBrowser.storage.local.set({ policy: { version: 2, capabilities: {} } });
+    expect((await loadAccess()).policy).toEqual(DEFAULT_POLICY);
+  });
+
+  it('unlock replaces the window over gated capabilities; lock closes it', async () => {
+    const policy = {
+      version: 1,
+      capabilities: { read: 'always', write: 'silent', delete: 'prompt' },
+    };
+    await fakeBrowser.storage.local.set({ policy });
+    expect(gatedCapabilities(policy.capabilities as never)).toEqual(['write', 'delete']);
+
+    await unlock('1h', NOW);
+    await unlock('1m', NOW + MINUTE);
+    const opened = await loadAccess();
+    expect(opened).toMatchObject({
+      unlockStartedAt: NOW + MINUTE,
+      unlockExpiresAt: NOW + 2 * MINUTE,
+      unlockScope: ['write', 'delete'],
+      unlockSession: NOW + MINUTE,
+    });
+    await expect(requireAccess('write', () => NOW + MINUTE)).resolves.toBeUndefined();
+
+    await lock();
+    const closed = await loadAccess();
+    expect(closed.unlockStartedAt).toBeUndefined();
+    expect(closed.unlockSession).toBeUndefined();
+    await expect(requireAccess('write', () => NOW + MINUTE)).rejects.toMatchObject({
+      code: 'locked',
+    });
+  });
+
+  it('pauses for a while or until resumed', async () => {
+    await pause('15m', NOW);
+    expect((await loadAccess()).pausedUntil).toBe(NOW + 15 * MINUTE);
+    await pause('resume', NOW);
+    expect((await loadAccess()).pausedUntil).toBe(UNTIL_RESUMED);
+    await resume();
+    expect((await loadAccess()).pausedUntil).toBeUndefined();
+  });
+
+  it('a clock that moved back closes the window for good', async () => {
+    await unlock('5m', NOW);
+    await expect(requireAccess('read', () => NOW - 1)).rejects.toMatchObject({
+      code: 'approval_required',
+    });
+    await expect(requireAccess('read', () => NOW + MINUTE)).rejects.toMatchObject({
+      code: 'approval_required',
+    });
+    expect((await loadAccess()).unlockStartedAt).toBeUndefined();
+  });
+
+  it('runs gate changes in order, so Lock wins over an earlier Unlock', async () => {
+    const opening = unlock('5m', NOW);
+    const locking = lock();
+    const checking = requireAccess('read', () => NOW);
+    await Promise.all([opening, locking]);
+    await expect(checking).rejects.toMatchObject({ code: 'approval_required' });
+    expect((await loadAccess()).unlockStartedAt).toBeUndefined();
+
+    void pause('15m', NOW);
+    await expect(requireAccess('read', () => NOW)).rejects.toMatchObject({ code: 'paused' });
+  });
+
+  it('fails closed on malformed stored state', async () => {
+    await fakeBrowser.storage.session.set({ unlockSession: NOW });
+    const window = {
+      unlockStartedAt: NOW,
+      unlockExpiresAt: NOW + 5 * MINUTE,
+      unlockScope: ['read'],
+    };
+    const malformed: Record<string, unknown>[] = [
+      { unlockExpiresAt: NOW + 2 * 60 * MINUTE },
+      { unlockExpiresAt: String(NOW + MINUTE) },
+      { unlockScope: 'read' },
+      { unlockScope: ['read', 'admin'] },
+      { unlockStartedAt: NOW + 0.5 },
+    ];
+    for (const bad of malformed) {
+      await fakeBrowser.storage.local.set({ ...window, ...bad });
+      const state = await loadAccess();
+      expect(state.unlockStartedAt, JSON.stringify(bad)).toBeUndefined();
+      expect(() => checkAccess(state, 'read', NOW + 1)).toThrow();
+    }
+    await fakeBrowser.storage.local.set({ ...window, pausedUntil: 'soon' });
+    const state = await loadAccess();
+    expect(state.unlockStartedAt).toBe(NOW);
+    expect(state.pausedUntil).toBe(UNTIL_RESUMED);
+  });
+});

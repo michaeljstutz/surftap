@@ -22,6 +22,7 @@ function fakeStore(connect: Connect) {
     keyPair: {} as CryptoKeyPair | undefined,
     pairing: undefined as PairingProgress | undefined,
     connection: undefined as ConnectionStatus | undefined,
+    locks: 0,
   };
   let setHubGate: Promise<void> = Promise.resolve();
   const deps: ControllerDeps = {
@@ -54,6 +55,9 @@ function fakeStore(connect: Connect) {
     },
     setConnection: async (status) => {
       state.connection = status;
+    },
+    lock: async () => {
+      state.locks++;
     },
   };
   return {
@@ -127,6 +131,8 @@ describe('Controller', () => {
     await until(() => signals.length === 1);
     await controller.forget();
     expect(signals[0]!.aborted).toBe(true);
+    // An unlock window must not carry over to a hub paired later.
+    expect(store.state.locks).toBe(1);
   });
 
   it('remembers repair_needed across a worker restart, even without a reason', async () => {

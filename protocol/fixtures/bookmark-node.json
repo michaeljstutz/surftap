@@ -26,7 +26,7 @@
             "title": "Example",
             "url": "https://example.com/",
             "path": "/bar/Daily/Example",
-            "dateAdded": "2026-12-24T00:00:00Z"
+            "dateAdded": "2026-12-24T00:00:00.000Z"
           }
         ]
       }
@@ -49,7 +49,8 @@
         "kind": "folder",
         "title": "Research",
         "path": "/other/Research",
-        "childCount": 0
+        "childCount": 0,
+        "children": []
       }
     ]
   }

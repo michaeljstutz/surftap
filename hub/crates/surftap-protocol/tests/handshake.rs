@@ -231,6 +231,7 @@ fn capabilities_tolerate_unknown_fields() {
             "storage": "account", "readOnly": false, "folderType": "bookmarks-bar",
             "syncing": true, "later": 1
         }],
+        "access": {"settings": {"read": "always", "write": "prompt", "delete": "not_offered", "later": "x"}},
         "added": true
     }))
     .unwrap();

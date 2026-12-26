@@ -10,7 +10,9 @@
     "type": "call_result",
     "callId": 7,
     "result": {
-      "modules": ["bookmarks"],
+      "modules": [
+        "bookmarks"
+      ],
       "roots": [
         {
           "id": "1",
@@ -31,7 +33,20 @@
           "folderType": "managed"
         }
       ],
-      "warnings": []
+      "warnings": [],
+      "access": {
+        "settings": {
+          "read": "always",
+          "write": "prompt",
+          "delete": "not_offered"
+        },
+        "unlock": {
+          "capabilities": [
+            "write"
+          ],
+          "expiresAt": "2026-12-26T12:05:00.000Z"
+        }
+      }
     }
   },
   "callError": {

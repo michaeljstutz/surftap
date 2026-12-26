@@ -55,6 +55,13 @@ pub enum ExtensionMessage {
         call_id: u32,
         result: serde_json::Value,
     },
+    /// Part of a result too large for one message: consecutive pieces of the
+    /// result's JSON text. The piece with `last` completes the answer.
+    CallResultPart {
+        call_id: u32,
+        data: String,
+        last: bool,
+    },
     /// Answers `call` when the tool could not run.
     CallError {
         call_id: u32,

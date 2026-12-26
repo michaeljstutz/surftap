@@ -1,0 +1,318 @@
+// Read tools over one snapshot of the browser's bookmark tree. Paths come
+// from the roots report, so agents never see browser-specific root IDs.
+import { InvalidArgs, ToolError } from './errors';
+import type {
+  BookmarkKind,
+  BookmarkNode,
+  BookmarkRoot,
+  DuplicateGroup,
+  GetArgs,
+  GetChildrenArgs,
+  GetTreeArgs,
+  NodesResult,
+  SearchArgs,
+  SearchResult,
+} from './protocol';
+import { describeRoots, type RootNode } from './roots';
+
+/** The fields of a browser bookmark node the read tools use. */
+export interface TreeNode extends RootNode {
+  parentId?: string;
+  index?: number;
+  url?: string;
+  dateAdded?: number;
+  /** Firefox only. */
+  type?: string;
+  children?: TreeNode[];
+}
+
+const DEFAULT_SEARCH_LIMIT = 100;
+/** Folder levels one read expands, within the hub's JSON nesting limit. */
+export const MAX_DEPTH = 40;
+
+interface Entry {
+  node: TreeNode;
+  path: string;
+  kind: BookmarkKind;
+  root?: BookmarkRoot;
+}
+
+interface Shape {
+  depth: number;
+  includeBookmarks: boolean;
+  /** Fail rather than stop at `depth` with folders left unexpanded. */
+  complete?: boolean;
+}
+
+/**
+ * `/` in a title shows as `\/`, `\` as `\\`, an empty title as `""`, and a
+ * title that is exactly `""` as `\"\"`.
+ */
+export function escapeTitle(title: string): string {
+  if (title === '') {
+    return '""';
+  }
+  if (title === '""') {
+    return '\\"\\"';
+  }
+  return title.replace(/\\/g, '\\\\').replace(/\//g, '\\/');
+}
+
+/** Splits an absolute path into unescaped segments. */
+export function parsePath(path: string): string[] {
+  if (!path.startsWith('/')) {
+    throw new InvalidArgs(`path ${JSON.stringify(path)} must start with /`);
+  }
+  const segments: string[] = [];
+  let current = '';
+  // The segment as written; only an unescaped `""` means an empty title.
+  let raw = '';
+  const finish = () => {
+    if (raw === '') {
+      throw new InvalidArgs(
+        `path ${JSON.stringify(path)} has an empty segment; write "" for an empty title`,
+      );
+    }
+    segments.push(raw === '""' ? '' : current);
+    current = '';
+    raw = '';
+  };
+  for (let i = 1; i < path.length; i++) {
+    const c = path[i]!;
+    if (c === '\\') {
+      const next = path[++i];
+      if (next !== '\\' && next !== '/' && next !== '"') {
+        throw new InvalidArgs(`path ${JSON.stringify(path)}: use \\\\ for a backslash`);
+      }
+      current += next;
+      raw += c + next;
+    } else if (c === '/') {
+      finish();
+    } else {
+      current += c;
+      raw += c;
+    }
+  }
+  finish();
+  return segments;
+}
+
+function kindOf(node: TreeNode): BookmarkKind {
+  if (node.type === 'separator' || node.type === 'bookmark' || node.type === 'folder') {
+    return node.type;
+  }
+  return node.url === undefined ? 'folder' : 'bookmark';
+}
+
+function candidates(entries: Entry[]): string {
+  return entries.map((entry) => `${entry.path} (id ${entry.node.id})`).join(', ');
+}
+
+export class Bookmarks {
+  readonly roots: BookmarkRoot[];
+  private readonly entries = new Map<string, Entry>();
+  /** Every entry below the browser's top-level node, in tree order. */
+  private readonly ordered: Entry[] = [];
+
+  constructor(tree: TreeNode[]) {
+    this.roots = describeRoots(tree).roots;
+    const rootsById = new Map(this.roots.map((root) => [root.id, root]));
+    const walk = (node: TreeNode, path: string, root?: BookmarkRoot) => {
+      const entry: Entry = { node, path, kind: kindOf(node), root };
+      this.entries.set(node.id, entry);
+      this.ordered.push(entry);
+      for (const child of node.children ?? []) {
+        walk(child, `${path}/${escapeTitle(child.title)}`);
+      }
+    };
+    for (const node of tree[0]?.children ?? []) {
+      const root = rootsById.get(node.id)!;
+      walk(node, root.path, root);
+    }
+  }
+
+  getTree(args: GetTreeArgs): NodesResult {
+    if (args.folderId != null && args.path != null) {
+      throw new InvalidArgs('give at most one of folderId and path');
+    }
+    const shape = {
+      depth: args.maxDepth ?? MAX_DEPTH,
+      includeBookmarks: args.includeBookmarks ?? true,
+      complete: args.maxDepth == null,
+    };
+    const start =
+      args.folderId != null || args.path != null
+        ? [this.folder(args.folderId, args.path)]
+        : this.ordered.filter((entry) => entry.root);
+    return { nodes: start.map((entry) => this.toNode(entry, shape)) };
+  }
+
+  getChildren(args: GetChildrenArgs): NodesResult {
+    if ((args.folderId == null) === (args.path == null)) {
+      throw new InvalidArgs('give exactly one of folderId and path');
+    }
+    const folder = this.folder(args.folderId, args.path);
+    return { nodes: this.children(folder).map((entry) => this.toNode(entry, SHALLOW)) };
+  }
+
+  get(args: GetArgs): NodesResult {
+    const missing = args.ids.filter((id) => !this.entries.has(id));
+    if (missing.length) {
+      throw new ToolError('not_found', `no bookmark or folder has ID ${missing.join(', ')}`);
+    }
+    return { nodes: args.ids.map((id) => this.toNode(this.entries.get(id)!, SHALLOW)) };
+  }
+
+  search(args: SearchArgs): SearchResult {
+    const limit = args.limit ?? DEFAULT_SEARCH_LIMIT;
+    let scope = this.ordered;
+    if (args.pathPrefix != null) {
+      scope = this.descendants(this.resolve(args.pathPrefix));
+    }
+    const words = args.query?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+    const domain = args.domain?.toLowerCase();
+    const matches = scope.filter((entry) => {
+      const { node } = entry;
+      if (args.kind != null && entry.kind !== args.kind) {
+        return false;
+      }
+      if (args.url != null && node.url !== args.url) {
+        return false;
+      }
+      if (domain !== undefined && !hostMatches(node.url, domain)) {
+        return false;
+      }
+      const text = `${node.title} ${node.url ?? ''}`.toLowerCase();
+      return words.every((word) => text.includes(word));
+    });
+
+    if (args.findDuplicates) {
+      const byUrl = Map.groupBy(
+        matches.filter((entry) => entry.kind === 'bookmark' && entry.node.url !== undefined),
+        (entry) => entry.node.url!,
+      );
+      const groups: DuplicateGroup[] = [...byUrl]
+        .filter(([, entries]) => entries.length > 1)
+        .map(([url, entries]) => ({ url, nodes: entries.map((e) => this.toNode(e, SHALLOW)) }));
+      return { nodes: [], duplicates: groups.slice(0, limit), truncated: groups.length > limit };
+    }
+    return {
+      nodes: matches.slice(0, limit).map((entry) => this.toNode(entry, SHALLOW)),
+      duplicates: [],
+      truncated: matches.length > limit,
+    };
+  }
+
+  private folder(folderId: string | null | undefined, path: string | null | undefined): Entry {
+    if (path != null) {
+      return this.resolve(path);
+    }
+    const entry = this.entries.get(folderId!);
+    if (!entry) {
+      throw new ToolError('not_found', `no folder has ID ${folderId}`);
+    }
+    if (entry.kind !== 'folder') {
+      throw new InvalidArgs(`${entry.path} (id ${folderId}) is not a folder`);
+    }
+    return entry;
+  }
+
+  /** The folder at an exact path. */
+  private resolve(path: string): Entry {
+    const [rootName, ...rest] = parsePath(path);
+    const rootPath = `/${escapeTitle(rootName!)}`;
+    const roots = this.ordered.filter((entry) => entry.root);
+    const root = roots.find((entry) => entry.path === rootPath);
+    if (!root) {
+      const qualified = roots.filter((entry) => entry.path.startsWith(`${rootPath}.`));
+      if (qualified.length) {
+        throw new ToolError(
+          'ambiguous_path',
+          `${rootPath} has several roots; use one of ${candidates(qualified)}`,
+        );
+      }
+      throw new ToolError(
+        'not_found',
+        `no root ${rootPath}; roots are ${roots.map((entry) => entry.path).join(', ')}`,
+      );
+    }
+    let current = root;
+    for (const title of rest) {
+      const found = this.children(current).filter(
+        (entry) => entry.kind === 'folder' && entry.node.title === title,
+      );
+      if (found.length > 1) {
+        throw new ToolError(
+          'ambiguous_path',
+          `several folders match ${found[0]!.path}; use folderId ${found.map((e) => e.node.id).join(' or ')}`,
+        );
+      }
+      if (!found.length) {
+        throw new ToolError('not_found', `no folder ${JSON.stringify(title)} in ${current.path}`);
+      }
+      current = found[0]!;
+    }
+    return current;
+  }
+
+  private descendants(entry: Entry): Entry[] {
+    return this.children(entry).flatMap((child) => [child, ...this.descendants(child)]);
+  }
+
+  private children(entry: Entry): Entry[] {
+    return (entry.node.children ?? []).map((child) => this.entries.get(child.id)!);
+  }
+
+  private toNode(entry: Entry, shape: Shape): BookmarkNode {
+    const { node, kind, root } = entry;
+    const result: BookmarkNode = {
+      id: node.id,
+      parentId: node.parentId ?? null,
+      index: node.index ?? 0,
+      kind,
+      title: node.title,
+      path: entry.path,
+    };
+    if (kind === 'bookmark' && node.url !== undefined) {
+      result.url = node.url;
+    }
+    if (root?.role) {
+      result.role = root.role;
+    }
+    if (root?.storage) {
+      result.storage = root.storage;
+    }
+    if (node.dateAdded !== undefined) {
+      result.dateAdded = new Date(node.dateAdded).toISOString();
+    }
+    if (kind === 'folder') {
+      const children = this.children(entry);
+      result.childCount = children.length;
+      const shown = children.filter((child) => shape.includeBookmarks || child.kind === 'folder');
+      if (shape.depth === 0 && shape.complete && shown.length) {
+        throw new InvalidArgs(
+          `folders nest more than ${MAX_DEPTH} levels deep; pass maxDepth and read deeper folders by folderId`,
+        );
+      }
+      if (shape.depth > 0) {
+        const next = { ...shape, depth: shape.depth - 1 };
+        result.children = shown.map((child) => this.toNode(child, next));
+      }
+    }
+    return result;
+  }
+}
+
+const SHALLOW: Shape = { depth: 0, includeBookmarks: true };
+
+function hostMatches(url: string | undefined, domain: string): boolean {
+  if (url === undefined) {
+    return false;
+  }
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host === domain || host.endsWith(`.${domain}`);
+  } catch {
+    return false;
+  }
+}

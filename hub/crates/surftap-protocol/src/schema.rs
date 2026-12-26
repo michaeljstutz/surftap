@@ -3,7 +3,9 @@ use schemars::transform::RecursiveTransform;
 use schemars::{Schema, json_schema};
 
 use crate::{
-    BookmarkNode, Capabilities, ExtensionMessage, HubMessage, TargetIdentity, UnlockDuration,
+    BookmarkNode, Capabilities, ExtensionMessage, GetArgs, GetChildrenArgs, GetTreeArgs,
+    HubMessage, NodesResult, PolicyConfig, SearchArgs, SearchResult, TargetIdentity,
+    UnlockDuration,
 };
 
 /// JSON Schema for every wire type, committed as
@@ -17,6 +19,13 @@ pub fn protocol_schema() -> Schema {
     generator.subschema_for::<HubMessage>();
     generator.subschema_for::<BookmarkNode>();
     generator.subschema_for::<Capabilities>();
+    generator.subschema_for::<PolicyConfig>();
+    generator.subschema_for::<GetTreeArgs>();
+    generator.subschema_for::<GetChildrenArgs>();
+    generator.subschema_for::<GetArgs>();
+    generator.subschema_for::<SearchArgs>();
+    generator.subschema_for::<NodesResult>();
+    generator.subschema_for::<SearchResult>();
     generator.subschema_for::<TargetIdentity>();
     generator.subschema_for::<UnlockDuration>();
     let defs = generator.take_definitions(true);
@@ -28,9 +37,12 @@ pub fn protocol_schema() -> Schema {
 }
 
 /// schemars marks `u32` with an informational `format` only; add the upper
-/// bound so schema validators reject what serde rejects.
+/// bound so schema validators reject what serde rejects, unless a tighter
+/// `range` already set one.
 fn bound_uint32(schema: &mut Schema) {
-    if schema.get("format").and_then(|f| f.as_str()) == Some("uint32") {
+    if schema.get("format").and_then(|f| f.as_str()) == Some("uint32")
+        && schema.get("maximum").is_none()
+    {
         schema.insert("maximum".into(), u32::MAX.into());
     }
 }
