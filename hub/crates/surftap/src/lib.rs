@@ -4,13 +4,13 @@ use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use axum::{Json, Router, middleware, routing::get};
 use serde::Serialize;
-use surftap_protocol::ExtensionMeta;
+use surftap_protocol::{ExtensionMeta, ToolErrorCode};
 use tokio::net::TcpListener;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 mod admin;
 pub mod client;
@@ -62,6 +62,31 @@ struct OnlineConnection {
     replaced: oneshot::Sender<()>,
     since: SystemTime,
     meta: ExtensionMeta,
+    calls: mpsc::Sender<PendingCall>,
+}
+
+/// How long a tool call may take in the extension, queueing included.
+pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// A tool call waiting to be sent to an extension.
+pub(crate) struct PendingCall {
+    pub tool: String,
+    pub caller: String,
+    pub args: serde_json::Value,
+    pub reply: oneshot::Sender<Result<serde_json::Value, CallError>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallError {
+    Offline,
+    Timeout,
+    /// The connection closed before the extension answered.
+    Disconnected,
+    /// The extension answered `call_error`.
+    Failed {
+        code: ToolErrorCode,
+        message: String,
+    },
 }
 
 /// Whether a paired instance is connected, as of this hub process.
@@ -261,12 +286,13 @@ impl Hub {
         public_key: &ed25519_dalek::VerifyingKey,
         id: u64,
         meta: ExtensionMeta,
+        calls: mpsc::Sender<PendingCall>,
     ) -> Option<oneshot::Receiver<()>> {
         let extensions = self.extensions.lock().unwrap();
         if extensions.get(instance_id).map(|e| e.public_key) != Some(*public_key) {
             return None;
         }
-        let replaced = self.register(instance_id, id, meta);
+        let replaced = self.register(instance_id, id, meta, calls);
         drop(extensions);
         Some(replaced)
     }
@@ -280,13 +306,20 @@ impl Hub {
 
     /// Marks the instance online. A previous connection for the same instance
     /// is told to close; the returned receiver fires if this one is replaced.
-    fn register(&self, instance_id: &str, id: u64, meta: ExtensionMeta) -> oneshot::Receiver<()> {
+    fn register(
+        &self,
+        instance_id: &str,
+        id: u64,
+        meta: ExtensionMeta,
+        calls: mpsc::Sender<PendingCall>,
+    ) -> oneshot::Receiver<()> {
         let (replaced, signal) = oneshot::channel();
         let connection = OnlineConnection {
             id,
             replaced,
             since: SystemTime::now(),
             meta,
+            calls,
         };
         let previous = self
             .online
@@ -306,6 +339,39 @@ impl Hub {
             online.remove(instance_id);
             self.mark_seen(instance_id);
         }
+    }
+
+    /// Runs `tool` in the connected extension and returns its result.
+    pub(crate) async fn call(
+        &self,
+        instance_id: &str,
+        tool: &str,
+        caller: &str,
+        args: serde_json::Value,
+    ) -> Result<serde_json::Value, CallError> {
+        let calls = self
+            .online
+            .lock()
+            .unwrap()
+            .get(instance_id)
+            .map(|connection| connection.calls.clone())
+            .ok_or(CallError::Offline)?;
+        let (reply, response) = oneshot::channel();
+        let call = PendingCall {
+            tool: tool.to_owned(),
+            caller: caller.to_owned(),
+            args,
+            reply,
+        };
+        let outcome = tokio::time::timeout(CALL_TIMEOUT, async {
+            calls
+                .send(call)
+                .await
+                .map_err(|_| CallError::Disconnected)?;
+            response.await.map_err(|_| CallError::Disconnected)?
+        })
+        .await;
+        outcome.unwrap_or(Err(CallError::Timeout))
     }
 
     // Lock order: `online`, then `last_seen`.
@@ -445,11 +511,49 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn calls_time_out_and_report_closed_connections() {
+        let hub = hub();
+        assert_eq!(
+            hub.call("tgt_a", "tool", "agent", serde_json::json!({}))
+                .await,
+            Err(CallError::Offline)
+        );
+
+        // An extension that takes the call but never answers.
+        let (calls, mut queue) = mpsc::channel(1);
+        let _replaced = hub.register("tgt_a", 1, meta(), calls);
+        let answered = tokio::spawn(async move {
+            let call = queue.recv().await.unwrap();
+            assert_eq!(call.tool, "tool");
+            assert_eq!(call.caller, "agent");
+            tokio::time::sleep(CALL_TIMEOUT * 2).await;
+            drop(call);
+        });
+        assert_eq!(
+            hub.call("tgt_a", "tool", "agent", serde_json::json!({}))
+                .await,
+            Err(CallError::Timeout)
+        );
+        answered.abort();
+
+        // A connection whose queue is gone.
+        let (calls, queue) = mpsc::channel(1);
+        drop(queue);
+        let _replaced = hub.register("tgt_a", 2, meta(), calls);
+        assert_eq!(
+            hub.call("tgt_a", "tool", "agent", serde_json::json!({}))
+                .await,
+            Err(CallError::Disconnected)
+        );
+    }
+
     #[test]
     fn replaced_connection_cleanup_keeps_the_newer_one_online() {
         let hub = hub();
-        let mut first = hub.register("tgt_a", 1, meta());
-        let mut second = hub.register("tgt_a", 2, meta());
+        let (calls, _receiver) = mpsc::channel(1);
+        let mut first = hub.register("tgt_a", 1, meta(), calls.clone());
+        let mut second = hub.register("tgt_a", 2, meta(), calls);
         assert!(first.try_recv().is_ok(), "first is told it was replaced");
         assert!(second.try_recv().is_err(), "second is still current");
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { Connection, type ConnectionStatus } from './connection';
+import { Connection, type ConnectionStatus, type Dispatch } from './connection';
 import {
   base64UrlDecode,
   base64UrlEncode,
@@ -14,6 +14,12 @@ import type { ExtensionMessage } from './protocol';
 import { FakeChannel } from './testing/fake-channel';
 
 const META = { extensionVersion: '0.0.0', browser: 'chrome' };
+const noDispatch: Dispatch = async (call) => ({
+  type: 'call_error',
+  callId: call.callId,
+  code: 'unknown_tool',
+  message: 'none',
+});
 
 async function keyPair(): Promise<CryptoKeyPair> {
   return (await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify'])) as CryptoKeyPair;
@@ -98,6 +104,7 @@ function start(hub: Awaited<ReturnType<typeof fakeHub>>) {
     hub: hub.pinned,
     keyPair: hub.extKeys,
     meta: async () => META,
+    dispatch: noDispatch,
     onStatus: (status) => statuses.push(status),
     pingIntervalMs: 10,
     pongTimeoutMs: 10,
@@ -189,12 +196,50 @@ describe('Connection', () => {
       hub: hub.pinned,
       keyPair: hub.extKeys,
       meta: async () => META,
+      dispatch: noDispatch,
       onStatus: () => {},
     });
     connection.ensure();
     await until(() => signal !== undefined);
     connection.stop();
     expect(signal!.aborted).toBe(true);
+  });
+
+  it('runs tool calls without stalling the keepalive', async () => {
+    const hub = await fakeHub(['ok']);
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => (release = resolve));
+    const connection = new Connection({
+      connect: hub.connect,
+      hub: hub.pinned,
+      keyPair: hub.extKeys,
+      meta: async () => META,
+      dispatch: async (call) => {
+        if (call.tool === 'slow') {
+          await slow;
+        }
+        return { type: 'call_result', callId: call.callId, result: { tool: call.tool } };
+      },
+      onStatus: () => {},
+      pingIntervalMs: 10,
+      pongTimeoutMs: 50,
+    });
+    connection.ensure();
+    await until(() => hub.channels[0]?.sent.some((m) => m.type === 'auth') ?? false);
+    const channel = hub.channels[0]!;
+    await until(() => channel.sent.some((m) => m.type === 'ping'));
+    const call = (callId: number, tool: string) =>
+      channel.push({ type: 'call', callId, tool, caller: 'agent', args: {} });
+    call(1, 'slow');
+    call(2, 'fast');
+    await until(() => channel.sent.some((m) => m.type === 'call_result' && m.callId === 2));
+    // The slow call is still running; pings keep flowing meanwhile.
+    const pings = channel.sent.filter((m) => m.type === 'ping').length;
+    await until(() => channel.sent.filter((m) => m.type === 'ping').length > pings);
+    release();
+    await until(() => channel.sent.some((m) => m.type === 'call_result' && m.callId === 1));
+    expect(channel.closed).toBe(false);
+    connection.stop();
   });
 
   it('retries immediately when ensured during backoff', async () => {
@@ -204,6 +249,7 @@ describe('Connection', () => {
       hub: hub.pinned,
       keyPair: hub.extKeys,
       meta: async () => META,
+      dispatch: noDispatch,
       onStatus: () => {},
       firstBackoffMs: 60_000,
     });

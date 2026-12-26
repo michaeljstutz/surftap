@@ -1,5 +1,5 @@
 import { HubError, type Connect } from './channel';
-import { Connection, type ConnectionStatus } from './connection';
+import { Connection, type ConnectionStatus, type Dispatch } from './connection';
 import { pair, type PairRequest, type PinnedHub } from './pair';
 import type { ExtensionMeta } from './protocol';
 import type { PairingProgress } from './state';
@@ -7,6 +7,7 @@ import type { PairingProgress } from './state';
 /** What the background worker talks to, injected so tests can fake it. */
 export interface ControllerDeps {
   connect: Connect;
+  dispatch: Dispatch;
   collectMeta: () => Promise<ExtensionMeta>;
   loadOrCreateKeyPair: () => Promise<CryptoKeyPair>;
   loadKeyPair: () => Promise<CryptoKeyPair | undefined>;
@@ -139,6 +140,7 @@ export class Controller {
       hub,
       keyPair,
       meta: deps.collectMeta,
+      dispatch: deps.dispatch,
       onStatus: (status) => {
         if (this.connection !== connection) {
           return;

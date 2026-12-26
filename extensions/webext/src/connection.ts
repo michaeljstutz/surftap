@@ -7,7 +7,16 @@ import {
   type Bytes,
 } from './handshake';
 import { PING_INTERVAL_MS, STEP_TIMEOUT_MS, type PinnedHub } from './pair';
-import { PROTOCOL_VERSION, type ExtensionMeta } from './protocol';
+import {
+  PROTOCOL_VERSION,
+  type ExtensionMessage,
+  type ExtensionMeta,
+  type HubMessage,
+} from './protocol';
+
+export type ToolCall = Extract<HubMessage, { type: 'call' }>;
+/** Runs a tool call; resolves to `call_result` or `call_error`, never rejects. */
+export type Dispatch = (call: ToolCall) => Promise<ExtensionMessage>;
 
 /** How long to wait for `pong` before treating the socket as dead. */
 export const PONG_TIMEOUT_MS = 10_000;
@@ -26,6 +35,7 @@ export interface ConnectionOptions {
   keyPair: CryptoKeyPair;
   meta: () => Promise<ExtensionMeta>;
   onStatus: (status: ConnectionStatus) => void;
+  dispatch: Dispatch;
   pingIntervalMs?: number;
   pongTimeoutMs?: number;
   firstBackoffMs?: number;
@@ -154,21 +164,41 @@ export class Connection {
     }
   }
 
+  /** Runs tool calls and pings after `interval` of silence until it fails. */
   private async keepalive(channel: Channel): Promise<void> {
     const interval = this.options.pingIntervalMs ?? PING_INTERVAL_MS;
     const pongTimeout = this.options.pongTimeoutMs ?? PONG_TIMEOUT_MS;
+    let pongDeadline: number | undefined;
     while (!this.stopped) {
+      let message: HubMessage;
       try {
-        // Nothing but `pong` is expected yet; anything else fails the session.
-        expectMessage(await channel.next(interval), 'pong');
-        continue;
+        message = await channel.next(
+          pongDeadline === undefined ? interval : Math.max(0, pongDeadline - Date.now()),
+        );
       } catch (error) {
-        if (!(error instanceof TimeoutError)) {
+        if (!(error instanceof TimeoutError) || pongDeadline !== undefined) {
           throw error;
         }
+        channel.send({ type: 'ping' });
+        pongDeadline = Date.now() + pongTimeout;
+        continue;
       }
-      channel.send({ type: 'ping' });
-      expectMessage(await channel.next(pongTimeout), 'pong');
+      if (message.type === 'call') {
+        void this.runCall(channel, message);
+        continue;
+      }
+      // Besides calls, only `pong` is expected; anything else fails the session.
+      expectMessage(message, 'pong');
+      pongDeadline = undefined;
+    }
+  }
+
+  private async runCall(channel: Channel, call: ToolCall): Promise<void> {
+    const reply = await this.options.dispatch(call);
+    try {
+      channel.send(reply);
+    } catch {
+      // The connection closed while the tool ran; the hub reports it.
     }
   }
 

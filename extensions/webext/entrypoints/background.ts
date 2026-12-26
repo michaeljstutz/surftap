@@ -2,6 +2,7 @@ import { connectWebSocket } from '../src/channel';
 import { Controller } from '../src/controller';
 import { deleteKeyPair, loadKeyPair, loadOrCreateKeyPair } from '../src/keys';
 import { collectMeta } from '../src/meta';
+import { dispatch } from '../src/tools';
 import {
   getHub,
   getRepairNeeded,
@@ -18,6 +19,7 @@ const RECONNECT_ALARM = 'reconnect';
 export default defineBackground(() => {
   const controller = new Controller({
     connect: connectWebSocket,
+    dispatch,
     collectMeta,
     loadOrCreateKeyPair,
     loadKeyPair,

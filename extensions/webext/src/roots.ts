@@ -1,0 +1,94 @@
+import type { BookmarkRoot, RootRole } from './protocol';
+
+/** The fields of a bookmark tree node that root detection reads. */
+export interface RootNode {
+  id: string;
+  title: string;
+  folderType?: string;
+  syncing?: boolean;
+  unmodifiable?: string;
+  children?: RootNode[];
+}
+
+// Chromium marks roots with `folderType` (never rely on IDs or titles there);
+// Firefox has fixed root GUIDs instead.
+const CHROMIUM_ROLES: Record<string, RootRole> = {
+  'bookmarks-bar': 'bar',
+  other: 'other',
+  mobile: 'mobile',
+  managed: 'managed',
+};
+const FIREFOX_ROLES: Record<string, RootRole> = {
+  toolbar_____: 'bar',
+  unfiled_____: 'other',
+  menu________: 'menu',
+  mobile______: 'mobile',
+};
+
+/**
+ * Maps the children of the browser's top-level node to paths. One folder per
+ * role gets `/<role>`; account and local folders of one role become
+ * `/<role>.account` and `/<role>.local`. Roots with no known role are listed
+ * read-only as `/x-<id>`.
+ */
+export function describeRoots(tree: RootNode[]): {
+  roots: BookmarkRoot[];
+  warnings: string[];
+} {
+  const warnings: string[] = [];
+  const nodes = tree[0]?.children ?? [];
+  const described = nodes.map((node) => {
+    const role = node.folderType
+      ? Object.hasOwn(CHROMIUM_ROLES, node.folderType)
+        ? CHROMIUM_ROLES[node.folderType]
+        : undefined
+      : Object.hasOwn(FIREFOX_ROLES, node.id)
+        ? FIREFOX_ROLES[node.id]
+        : undefined;
+    const root: BookmarkRoot = {
+      id: node.id,
+      title: node.title,
+      path: '',
+      readOnly: role === undefined || role === 'managed' || node.unmodifiable !== undefined,
+    };
+    if (role) {
+      root.role = role;
+    }
+    if (node.folderType !== undefined) {
+      root.folderType = node.folderType;
+    }
+    if (typeof node.syncing === 'boolean') {
+      root.syncing = node.syncing;
+      if (role && role !== 'managed') {
+        root.storage = node.syncing ? 'account' : 'local';
+      }
+    }
+    return root;
+  });
+
+  const byRole = Map.groupBy(
+    described.filter((root) => root.role),
+    (root) => root.role,
+  );
+  for (const [role, roots] of byRole) {
+    if (roots.length === 1) {
+      roots[0]!.path = `/${role}`;
+      continue;
+    }
+    const storages = new Set(roots.map((root) => root.storage));
+    const distinct = storages.size === roots.length && !storages.has(undefined);
+    for (const root of roots) {
+      root.path = distinct ? `/${role}.${root.storage}` : `/${role}.x-${root.id}`;
+    }
+    if (!distinct) {
+      warnings.push(`${roots.length} ${role} roots share a storage type; their paths use IDs`);
+    }
+  }
+  for (const root of described) {
+    if (!root.role) {
+      root.path = `/x-${root.id}`;
+      warnings.push(`unknown root ${JSON.stringify(root.title)} (${root.id}) is read-only`);
+    }
+  }
+  return { roots: described, warnings };
+}

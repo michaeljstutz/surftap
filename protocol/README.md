@@ -57,10 +57,25 @@ public keys, and signatures travel as base64url without padding.
 
 ## Keepalive
 
-After `ready`, the extension sends `ping` every 20 seconds and the hub answers
-`pong`, also while a pairing request waits for approval. The traffic keeps the
+After `ready`, the extension sends `ping` once 20 seconds pass without a
+message from the hub, and the hub answers `pong`, also while a pairing request waits for approval. The traffic keeps the
 Chrome MV3 service worker from idling out, and a missing `pong` tells the
 extension to reconnect.
+
+## Tool calls
+
+After `ready`, the hub sends `call` with a `callId`, the tool name, the
+calling MCP token's name, and the arguments. The extension answers with
+`call_result` (the tool's result) or `call_error` (`unknown_tool`,
+`invalid_args`, or `internal`, plus a message) carrying the same `callId`.
+Calls may overlap, and answers may come in any order. `callId` counts up per
+connection and wraps at 2^32.
+
+The tool name is a plain string rather than an enum, so an extension that
+handles `call` but predates a tool answers `unknown_tool` instead of rejecting
+the message. The
+extension runs only tools in its bundled handler table. Result types, such as
+`Capabilities`, are in the schema; the hub ignores fields it does not know.
 
 ## Pairing
 

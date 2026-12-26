@@ -120,7 +120,9 @@ claude mcp add --transport http surftap http://127.0.0.1:47831/mcp \
   --header "Authorization: Bearer stp_..."
 ```
 
-Only `surftap_list_targets` is available so far; bookmark tools follow.
+So far the hub offers `surftap_list_targets` (paired browsers, ranked by a
+optional query) and `surftap_get_capabilities` (a browser's bookmark roots and
+the paths they map to); bookmark tools follow.
 
 ## Documentation
 

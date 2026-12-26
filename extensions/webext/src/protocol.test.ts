@@ -52,6 +52,24 @@ describe('bookmark-node fixture', () => {
   });
 });
 
+describe('tool-calls fixture', () => {
+  const fixture = readFixture('tool-calls.json');
+
+  it('matches the schema', () => {
+    expect(validate.HubMessage(fixture.call), JSON.stringify(validate.HubMessage.errors)).toBe(
+      true,
+    );
+    for (const key of ['callResult', 'callError']) {
+      expect(
+        validate.ExtensionMessage(fixture[key]),
+        JSON.stringify(validate.ExtensionMessage.errors),
+      ).toBe(true);
+    }
+    const { result } = fixture.callResult as { result: unknown };
+    expect(validate.Capabilities(result), JSON.stringify(validate.Capabilities.errors)).toBe(true);
+  });
+});
+
 describe('hub messages', () => {
   it('accepts a valid hello_ack', () => {
     const message = {
