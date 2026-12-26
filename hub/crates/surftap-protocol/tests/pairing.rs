@@ -315,6 +315,14 @@ fn hub_pairing_messages_serialize() {
         .unwrap(),
         r#"{"type":"pair_complete","targetKey":"mac-mini/brave/main"}"#
     );
+    assert_eq!(
+        serde_json::to_string(&HubMessage::Pong).unwrap(),
+        r#"{"type":"pong"}"#
+    );
+    assert_eq!(
+        serde_json::from_str::<ExtensionMessage>(r#"{"type":"ping"}"#).unwrap(),
+        ExtensionMessage::Ping
+    );
     for (code, wire) in [
         (ErrorCode::PairingUnavailable, "pairing_unavailable"),
         (ErrorCode::PairingFailed, "pairing_failed"),

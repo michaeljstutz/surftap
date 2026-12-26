@@ -387,6 +387,13 @@ async fn messages_while_pending_cancel_the_request() {
     let started = start(&hub).await;
     let (mut socket, _) = verified(&hub, &TestExtension::new(53), &started).await;
     wait_for_pending(&hub, &started).await;
+    // Keepalives are the exception.
+    send(&mut socket, json!({ "type": "ping" })).await;
+    assert_eq!(recv(&mut socket).await, json!({ "type": "pong" }));
+    assert!(matches!(
+        status(&hub, started.session).await,
+        PairingStatus::Pending { .. }
+    ));
     send(&mut socket, json!({ "type": "pair_confirm" })).await;
     expect_error(&mut socket, "invalid_message").await;
     assert_eq!(

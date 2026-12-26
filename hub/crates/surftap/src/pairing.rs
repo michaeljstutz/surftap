@@ -493,6 +493,15 @@ async fn wait_for_decision(socket: &mut WebSocket, decision: oneshot::Receiver<b
             message = socket.recv() => match message {
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return Decision::Disconnected,
                 Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                // The extension pings to keep its service worker alive while
+                // the operator decides.
+                Some(Ok(Message::Text(text)))
+                    if matches!(serde_json::from_str(&text), Ok(ExtensionMessage::Ping)) =>
+                {
+                    if send(socket, &HubMessage::Pong).await.is_err() {
+                        return Decision::Disconnected;
+                    }
+                }
                 Some(Ok(_)) => return Decision::Unexpected,
             },
         }
