@@ -65,6 +65,26 @@
       code {
         word-break: break-all;
       }
+      .card {
+        border: 1px solid #d97706;
+        border-radius: 6px;
+        padding: 8px;
+        margin-bottom: 10px;
+      }
+      .card p {
+        margin: 0 0 6px;
+      }
+      .card ul {
+        font-family: ui-monospace, monospace;
+        font-size: 11px;
+        margin: 0 0 6px;
+        padding-left: 16px;
+        word-break: break-all;
+      }
+      .card label {
+        display: inline;
+        margin: 0;
+      }
     </style>
   </head>
   <body>
@@ -100,6 +120,7 @@
     </section>
 
     <section id="paired-view" hidden>
+      <div id="prompts"></div>
       <p class="status">Target <code id="target"></code></p>
       <p class="status">Hub <code id="hub-url"></code></p>
       <p id="connection-detail" class="status"></p>

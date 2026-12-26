@@ -144,7 +144,7 @@ describe('pairing vectors', () => {
     expect(
       validate.HubMessage({
         type: 'pair_hello_ack',
-        protocolVersion: 1,
+        protocolVersion: 2,
         hubId: vectors.hub.hubId,
         hubPublicKey: vectors.hub.publicKey,
         hubNonce: vectors.hubNonce,

@@ -337,7 +337,7 @@ async fn rejects_malformed_pairing_requests() {
     }
 
     let mut message = ext.pair_hello();
-    message["protocolVersion"] = json!(2);
+    message["protocolVersion"] = json!(1);
     let mut socket = connect(&hub).await;
     send(&mut socket, message).await;
     expect_error(&mut socket, "unsupported_version").await;

@@ -511,6 +511,59 @@
           ]
         },
         {
+          "description": "The call needs the user's approval in the browser. The final\n`call_result` or `call_error` for this `callId` follows once the user\ndecides or the prompt expires, which can take minutes. Identical\nretries share a `requestId` and its answer.",
+          "type": "object",
+          "properties": {
+            "callId": {
+              "type": "integer",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0
+            },
+            "expiresAt": {
+              "description": "ISO 8601.",
+              "type": "string"
+            },
+            "requestId": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "call_pending"
+            }
+          },
+          "required": [
+            "type",
+            "callId",
+            "requestId",
+            "expiresAt"
+          ]
+        },
+        {
+          "description": "The browser's access settings, unlock window, pause, and pending\napprovals, sent after `ready` and whenever they change. For display\nonly; the browser enforces access itself.",
+          "type": "object",
+          "properties": {
+            "access": {
+              "$ref": "#/$defs/Access"
+            },
+            "pendingApprovals": {
+              "type": "integer",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0
+            },
+            "type": {
+              "type": "string",
+              "const": "status"
+            }
+          },
+          "required": [
+            "type",
+            "access",
+            "pendingApprovals"
+          ]
+        },
+        {
           "description": "Answers `call` when the tool could not run.",
           "type": "object",
           "properties": {
@@ -776,7 +829,7 @@
           ]
         },
         {
-          "description": "Asks the extension to run a tool after `ready`. `tool` is a string so\nan older extension can answer `unknown_tool` instead of rejecting the\nmessage; `caller` names the MCP token for display.",
+          "description": "Asks the extension to run a tool after `ready`. `tool` is a string so\nan older extension can answer `unknown_tool` instead of rejecting the\nmessage; `caller` names the MCP token for display, and `caller_id`\nidentifies that token for good, since a name can be reused after the\ntoken is revoked.",
           "type": "object",
           "properties": {
             "args": true,
@@ -787,6 +840,9 @@
               "minimum": 0
             },
             "caller": {
+              "type": "string"
+            },
+            "callerId": {
               "type": "string"
             },
             "tool": {
@@ -803,6 +859,7 @@
             "callId",
             "tool",
             "caller",
+            "callerId",
             "args"
           ]
         },
@@ -1077,6 +1134,21 @@
           "description": "The capability needs the user to unlock it in the browser first.",
           "type": "string",
           "const": "approval_required"
+        },
+        {
+          "description": "The user denied the request in the browser.",
+          "type": "string",
+          "const": "denied"
+        },
+        {
+          "description": "Nobody approved the request before its prompt expired.",
+          "type": "string",
+          "const": "expired"
+        },
+        {
+          "description": "The browser already has as many approval prompts open as it allows.",
+          "type": "string",
+          "const": "too_many_pending"
         },
         {
           "description": "No bookmark or folder has this ID or path.",

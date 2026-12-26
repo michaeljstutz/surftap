@@ -1,11 +1,11 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::ToolErrorCode;
+use crate::{Access, ToolErrorCode};
 
 /// Version carried in `hello` and `hello_ack`. Additive optional fields do not
 /// bump it; breaking changes do.
-pub const PROTOCOL_VERSION: u32 = 1;
+pub const PROTOCOL_VERSION: u32 = 2;
 
 /// Domain-separation labels; the hub and extension sign different transcripts.
 pub const HUB_SIG_LABEL: &str = "surftap-hub-v1";
@@ -61,6 +61,23 @@ pub enum ExtensionMessage {
         call_id: u32,
         data: String,
         last: bool,
+    },
+    /// The call needs the user's approval in the browser. The final
+    /// `call_result` or `call_error` for this `callId` follows once the user
+    /// decides or the prompt expires, which can take minutes. Identical
+    /// retries share a `requestId` and its answer.
+    CallPending {
+        call_id: u32,
+        request_id: String,
+        /// ISO 8601.
+        expires_at: String,
+    },
+    /// The browser's access settings, unlock window, pause, and pending
+    /// approvals, sent after `ready` and whenever they change. For display
+    /// only; the browser enforces access itself.
+    Status {
+        access: Access,
+        pending_approvals: u32,
     },
     /// Answers `call` when the tool could not run.
     CallError {
@@ -119,11 +136,14 @@ pub enum HubMessage {
     Pong,
     /// Asks the extension to run a tool after `ready`. `tool` is a string so
     /// an older extension can answer `unknown_tool` instead of rejecting the
-    /// message; `caller` names the MCP token for display.
+    /// message; `caller` names the MCP token for display, and `caller_id`
+    /// identifies that token for good, since a name can be reused after the
+    /// token is revoked.
     Call {
         call_id: u32,
         tool: String,
         caller: String,
+        caller_id: String,
         args: serde_json::Value,
     },
     Error {

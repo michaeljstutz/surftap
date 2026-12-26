@@ -29,7 +29,7 @@ fn hello(instance_id: &str, protocol_version: u32, ext_nonce: &str) -> Value {
 fn valid_hello() -> Value {
     hello(
         &extension_instance_id(),
-        1,
+        2,
         &BASE64URL_NOPAD.encode(&EXT_NONCE),
     )
 }
@@ -45,7 +45,7 @@ async fn hello_ack(hub: &TestHub, socket: &mut Socket) -> (Vec<u8>, String) {
     send(socket, valid_hello()).await;
     let ack = recv(socket).await;
     assert_eq!(ack["type"], "hello_ack", "{ack}");
-    assert_eq!(ack["protocolVersion"], 1);
+    assert_eq!(ack["protocolVersion"], 2);
     assert_eq!(ack["hubId"], hub.hub.identity.hub_id.as_str());
     assert_eq!(ack["hubVersion"], env!("CARGO_PKG_VERSION"));
 
@@ -127,7 +127,7 @@ async fn rejects_unsupported_protocol_version() {
         &mut socket,
         hello(
             &extension_instance_id(),
-            2,
+            1,
             &BASE64URL_NOPAD.encode(&EXT_NONCE),
         ),
     )
@@ -143,7 +143,7 @@ async fn rejects_unknown_instance() {
         &mut socket,
         hello(
             "tgt_aaaaaaaaaaaaaaaa",
-            1,
+            2,
             &BASE64URL_NOPAD.encode(&EXT_NONCE),
         ),
     )
@@ -155,8 +155,8 @@ async fn rejects_unknown_instance() {
 async fn rejects_malformed_messages() {
     let hub = spawn_hub(&[]).await;
     for message in [
-        hello(&extension_instance_id(), 1, "AAAA"),
-        hello(&extension_instance_id(), 1, "not base64!"),
+        hello(&extension_instance_id(), 2, "AAAA"),
+        hello(&extension_instance_id(), 2, "not base64!"),
         json!({ "type": "auth", "extSig": "AA" }),
         json!({ "type": "hello" }),
     ] {

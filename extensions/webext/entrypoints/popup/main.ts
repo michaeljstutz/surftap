@@ -8,6 +8,7 @@ import {
   type PauseOption,
 } from '../../src/access';
 import type { ConnectionStatus } from '../../src/connection';
+import type { Decision, PromptInfo } from '../../src/prompts';
 import { UNLOCK_DURATIONS, type UnlockDuration } from '../../src/protocol';
 import {
   getHub,
@@ -88,7 +89,109 @@ function describeAccess(state: AccessState, now: number): string {
     const minutes = Math.ceil((state.unlockExpiresAt! - now) / 60_000);
     return `Unlocked for ${minutes} more minute${minutes === 1 ? '' : 's'}: ${state.unlockScope.join(', ')}.${suffix}`;
   }
-  return `Locked. Agents need you to unlock first.${suffix}`;
+  const ask = (['read', 'write', 'delete'] as const).filter((c) => capabilities[c] === 'prompt');
+  const silent = (['read', 'write', 'delete'] as const).filter((c) => capabilities[c] === 'silent');
+  const asks = ask.length ? ` Agents ask you first for: ${ask.join(', ')}.` : '';
+  const only = silent.length ? ` Only while unlocked: ${silent.join(', ')}.` : '';
+  return `Locked.${asks}${only}${suffix}`;
+}
+
+function element<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  text?: string,
+): HTMLElementTagNameMap[K] {
+  const el = document.createElement(tag);
+  if (text !== undefined) {
+    el.textContent = text;
+  }
+  return el;
+}
+
+function promptDetail(prompt: PromptInfo): string {
+  const minutes = Math.max(1, Math.ceil((prompt.expiresAt - Date.now()) / 60_000));
+  const id = prompt.digest.slice(0, 12) || '…';
+  return `Request ${id}. Expires in ${minutes} minute${minutes === 1 ? '' : 's'}.`;
+}
+
+// Cards are kept across renders so a choice in progress survives updates.
+const cards = new Map<string, { card: HTMLElement; detail: HTMLElement }>();
+
+function renderPrompts(prompts: PromptInfo[]): void {
+  for (const id of cards.keys()) {
+    if (!prompts.some((prompt) => prompt.requestId === id)) {
+      cards.delete(id);
+    }
+  }
+  $('prompts').replaceChildren(
+    ...prompts.map((prompt) => {
+      let entry = cards.get(prompt.requestId);
+      if (!entry) {
+        entry = renderPrompt(prompt);
+        cards.set(prompt.requestId, entry);
+      }
+      entry.detail.textContent = promptDetail(prompt);
+      return entry.card;
+    }),
+  );
+}
+
+function renderPrompt(prompt: PromptInfo): { card: HTMLElement; detail: HTMLElement } {
+  const card = element('section');
+  card.className = 'card';
+  const decide = (decision: Decision) =>
+    void send({ type: 'decide', requestId: prompt.requestId, decision });
+
+  const heading = element('p');
+  heading.append(
+    element('strong', prompt.caller),
+    ` wants to ${prompt.capability} with `,
+    element('code', prompt.tool),
+  );
+  const targets = element('ul');
+  targets.append(...prompt.targets.map((line) => element('li', line)));
+  const detail = element('p');
+  detail.className = 'status';
+
+  const deny = element('button', 'Deny');
+  deny.type = 'button';
+  deny.addEventListener('click', () => decide({ type: 'deny' }));
+  const once = element('button', 'Approve once');
+  once.type = 'button';
+  once.addEventListener('click', () => decide({ type: 'approve' }));
+
+  const duration = element('select');
+  duration.setAttribute('aria-label', 'Unlock duration');
+  duration.append(
+    ...UNLOCK_DURATIONS.map((value) => {
+      const option = element('option', value);
+      option.value = value;
+      option.selected = value === DEFAULT_DURATION;
+      return option;
+    }),
+  );
+  const includeOthers = element('input');
+  includeOthers.type = 'checkbox';
+  const othersLabel = element('label');
+  othersLabel.append(includeOthers, ' Also unlock other gated capabilities');
+  othersLabel.className = 'status';
+  const unlockBtn = element('button', 'Approve + unlock');
+  unlockBtn.type = 'button';
+  unlockBtn.addEventListener('click', () =>
+    decide({
+      type: 'approve',
+      unlock: duration.value as UnlockDuration,
+      includeOthers: includeOthers.checked,
+    }),
+  );
+
+  const buttons = element('div');
+  buttons.className = 'controls';
+  buttons.append(deny, once);
+  const unlockRow = element('div');
+  unlockRow.className = 'controls';
+  unlockRow.append(duration, unlockBtn);
+  card.append(heading, targets, detail, buttons, unlockRow, othersLabel);
+  return { card, detail };
 }
 
 function renderAccess(state: AccessState, running: RunningCall[]): void {
@@ -117,6 +220,7 @@ async function render(): Promise<void> {
   const [hub, session, access] = await Promise.all([getHub(), getSession(), loadAccess()]);
   if (hub) {
     renderAccess(access, session.running ?? []);
+    renderPrompts(session.prompts ?? []);
     const [label, detail] = describeConnection(session.connection);
     statusEl.textContent = label;
     $('target').textContent = hub.targetKey;

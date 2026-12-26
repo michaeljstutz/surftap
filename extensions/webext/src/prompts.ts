@@ -1,0 +1,226 @@
+// Approval prompts: calls held until the user decides in the popup. Prompts
+// live in the background worker and end with the hub connection.
+import type { ToolCall } from './connection';
+import { ToolError } from './errors';
+import type { Capability, UnlockDuration } from './protocol';
+
+export const PROMPT_TTL_MS = 10 * 60_000;
+export const MAX_PROMPTS = 5;
+const MAX_TARGET_LINES = 10;
+const MAX_LINE_CHARS = 120;
+
+/** What the popup shows on an approval card. */
+export interface PromptInfo {
+  requestId: string;
+  /** The MCP token's name. */
+  caller: string;
+  tool: string;
+  capability: Capability;
+  /** One line per argument, shortened. */
+  targets: string[];
+  /** SHA-256 of the tool and its arguments, hex; empty until computed. */
+  digest: string;
+  expiresAt: number;
+}
+
+export interface Approval {
+  /** Also open an unlock window this long. */
+  unlock?: UnlockDuration;
+  /** The window covers every gated capability, not just this request's. */
+  includeOthers?: boolean;
+}
+
+export type Decision = { type: 'deny' } | ({ type: 'approve' } & Approval);
+
+export interface Prompt {
+  info: PromptInfo;
+  /** Settles with the approved call's result, or rejects with a ToolError. */
+  outcome: Promise<unknown>;
+}
+
+interface Entry extends Prompt {
+  key: string;
+  /** Ends the prompt with a decision or an error; later calls do nothing. */
+  settle(outcome: Decision | ToolError): void;
+}
+
+/** JSON with sorted object keys, so equal arguments give equal text. */
+export function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(',')}]`;
+  }
+  if (value !== null && typeof value === 'object') {
+    const entries = Object.entries(value)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([key, v]) => `${JSON.stringify(key)}:${canonicalJson(v)}`);
+    return `{${entries.join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+function shorten(text: string): string {
+  return text.length > MAX_LINE_CHARS
+    ? `${text.slice(0, MAX_LINE_CHARS - 1).toWellFormed()}…`
+    : text;
+}
+
+/** One line per argument, at most ten. */
+export function describeTargets(args: unknown): string[] {
+  if (args === null || typeof args !== 'object' || Array.isArray(args)) {
+    return [];
+  }
+  const lines = Object.entries(args)
+    .filter(([, value]) => value !== null && value !== undefined)
+    .map(([key, value]) =>
+      shorten(`${key}: ${typeof value === 'string' ? value : JSON.stringify(value)}`),
+    );
+  return lines.length > MAX_TARGET_LINES
+    ? [...lines.slice(0, MAX_TARGET_LINES), `and ${lines.length - MAX_TARGET_LINES} more`]
+    : lines;
+}
+
+async function sha256Hex(text: string): Promise<string> {
+  const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+const expired = () => new ToolError('expired', 'nobody approved this request within 10 minutes');
+
+export class Prompts {
+  private readonly entries = new Map<string, Entry>();
+  private generation = 0;
+  private cancelled: ToolError | undefined;
+
+  constructor(
+    private readonly changed: (prompts: PromptInfo[]) => void,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  list(): PromptInfo[] {
+    return [...this.entries.values()].map((entry) => entry.info);
+  }
+
+  /**
+   * Changes with every `cancelAll`. Take it before the gate check that leads
+   * to `request`, so a cancel during that check also covers this call.
+   */
+  epoch(): number {
+    return this.generation;
+  }
+
+  /**
+   * Asks the user about `call`. An identical call from the same token joins
+   * the open prompt, so the call runs once and both get its answer.
+   * `execute` runs the call after approval. Throws if `cancelAll` ran since
+   * `epoch` was taken.
+   */
+  request(
+    call: ToolCall,
+    capability: Capability,
+    epoch: number,
+    execute: (approval: Approval) => Promise<unknown>,
+  ): Prompt {
+    if (epoch !== this.generation) {
+      throw this.cancelled ?? expired();
+    }
+    for (const entry of this.entries.values()) {
+      this.overdue(entry);
+    }
+    const body = canonicalJson({ tool: call.tool, args: call.args });
+    const key = `${call.callerId}\n${body}`;
+    const open = [...this.entries.values()].find((entry) => entry.key === key);
+    if (open) {
+      return open;
+    }
+    if (this.entries.size >= MAX_PROMPTS) {
+      throw new ToolError(
+        'too_many_pending',
+        `the browser already has ${MAX_PROMPTS} requests waiting for approval; wait for the user to decide`,
+      );
+    }
+    const requestId = crypto.randomUUID();
+    let settle!: (decision: Decision | ToolError) => void;
+    const decision = new Promise<Decision>((resolve, reject) => {
+      settle = (d) => {
+        if (!this.entries.delete(requestId)) {
+          return;
+        }
+        clearTimeout(timer);
+        this.emit();
+        if (d instanceof ToolError) {
+          reject(d);
+        } else {
+          resolve(d);
+        }
+      };
+    });
+    // The deadline is also checked on use, in case the timer runs late.
+    const timer = setTimeout(() => settle(expired()), PROMPT_TTL_MS);
+    const outcome = decision.then((d) => {
+      if (d.type === 'deny') {
+        throw new ToolError('denied', 'the user denied this request');
+      }
+      return execute(d);
+    });
+    // Callers await `outcome`; this keeps an unwatched rejection quiet.
+    outcome.catch(() => {});
+    const entry: Entry = {
+      key,
+      info: {
+        requestId,
+        caller: call.caller,
+        tool: call.tool,
+        capability,
+        targets: describeTargets(call.args),
+        digest: '',
+        expiresAt: this.now() + PROMPT_TTL_MS,
+      },
+      outcome,
+      settle,
+    };
+    this.entries.set(requestId, entry);
+    this.emit();
+    void sha256Hex(body).then((digest) => {
+      entry.info = { ...entry.info, digest };
+      if (this.entries.has(requestId)) {
+        this.emit();
+      }
+    });
+    return entry;
+  }
+
+  /** Applies the user's decision; false if the prompt is gone or overdue. */
+  decide(requestId: string, decision: Decision): boolean {
+    const entry = this.entries.get(requestId);
+    if (!entry || this.overdue(entry)) {
+      return false;
+    }
+    entry.settle(decision);
+    return true;
+  }
+
+  /**
+   * Ends every open prompt, and any about to open, e.g. on Pause or when
+   * the connection closes.
+   */
+  cancelAll(error: ToolError): void {
+    this.generation++;
+    this.cancelled = error;
+    for (const entry of this.entries.values()) {
+      entry.settle(error);
+    }
+  }
+
+  /** Expires `entry` now if its deadline passed. */
+  private overdue(entry: Entry): boolean {
+    if (this.now() < entry.info.expiresAt) {
+      return false;
+    }
+    entry.settle(expired());
+    return true;
+  }
+
+  private emit(): void {
+    this.changed(this.list());
+  }
+}

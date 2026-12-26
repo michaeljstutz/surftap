@@ -87,7 +87,7 @@ async function fakeHub(script: HubScript = {}) {
         );
         channel.push({
           type: 'pair_hello_ack',
-          protocolVersion: 1,
+          protocolVersion: 2,
           hubId: script.wrongHubId ? 'hub_aaaaaaaaaaaaaaaa' : id,
           hubPublicKey: base64UrlEncode(hubPublicKey),
           hubNonce: base64UrlEncode(hubNonce),

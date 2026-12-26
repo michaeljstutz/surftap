@@ -15,8 +15,14 @@ import {
 } from './protocol';
 
 export type ToolCall = Extract<HubMessage, { type: 'call' }>;
-/** Runs a tool call; resolves to `call_result` or `call_error`, never rejects. */
-export type Dispatch = (call: ToolCall) => Promise<ExtensionMessage>;
+export type StatusMessage = Extract<ExtensionMessage, { type: 'status' }>;
+/** A call is waiting for the user; its answer follows on the same call ID. */
+export type OnPending = (pending: { requestId: string; expiresAt: string }) => void;
+/**
+ * Runs a tool call; resolves to `call_result` or `call_error`, never
+ * rejects. Calls `onPending` first if the call waits for approval.
+ */
+export type Dispatch = (call: ToolCall, onPending: OnPending) => Promise<ExtensionMessage>;
 
 /** How long to wait for `pong` before treating the socket as dead. */
 export const PONG_TIMEOUT_MS = 10_000;
@@ -36,6 +42,10 @@ export interface ConnectionOptions {
   meta: () => Promise<ExtensionMeta>;
   onStatus: (status: ConnectionStatus) => void;
   dispatch: Dispatch;
+  /** The gate state reported to the hub once connected and on `sendStatus`. */
+  status?: () => Promise<StatusMessage>;
+  /** Each connection ends, after the handshake or not. */
+  onClosed?: () => void;
   pingIntervalMs?: number;
   pongTimeoutMs?: number;
   firstBackoffMs?: number;
@@ -49,6 +59,9 @@ export class Connection {
   private stopped = false;
   private running = false;
   private channel: Channel | undefined;
+  /** The channel once the handshake completed. */
+  private ready: Channel | undefined;
+  private statusQueue: Promise<void> = Promise.resolve();
   private readonly stopping = new AbortController();
   private wake: (() => void) | undefined;
 
@@ -74,6 +87,26 @@ export class Connection {
     this.stopping.abort();
     this.channel?.close();
     this.wake?.();
+  }
+
+  /**
+   * Reports the gate state to the hub, if connected. Reports go one at a
+   * time, so an older snapshot never lands after a newer one.
+   */
+  sendStatus(): Promise<void> {
+    const report = async () => {
+      const channel = this.ready;
+      if (!channel || !this.options.status) {
+        return;
+      }
+      const status = await this.options.status();
+      if (this.ready === channel) {
+        trySend(channel, status);
+      }
+    };
+    const run = this.statusQueue.then(report, report);
+    this.statusQueue = run.catch(() => {});
+    return run;
   }
 
   private async run(): Promise<void> {
@@ -156,11 +189,15 @@ export class Connection {
       channel.send({ type: 'auth', extSig: base64UrlEncode(extSig as Bytes) });
       const ready = expectMessage(await channel.next(STEP_TIMEOUT_MS), 'ready');
       onReady();
+      this.ready = channel;
       this.options.onStatus({ state: 'connected', targetKey: ready.targetKey });
+      void this.sendStatus();
       await this.keepalive(channel);
     } finally {
       this.channel = undefined;
+      this.ready = undefined;
       channel.close();
+      this.options.onClosed?.();
     }
   }
 
@@ -194,13 +231,11 @@ export class Connection {
   }
 
   private async runCall(channel: Channel, call: ToolCall): Promise<void> {
-    const reply = await this.options.dispatch(call);
-    try {
-      for (const message of splitReply(reply)) {
-        channel.send(message);
-      }
-    } catch {
-      // The connection closed while the tool ran; the hub reports it.
+    const reply = await this.options.dispatch(call, ({ requestId, expiresAt }) => {
+      trySend(channel, { type: 'call_pending', callId: call.callId, requestId, expiresAt });
+    });
+    for (const message of splitReply(reply)) {
+      trySend(channel, message);
     }
   }
 
@@ -215,6 +250,14 @@ export class Connection {
     }).finally(() => {
       this.wake = undefined;
     });
+  }
+}
+
+function trySend(channel: Channel, message: ExtensionMessage): void {
+  try {
+    channel.send(message);
+  } catch {
+    // The connection closed; the hub reports it to the caller.
   }
 }
 

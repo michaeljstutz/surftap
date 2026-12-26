@@ -24,9 +24,10 @@ describe('badgeFor', () => {
     expect(badgeFor(unlockedFor(MINUTE), 0, NOW + MINUTE).text).toBe('');
   });
 
-  it('puts paused before working before the countdown', () => {
+  it('puts paused before pending before working before the countdown', () => {
     const state = { ...unlockedFor(5 * MINUTE), pausedUntil: UNTIL_RESUMED };
-    expect(badgeFor(state, 2, NOW).text).toBe('||');
+    expect(badgeFor(state, 2, NOW, 1).text).toBe('||');
+    expect(badgeFor(unlockedFor(5 * MINUTE), 2, NOW, 3)).toEqual({ text: '3', color: '#d97706' });
     expect(badgeFor(unlockedFor(5 * MINUTE), 2, NOW).text).toBe('...');
     expect(badgeFor({ policy: DEFAULT_POLICY }, 0, NOW).text).toBe('');
   });

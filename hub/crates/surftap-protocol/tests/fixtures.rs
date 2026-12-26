@@ -117,7 +117,7 @@ fn tool_call_messages_round_trip() {
     assert!(matches!(call, HubMessage::Call { call_id: 7, .. }));
     assert_eq!(serde_json::to_value(&call).unwrap(), raw["call"]);
 
-    for key in ["callResult", "callError"] {
+    for key in ["callResult", "callError", "callPending", "status"] {
         let message: ExtensionMessage = serde_json::from_value(raw[key].clone()).unwrap();
         assert_eq!(serde_json::to_value(&message).unwrap(), raw[key], "{key}");
     }

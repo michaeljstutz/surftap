@@ -135,6 +135,33 @@ describe('Controller', () => {
     expect(store.state.locks).toBe(1);
   });
 
+  it('reports when a connection ends, and sends status only while connected', async () => {
+    const channels: FakeChannel[] = [];
+    const store = fakeStore(async () => {
+      const channel = new FakeChannel();
+      channels.push(channel);
+      return channel;
+    });
+    let closed = 0;
+    let statusAsked = 0;
+    const controller = new Controller({
+      ...store.deps,
+      onClosed: () => closed++,
+      status: async () => {
+        statusAsked++;
+        throw new Error('not connected');
+      },
+    });
+    await controller.sendStatus();
+    await controller.start();
+    await until(() => channels.length === 1);
+    await controller.sendStatus();
+    channels[0]!.close();
+    await until(() => closed === 1);
+    expect(statusAsked).toBe(0);
+    await controller.forget();
+  });
+
   it('remembers repair_needed across a worker restart, even without a reason', async () => {
     let connects = 0;
     const store = fakeStore(async () => {

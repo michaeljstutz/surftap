@@ -43,10 +43,18 @@ checks each call's arguments against the protocol schema.
 
 The read tools return bookmark titles, URLs, and paths, so each browser gates
 them itself; neither the hub nor a token can open the gate. Reads need the
-`read` capability, which defaults to prompting: until approvals exist, a read
-outside an unlock window the user opened in the popup fails with
-`approval_required`. The extension checks its stored window and pause state
-immediately before each call runs. A clock that moved back before the
+`read` capability, which defaults to prompting: outside an unlock window, a
+read waits until the user approves or denies it in the popup, or it expires
+after 10 minutes. The card shows the calling token's name, the tool, its
+arguments, and a digest of both; the token name is chosen by whoever created
+the token, so treat it as a label, not proof of identity. An identical
+request from the same token (by its ID, not its name) joins the waiting
+one, and at most 5 wait at once. The extension checks its stored window and pause state immediately
+before each call runs, including after approval. The hub keeps approval
+results in memory for about 10 minutes, up to 64 MiB and 1024 requests in
+total, and only
+the token that made a request can collect it; a later token with the same
+name cannot. A clock that moved back before the
 window's start, or a browser restart, closes the window; Pause all blocks
 every capability and survives restarts. `surftap_get_capabilities` is not
 gated and returns only the top-level folders and access settings. No tool

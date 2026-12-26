@@ -175,6 +175,7 @@ async fn list_targets_ranks_matches_and_records_token_use() {
             "bookmarks_get_children",
             "bookmarks_get_tree",
             "bookmarks_search",
+            "surftap_await_approval",
             "surftap_get_capabilities",
             "surftap_list_targets"
         ],
@@ -703,4 +704,287 @@ async fn large_results_arrive_in_parts() {
         too_large["error"]["data"]["code"], "result_too_large",
         "{too_large}"
     );
+}
+
+async fn tool_call(hub: &common::TestHub, token: &str, tool: &str, arguments: Value) -> Value {
+    mcp(
+        hub,
+        Some(token),
+        &[],
+        json!({
+            "jsonrpc": "2.0", "id": 5, "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments}
+        }),
+    )
+    .await
+    .json()
+    .await
+    .unwrap()
+}
+
+/// Starts `bookmarks_get` and plays an extension that asks the user, then
+/// lets `answer` finish the call. Returns the MCP response.
+async fn approval_flow(
+    hub: &common::TestHub,
+    token: &str,
+    socket: &mut common::Socket,
+    answer: impl FnOnce(Value) -> Option<Value>,
+) -> Value {
+    let request = tool_call(
+        hub,
+        token,
+        "bookmarks_get",
+        json!({"target": extension_instance_id(), "ids": ["5"]}),
+    );
+    let extension = async {
+        let call = recv(socket).await;
+        let id = call["callId"].clone();
+        send(
+            socket,
+            json!({"type": "call_pending", "callId": id, "requestId": "r1", "expiresAt": "2026-12-26T12:10:00.000Z"}),
+        )
+        .await;
+        if let Some(mut reply) = answer(call) {
+            reply["callId"] = id;
+            send(socket, reply).await;
+        }
+    };
+    tokio::join!(request, extension).0
+}
+
+fn nodes_result() -> Value {
+    json!({"type": "call_result", "result": {"nodes": [node("5", "/bar/T")]}})
+}
+
+#[tokio::test]
+async fn approved_calls_return_normally_within_the_hold() {
+    let hub = spawn_hub(&[]).await;
+    let token = create_token(&hub, "agent").await;
+    let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
+    let body = approval_flow(&hub, &token, &mut socket, |_| Some(nodes_result())).await;
+    assert_eq!(
+        body["result"]["structuredContent"]["nodes"][0]["id"], "5",
+        "{body}"
+    );
+
+    let denied = approval_flow(&hub, &token, &mut socket, |_| {
+        Some(json!({"type": "call_error", "code": "denied", "message": "the user denied this request"}))
+    })
+    .await;
+    assert_eq!(denied["error"]["data"]["code"], "denied", "{denied}");
+}
+
+#[tokio::test]
+async fn pending_approvals_are_picked_up_by_their_token() {
+    let hub = spawn_hub(&[]).await;
+    hub.hub
+        .set_approval_hold(std::time::Duration::from_millis(300));
+    let token = create_token(&hub, "agent").await;
+    let other = create_token(&hub, "other").await;
+    let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
+    let mut call = Value::Null;
+    let pending = approval_flow(&hub, &token, &mut socket, |c| {
+        call = c;
+        None
+    })
+    .await;
+    let error = &pending["error"];
+    assert_eq!(error["data"]["code"], "approval_pending", "{pending}");
+    assert_eq!(error["data"]["expiresAt"], "2026-12-26T12:10:00.000Z");
+    assert!(
+        error["message"]
+            .as_str()
+            .unwrap()
+            .contains("surftap_await_approval")
+    );
+    let id = error["data"]["requestId"].as_str().unwrap().to_owned();
+    assert!(id.starts_with("apr_"), "{id}");
+
+    let stranger = tool_call(
+        &hub,
+        &other,
+        "surftap_await_approval",
+        json!({"requestId": id}),
+    )
+    .await;
+    assert_eq!(
+        stranger["error"]["data"]["code"], "unknown_request",
+        "{stranger}"
+    );
+    let still = tool_call(
+        &hub,
+        &token,
+        "surftap_await_approval",
+        json!({"requestId": id}),
+    )
+    .await;
+    assert_eq!(
+        still["error"]["data"]["code"], "approval_pending",
+        "{still}"
+    );
+
+    let mut reply = nodes_result();
+    reply["callId"] = call["callId"].clone();
+    send(&mut socket, reply).await;
+    let picked = tool_call(
+        &hub,
+        &token,
+        "surftap_await_approval",
+        json!({"requestId": id}),
+    )
+    .await;
+    let result = &picked["result"]["structuredContent"];
+    assert_eq!(result["tool"], "bookmarks_get", "{picked}");
+    assert_eq!(result["slug"], "mac-mini/brave/main");
+    assert_eq!(result["result"]["nodes"][0]["id"], "5");
+
+    let unknown = tool_call(
+        &hub,
+        &token,
+        "surftap_await_approval",
+        json!({"requestId": "apr_nope"}),
+    )
+    .await;
+    assert_eq!(
+        unknown["error"]["data"]["code"], "unknown_request",
+        "{unknown}"
+    );
+}
+
+#[tokio::test]
+async fn a_new_token_with_a_reused_name_cannot_pick_up_approvals() {
+    let hub = spawn_hub(&[]).await;
+    hub.hub
+        .set_approval_hold(std::time::Duration::from_millis(300));
+    let token = create_token(&hub, "agent").await;
+    let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
+    let mut call = Value::Null;
+    let pending = approval_flow(&hub, &token, &mut socket, |c| {
+        call = c;
+        None
+    })
+    .await;
+    let id = pending["error"]["data"]["requestId"].clone();
+    let caller_id = call["callerId"].as_str().unwrap().to_owned();
+    assert!(caller_id.starts_with("tok_"), "{call}");
+    assert_eq!(call["caller"], "agent");
+
+    assert!(hub.hub.revoke_token("agent").unwrap());
+    let reused = create_token(&hub, "agent").await;
+    let mut reply = nodes_result();
+    reply["callId"] = call["callId"].clone();
+    send(&mut socket, reply).await;
+    let picked = tool_call(
+        &hub,
+        &reused,
+        "surftap_await_approval",
+        json!({"requestId": id}),
+    )
+    .await;
+    assert_eq!(
+        picked["error"]["data"]["code"], "unknown_request",
+        "{picked}"
+    );
+
+    // The new token's calls carry a different caller ID.
+    let request = tool_call(
+        &hub,
+        &reused,
+        "bookmarks_get",
+        json!({"target": extension_instance_id(), "ids": ["5"]}),
+    );
+    let extension = async {
+        let call = recv(&mut socket).await;
+        assert_eq!(call["caller"], "agent");
+        assert_ne!(call["callerId"], caller_id.as_str());
+        let mut reply = nodes_result();
+        reply["callId"] = call["callId"].clone();
+        send(&mut socket, reply).await;
+    };
+    tokio::join!(request, extension);
+}
+
+#[tokio::test]
+async fn awaited_results_are_checked_like_direct_ones() {
+    let hub = spawn_hub(&[]).await;
+    hub.hub
+        .set_approval_hold(std::time::Duration::from_millis(300));
+    let token = create_token(&hub, "agent").await;
+    let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
+    let mut call = Value::Null;
+    let pending = approval_flow(&hub, &token, &mut socket, |c| {
+        call = c;
+        None
+    })
+    .await;
+    let id = pending["error"]["data"]["requestId"].clone();
+    send(
+        &mut socket,
+        json!({"type": "call_result", "callId": call["callId"], "result": {"nodes": "not a list"}}),
+    )
+    .await;
+    let picked = tool_call(
+        &hub,
+        &token,
+        "surftap_await_approval",
+        json!({"requestId": id}),
+    )
+    .await;
+    assert_eq!(
+        picked["error"]["data"]["code"], "invalid_result",
+        "{picked}"
+    );
+}
+
+#[tokio::test]
+async fn a_closed_connection_ends_pending_approvals() {
+    let hub = spawn_hub(&[]).await;
+    hub.hub
+        .set_approval_hold(std::time::Duration::from_millis(300));
+    let token = create_token(&hub, "agent").await;
+    let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
+    let pending = approval_flow(&hub, &token, &mut socket, |_| None).await;
+    let id = pending["error"]["data"]["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    drop(socket);
+    let ended = tool_call(
+        &hub,
+        &token,
+        "surftap_await_approval",
+        json!({"requestId": id}),
+    )
+    .await;
+    assert_eq!(
+        ended["error"]["data"]["code"], "target_disconnected",
+        "{ended}"
+    );
+}
+
+#[tokio::test]
+async fn list_targets_shows_the_reported_status() {
+    let hub = spawn_hub(&[]).await;
+    let token = create_token(&hub, "agent").await;
+    let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
+    send(
+        &mut socket,
+        json!({"type": "status", "pendingApprovals": 2, "access": {
+            "settings": {"read": "prompt", "write": "prompt", "delete": "not_offered"},
+            "pause": {}
+        }}),
+    )
+    .await;
+    for _ in 0..100 {
+        let body = tool_call(&hub, &token, "surftap_list_targets", json!({})).await;
+        let target = &body["result"]["structuredContent"]["targets"][0];
+        if !target["access"].is_null() {
+            assert_eq!(target["pendingApprovals"], 2, "{body}");
+            assert_eq!(target["access"]["settings"]["delete"], "not_offered");
+            assert_eq!(target["access"]["pause"], json!({}));
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("status never arrived");
 }

@@ -16,7 +16,7 @@ use tokio::sync::{mpsc, oneshot};
 use tracing::{debug, info};
 
 use crate::filter::websocket_origin_allowed;
-use crate::{CallError, Hub, PendingCall, pairing};
+use crate::{CallError, CallOutcome, Hub, PendingCall, approvals, pairing};
 
 /// Each handshake step must arrive within this window.
 pub const HANDSHAKE_STEP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -39,7 +39,7 @@ static NEXT_CONNECTION_ID: AtomicU64 = AtomicU64::new(1);
 /// Calls queued for one connection before `Hub::call` waits for room.
 const CALL_QUEUE: usize = 32;
 
-type Reply = oneshot::Sender<Result<serde_json::Value, CallError>>;
+type Reply = oneshot::Sender<Result<CallOutcome, CallError>>;
 type Registered = (
     String,
     u64,
@@ -113,7 +113,9 @@ async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
 
     // Calls waiting for an answer. Dropping the map on exit tells their
     // callers the connection closed.
-    let mut pending: HashMap<u32, Reply> = HashMap::new();
+    let mut pending: HashMap<u32, Waiting> = HashMap::new();
+    // Calls the browser holds for the user's approval, by hub request ID.
+    let mut approving: HashMap<u32, String> = HashMap::new();
     // Result text received so far for calls answering in parts.
     let mut parts: HashMap<u32, String> = HashMap::new();
     // Frees partial results of calls that timed out on an idle connection.
@@ -128,8 +130,7 @@ async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
                 break;
             }
             _ = prune.tick() => {
-                pending.retain(|_, reply| !reply.is_closed());
-                parts.retain(|call_id, _| pending.contains_key(call_id));
+                forget_abandoned(&hub, &mut pending, &mut approving, &mut parts);
             }
             Some(call) = calls.recv() => {
                 // The caller timed out while the call waited in the queue.
@@ -137,21 +138,24 @@ async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
                     continue;
                 }
                 // Forget calls whose callers gave up, so an extension that
-                // never answers cannot grow the map.
-                pending.retain(|_, reply| !reply.is_closed());
-                parts.retain(|call_id, _| pending.contains_key(call_id));
-                let call_id = allocate_call_id(&pending, &mut next_call_id);
+                // never answers cannot grow the maps.
+                forget_abandoned(&hub, &mut pending, &mut approving, &mut parts);
+                let call_id = allocate_call_id(
+                    |id| pending.contains_key(&id) || approving.contains_key(&id),
+                    &mut next_call_id,
+                );
                 let message = HubMessage::Call {
                     call_id,
-                    tool: call.tool,
+                    tool: call.tool.clone(),
                     caller: call.caller,
+                    caller_id: call.caller_id.clone(),
                     args: call.args,
                 };
                 if send(&mut socket, &message).await.is_err() {
                     let _ = call.reply.send(Err(CallError::Disconnected));
                     break;
                 }
-                pending.insert(call_id, call.reply);
+                pending.insert(call_id, Waiting { reply: call.reply, tool: call.tool, caller_id: call.caller_id });
             }
             message = socket.recv() => match message {
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
@@ -163,22 +167,46 @@ async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
                     }
                     Ok(ExtensionMessage::CallResult { call_id, result }) => {
                         parts.remove(&call_id);
-                        if let Some(reply) = pending.remove(&call_id) {
-                            let _ = reply.send(Ok(result));
-                        }
+                        finish(&hub, &mut pending, &mut approving, call_id, Ok(result));
                     }
                     Ok(ExtensionMessage::CallResultPart { call_id, data, last }) => {
-                        if let Some(answer) = add_part(&mut parts, &pending, call_id, &data, last)
-                            && let Some(reply) = pending.remove(&call_id)
-                        {
-                            let _ = reply.send(answer);
+                        let live = pending.get(&call_id).is_some_and(|w| !w.reply.is_closed())
+                            || approving.contains_key(&call_id);
+                        if let Some(answer) = add_part(&mut parts, live, call_id, &data, last) {
+                            finish(&hub, &mut pending, &mut approving, call_id, answer);
                         }
                     }
                     Ok(ExtensionMessage::CallError { call_id, code, message }) => {
                         parts.remove(&call_id);
-                        if let Some(reply) = pending.remove(&call_id) {
-                            let _ = reply.send(Err(CallError::Failed { code, message }));
+                        let failed = Err(CallError::Failed { code, message });
+                        finish(&hub, &mut pending, &mut approving, call_id, failed);
+                    }
+                    Ok(ExtensionMessage::CallPending { call_id, request_id, expires_at }) => {
+                        if let Some(waiting) = pending.remove(&call_id) {
+                            let (id, new) = hub.approvals.open(
+                                &instance_id,
+                                &request_id,
+                                &waiting.tool,
+                                &waiting.caller_id,
+                                &expires_at,
+                            );
+                            approving.insert(call_id, id.clone());
+                            // Expire the request even if no other approval
+                            // comes along to prune it.
+                            if new {
+                                let weak = Arc::downgrade(&hub);
+                                tokio::spawn(async move {
+                                    tokio::time::sleep(approvals::APPROVAL_TTL).await;
+                                    if let Some(hub) = weak.upgrade() {
+                                        hub.approvals.prune();
+                                    }
+                                });
+                            }
+                            let _ = waiting.reply.send(Ok(CallOutcome::Pending(id)));
                         }
+                    }
+                    Ok(ExtensionMessage::Status { access, pending_approvals }) => {
+                        hub.set_status(&instance_id, connection_id, access, pending_approvals);
                     }
                     _ => {}
                 },
@@ -187,24 +215,60 @@ async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
         }
     }
 
+    // The browser drops its prompts with the connection.
+    for id in approving.values() {
+        hub.approvals.resolve(id, Err(CallError::Disconnected));
+    }
     hub.unregister(&instance_id, connection_id);
     info!(%instance_id, "extension disconnected");
 }
 
-/// Adds one piece of a result sent in parts. Returns the answer once the
-/// last piece arrives or the text passes `MAX_RESULT_BYTES`.
+/// A call sent to the extension, waiting for its first answer.
+struct Waiting {
+    reply: Reply,
+    tool: String,
+    /// The calling token's ID, which owns any approval this call waits for.
+    caller_id: String,
+}
+
+/// Routes a final answer to its caller, or to the approval it was held for.
+fn finish(
+    hub: &Hub,
+    pending: &mut HashMap<u32, Waiting>,
+    approving: &mut HashMap<u32, String>,
+    call_id: u32,
+    answer: Result<serde_json::Value, CallError>,
+) {
+    if let Some(waiting) = pending.remove(&call_id) {
+        let _ = waiting.reply.send(answer.map(CallOutcome::Done));
+    } else if let Some(id) = approving.remove(&call_id) {
+        hub.approvals.resolve(&id, answer);
+    }
+}
+
+fn forget_abandoned(
+    hub: &Hub,
+    pending: &mut HashMap<u32, Waiting>,
+    approving: &mut HashMap<u32, String>,
+    parts: &mut HashMap<u32, String>,
+) {
+    pending.retain(|_, waiting| !waiting.reply.is_closed());
+    approving.retain(|_, id| hub.approvals.waiting(id));
+    parts.retain(|call_id, _| pending.contains_key(call_id) || approving.contains_key(call_id));
+}
+
+/// Adds one piece of a result sent in parts for a call still `live`.
+/// Returns the answer once the last piece arrives or the text passes
+/// `MAX_RESULT_BYTES`.
 fn add_part(
     parts: &mut HashMap<u32, String>,
-    pending: &HashMap<u32, Reply>,
+    live: bool,
     call_id: u32,
     data: &str,
     last: bool,
 ) -> Option<Result<serde_json::Value, CallError>> {
     // The caller gave up (e.g. timed out): drop what arrived.
-    if !pending
-        .get(&call_id)
-        .is_some_and(|reply| !reply.is_closed())
-    {
+    if !live {
         parts.remove(&call_id);
         return None;
     }
@@ -221,9 +285,9 @@ fn add_part(
     Some(serde_json::from_str(&text).map_err(|_| CallError::Malformed))
 }
 
-/// Returns the next call ID, skipping IDs still waiting after a wrap.
-fn allocate_call_id(pending: &HashMap<u32, Reply>, next: &mut u32) -> u32 {
-    while pending.contains_key(next) {
+/// Returns the next call ID, skipping IDs still in use after a wrap.
+fn allocate_call_id(taken: impl Fn(u32) -> bool, next: &mut u32) -> u32 {
+    while taken(*next) {
         *next = next.wrapping_add(1);
     }
     let call_id = *next;
@@ -361,42 +425,30 @@ mod tests {
     use super::*;
 
     #[test]
-    fn call_ids_wrap_and_skip_waiting_calls() {
-        let mut pending = HashMap::new();
-        let (reply, _rx) = oneshot::channel();
-        pending.insert(0, reply);
+    fn call_ids_wrap_and_skip_ids_in_use() {
         let mut next = u32::MAX;
-        assert_eq!(allocate_call_id(&pending, &mut next), u32::MAX);
-        assert_eq!(allocate_call_id(&pending, &mut next), 1);
+        assert_eq!(allocate_call_id(|id| id == 0, &mut next), u32::MAX);
+        assert_eq!(allocate_call_id(|id| id == 0, &mut next), 1);
         assert_eq!(next, 2);
     }
 
     #[test]
     fn parts_are_dropped_for_abandoned_calls_and_bounded_per_connection() {
-        let mut pending = HashMap::new();
         let mut parts = HashMap::new();
-        let (live, _live_rx) = oneshot::channel();
-        let (abandoned, abandoned_rx) = oneshot::channel();
-        pending.insert(1, live);
-        pending.insert(2, abandoned);
-
-        assert!(add_part(&mut parts, &pending, 2, "{", false).is_none());
-        drop(abandoned_rx);
-        assert!(add_part(&mut parts, &pending, 2, "}", true).is_none());
+        assert!(add_part(&mut parts, true, 2, "{", false).is_none());
+        assert!(add_part(&mut parts, false, 2, "}", true).is_none());
         assert!(!parts.contains_key(&2));
 
         let half = "x".repeat(MAX_RESULT_BYTES / 2);
-        assert!(add_part(&mut parts, &pending, 1, &half, false).is_none());
-        let (other, _other_rx) = oneshot::channel();
-        pending.insert(3, other);
-        assert!(add_part(&mut parts, &pending, 3, &half, false).is_none());
+        assert!(add_part(&mut parts, true, 1, &half, false).is_none());
+        assert!(add_part(&mut parts, true, 3, &half, false).is_none());
         assert!(matches!(
-            add_part(&mut parts, &pending, 3, "x", false),
+            add_part(&mut parts, true, 3, "x", false),
             Some(Err(CallError::TooLarge))
         ));
         assert!(!parts.contains_key(&3));
         assert!(matches!(
-            add_part(&mut parts, &pending, 1, "x", true),
+            add_part(&mut parts, true, 1, "x", true),
             Some(Err(CallError::Malformed))
         ));
     }

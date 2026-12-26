@@ -73,7 +73,7 @@ async function fakeHub(behaviors: Behavior[]) {
           );
           channel.push({
             type: 'hello_ack',
-            protocolVersion: 1,
+            protocolVersion: 2,
             hubId: behavior === 'other_hub' ? 'hub_aaaaaaaaaaaaaaaa' : pinned.hubId,
             hubVersion: '0.0.0',
             hubNonce: base64UrlEncode(hubNonce),
@@ -235,7 +235,7 @@ describe('Connection', () => {
     const channel = hub.channels[0]!;
     await until(() => channel.sent.some((m) => m.type === 'ping'));
     const call = (callId: number, tool: string) =>
-      channel.push({ type: 'call', callId, tool, caller: 'agent', args: {} });
+      channel.push({ type: 'call', callId, tool, caller: 'agent', callerId: 'tok_a', args: {} });
     call(1, 'slow');
     call(2, 'fast');
     await until(() => channel.sent.some((m) => m.type === 'call_result' && m.callId === 2));
@@ -245,6 +245,106 @@ describe('Connection', () => {
     release();
     await until(() => channel.sent.some((m) => m.type === 'call_result' && m.callId === 1));
     expect(channel.closed).toBe(false);
+    connection.stop();
+  });
+
+  it('reports pending calls and the gate state, and says when the connection ends', async () => {
+    const hub = await fakeHub(['ok']);
+    let release!: () => void;
+    const approved = new Promise<void>((resolve) => (release = resolve));
+    let pendingApprovals = 0;
+    let closed = 0;
+    const connection = new Connection({
+      connect: hub.connect,
+      hub: hub.pinned,
+      keyPair: hub.extKeys,
+      meta: async () => META,
+      dispatch: async (call, onPending) => {
+        onPending({ requestId: 'req', expiresAt: '2026-01-01T00:10:00.000Z' });
+        await approved;
+        return { type: 'call_result', callId: call.callId, result: 'ok' };
+      },
+      status: async () => ({
+        type: 'status',
+        access: { settings: { read: 'prompt', write: 'prompt', delete: 'prompt' } },
+        pendingApprovals,
+      }),
+      onClosed: () => closed++,
+      onStatus: () => {},
+      pingIntervalMs: 1000,
+    });
+    await connection.sendStatus();
+    connection.ensure();
+    await until(() => hub.channels[0]?.sent.some((m) => m.type === 'status') ?? false);
+    const channel = hub.channels[0]!;
+    expect(channel.sent.filter((m) => m.type === 'status')).toEqual([
+      expect.objectContaining({ pendingApprovals: 0 }),
+    ]);
+    channel.push({
+      type: 'call',
+      callId: 4,
+      tool: 'reader',
+      caller: 'agent',
+      callerId: 'tok_a',
+      args: {},
+    });
+    await until(() => channel.sent.some((m) => m.type === 'call_pending'));
+    expect(channel.sent.find((m) => m.type === 'call_pending')).toEqual({
+      type: 'call_pending',
+      callId: 4,
+      requestId: 'req',
+      expiresAt: '2026-01-01T00:10:00.000Z',
+    });
+    pendingApprovals = 1;
+    await connection.sendStatus();
+    expect(channel.sent.filter((m) => m.type === 'status').at(-1)).toMatchObject({
+      pendingApprovals: 1,
+    });
+    release();
+    await until(() => channel.sent.some((m) => m.type === 'call_result'));
+    expect(closed).toBe(0);
+    connection.stop();
+    await until(() => closed === 1);
+  });
+
+  it('sends status reports in the order they were asked for', async () => {
+    const hub = await fakeHub(['ok']);
+    const releases: (() => void)[] = [];
+    let asked = 0;
+    const connection = new Connection({
+      connect: hub.connect,
+      hub: hub.pinned,
+      keyPair: hub.extKeys,
+      meta: async () => META,
+      dispatch: noDispatch,
+      status: async () => {
+        const n = asked++;
+        await new Promise<void>((resolve) => releases.push(resolve));
+        return {
+          type: 'status',
+          access: { settings: { read: 'prompt', write: 'prompt', delete: 'prompt' } },
+          pendingApprovals: n,
+        };
+      },
+      onStatus: () => {},
+      pingIntervalMs: 1000,
+    });
+    connection.ensure();
+    await until(() => releases.length === 1);
+    const second = connection.sendStatus();
+    const third = connection.sendStatus();
+    // Each snapshot is taken only after the previous report went out.
+    releases[0]!();
+    await until(() => releases.length === 2);
+    releases[1]!();
+    await second;
+    await until(() => releases.length === 3);
+    releases[2]!();
+    await third;
+    const sent = hub.channels[0]!.sent.filter((m) => m.type === 'status');
+    expect(sent.map((m) => (m as { pendingApprovals: number }).pendingApprovals)).toEqual([
+      0, 1, 2,
+    ]);
     connection.stop();
   });
 

@@ -136,7 +136,7 @@ fn transcripts_are_domain_separated() {
 
 #[test]
 fn hello_round_trips() {
-    let json = r#"{"type":"hello","protocolVersion":1,"instanceId":"tgt_x","extNonce":"AA","meta":{"extensionVersion":"0.0.0","browser":"brave","os":"linux"}}"#;
+    let json = r#"{"type":"hello","protocolVersion":2,"instanceId":"tgt_x","extNonce":"AA","meta":{"extensionVersion":"0.0.0","browser":"brave","os":"linux"}}"#;
     let message: ExtensionMessage = serde_json::from_str(json).unwrap();
     let ExtensionMessage::Hello {
         protocol_version,
@@ -192,11 +192,12 @@ fn tool_calls_serialize_with_camel_case_fields() {
         call_id: 7,
         tool: "surftap_get_capabilities".into(),
         caller: "agent".into(),
+        caller_id: "tok_aaaaaaaaaaaaaaaa".into(),
         args: json!({}),
     };
     assert_eq!(
         serde_json::to_value(&call).unwrap(),
-        json!({"type": "call", "callId": 7, "tool": "surftap_get_capabilities", "caller": "agent", "args": {}})
+        json!({"type": "call", "callId": 7, "tool": "surftap_get_capabilities", "caller": "agent", "callerId": "tok_aaaaaaaaaaaaaaaa", "args": {}})
     );
     let result: ExtensionMessage =
         serde_json::from_value(json!({"type": "call_result", "callId": 7, "result": {"a": 1}}))

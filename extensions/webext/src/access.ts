@@ -140,8 +140,17 @@ export function unlocked(state: AccessState, now: number): boolean {
   );
 }
 
-/** Throws `AccessDenied` unless `capability` may run at `now`. */
-export function checkAccess(state: AccessState, capability: Capability, now: number): void {
+/**
+ * Throws `AccessDenied` unless `capability` may run at `now`. `approved`
+ * means the user approved this request in the browser, which stands in for
+ * an unlock window under the `prompt` setting only.
+ */
+export function checkAccess(
+  state: AccessState,
+  capability: Capability,
+  now: number,
+  approved = false,
+): void {
   if (paused(state, now)) {
     throw new AccessDenied('paused', 'the user paused SurfTap in this browser');
   }
@@ -153,6 +162,9 @@ export function checkAccess(state: AccessState, capability: Capability, now: num
     return;
   }
   if (unlocked(state, now) && state.unlockScope?.includes(capability)) {
+    return;
+  }
+  if (approved && setting === 'prompt') {
     return;
   }
   if (setting === 'silent') {
@@ -169,14 +181,18 @@ export function checkAccess(state: AccessState, capability: Capability, now: num
  * clock earlier than the window's start closes that window for good, so it
  * cannot reopen when the clock catches up.
  */
-export function requireAccess(capability: Capability, now = Date.now): Promise<void> {
+export function requireAccess(
+  capability: Capability,
+  now = Date.now,
+  approved = false,
+): Promise<void> {
   return serialized(async () => {
     const state = await loadAccess();
     const time = now();
     if (state.unlockStartedAt !== undefined && time < state.unlockStartedAt) {
       await closeWindow();
     }
-    checkAccess(state, capability, time);
+    checkAccess(state, capability, time, approved);
   });
 }
 
@@ -186,18 +202,23 @@ export function gatedCapabilities(settings: CapabilitySettings): Capability[] {
 }
 
 /**
- * Opens a window over every gated capability. Replaces any open window;
- * the expiry is never extended.
+ * Opens a window over `scope`, by default every gated capability. Replaces
+ * any open window; the expiry is never extended.
  */
-export function unlock(duration: UnlockDuration, now = Date.now()): Promise<number> {
+export function unlock(
+  duration: UnlockDuration,
+  now = Date.now(),
+  scope?: readonly Capability[],
+): Promise<number> {
   return serialized(async () => {
     const { policy } = await loadAccess();
+    const gated = gatedCapabilities(policy.capabilities);
     const unlockExpiresAt = now + UNLOCK_MS[duration];
     // The window opens only once both halves are written.
     await browser.storage.local.set({
       unlockStartedAt: now,
       unlockExpiresAt,
-      unlockScope: gatedCapabilities(policy.capabilities),
+      unlockScope: scope ? gated.filter((c) => scope.includes(c)) : gated,
     });
     await browser.storage.session.set({ unlockSession: now });
     return unlockExpiresAt;

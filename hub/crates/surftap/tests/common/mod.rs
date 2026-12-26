@@ -256,7 +256,7 @@ impl TestExtension {
     pub fn pair_hello(&self) -> Value {
         let mut hello = serde_json::json!({
             "type": "pair_hello",
-            "protocolVersion": 1,
+            "protocolVersion": 2,
             "extPublicKey": BASE64URL_NOPAD.encode(&self.key.verifying_key().to_bytes()),
             "extCommit": BASE64URL_NOPAD.encode(&surftap_protocol::pair_commit(&self.nonce)),
             "machine": self.machine,
@@ -378,7 +378,7 @@ pub async fn hello_as(hub: &TestHub, key: &SigningKey) -> (Socket, Value) {
         &mut socket,
         serde_json::json!({
             "type": "hello",
-            "protocolVersion": 1,
+            "protocolVersion": 2,
             "instanceId": instance_id,
             "extNonce": BASE64URL_NOPAD.encode(&HANDSHAKE_NONCE),
             "meta": { "extensionVersion": "0.0.0", "browser": "chrome" },
