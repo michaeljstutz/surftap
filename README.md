@@ -43,7 +43,7 @@ Individual groups: `mise run hub:ci`, `mise run webext:ci`, `mise run repo:ci`.
 `mise tasks` lists every task.
 
 Load the unpacked build from `extensions/webext/.output/chrome-mv3` in Brave or
-Chrome (`brave://extensions` -> Developer mode -> Load unpacked).
+Chrome 137 or later (`brave://extensions` -> Developer mode -> Load unpacked).
 
 ## Docker (multi-machine hub)
 
@@ -72,6 +72,12 @@ surftap pair                       # prints a pairing string, then asks you to c
 surftap targets                    # lists paired browsers and whether they are online
 surftap targets revoke <instanceId>
 ```
+
+Paste the pairing string into the extension popup with a machine and profile
+name (and an optional alias), check that the popup and the CLI show the same
+code, then approve it. The extension keeps its key in the browser and
+reconnects on its own; **Forget hub** in the popup deletes the key and the
+pinned hub, so the browser has to pair again.
 
 The CLI reads `admin.key` from the data dir and talks to the hub at
 `SURFTAP_HUB_URL` (default `http://127.0.0.1:47831`). Pairing strings contain

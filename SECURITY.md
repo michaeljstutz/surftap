@@ -34,7 +34,7 @@ across all clients, and pages are sent with a strict Content Security Policy.
 Over plain HTTP the cookie can be read on the network; the UI and CLI warn
 when the hub is reached that way from a non-loopback host.
 
-MCP is not implemented yet, and the extension does not pair or connect yet.
+MCP is not implemented yet, so a connected extension receives no tool calls.
 Do not expose the hub beyond loopback until the remaining controls below are
 implemented.
 
