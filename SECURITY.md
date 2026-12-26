@@ -17,10 +17,19 @@ response within roughly a week.
 
 ## Current state
 
-The scaffold hub serves only an unauthenticated `GET /healthz` (service name
-and version). It has no WebSocket, MCP, pairing, or token handling yet, and
-the extension does not connect to it. Do not expose the hub beyond loopback
-until the controls below are implemented.
+The hub serves an unauthenticated `GET /healthz` (service name and version)
+and an extension WebSocket at `/ws`. `/ws` applies the connection filtering
+and mutual Ed25519 handshake described below, but pairing, MCP, and admin
+access are not implemented yet, so no extension can be paired through
+supported tooling and the extension does not connect yet. Do not expose the
+hub beyond loopback until the remaining controls below are implemented.
+
+The hub refuses to start unless its data dir, `hub.key`, and `state.json` are
+owned by the user running it and private (see the README). It trusts the
+directories above the data dir: anyone who can rename an ancestor can swap in
+another hub-owned data dir, such as an old backup with revoked pairings. Keep
+the data dir under a path only you and root can modify, such as your home
+directory or the Docker volume.
 
 ## Planned security model (`0.1.0`)
 
