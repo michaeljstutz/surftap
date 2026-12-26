@@ -20,7 +20,7 @@ export function extTranscript(extNonce: Bytes, hubNonce: Bytes, hubId: string): 
 }
 
 /** Each field is prefixed with its length as a big-endian u32. */
-function transcript(fields: Bytes[]): Bytes {
+export function transcript(fields: Bytes[]): Bytes {
   const out = new Uint8Array(fields.reduce((n, f) => n + 4 + f.length, 0));
   const view = new DataView(out.buffer);
   let offset = 0;

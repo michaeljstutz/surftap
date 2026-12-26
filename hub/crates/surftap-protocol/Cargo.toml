@@ -13,6 +13,7 @@ description = "SurfTap wire-protocol types shared by the hub and its clients."
 
 [dependencies]
 data-encoding = "2.11"
+hmac = "0.13.0"
 schemars = "1.2"
 serde.workspace = true
 sha2 = "0.11"

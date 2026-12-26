@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 mod handshake;
 mod identity;
+mod pairing;
 mod schema;
 
 pub use handshake::{
@@ -10,6 +11,10 @@ pub use handshake::{
     PROTOCOL_VERSION, ext_transcript, hub_transcript,
 };
 pub use identity::{hub_id, instance_id};
+pub use pairing::{
+    PAIR_CODE_LABEL, PAIR_COMMIT_LABEL, PAIR_EXT_MAC_LABEL, PAIR_HUB_MAC_LABEL, PairingSecret,
+    PairingTranscript, encode_pairing_secret, pair_commit, pairing_string,
+};
 pub use schema::protocol_schema;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

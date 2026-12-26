@@ -1,0 +1,99 @@
+{
+  "alias": "mini",
+  "browser": "brave",
+  "codeInput": "00000014737572667461702d706169722d636f64652d7631000000146875625f6c346762656d616d6f377a7a6f656c6400000020170d220502beb44fadc1c4072daeb1f5938770671e1df571e551b0a5dd441271000000147467745f746d79746278733570616167346777710000002031cf7f6da732c89c2bd4b681cd9f78e0728e4ad6d1111ad5cb5aab783874c25d000000203e51532bb9d6998a1ea3969427a0d15c3015d77b5a45457ee4531ebc4052f32000000020202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f000000086d61632d6d696e69000000056272617665000000046d61696e000000046d696e6900000020000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "confirmationCode": "765394",
+  "extCommit": "PlFTK7nWmYoeo5aUJ6DRXDAV13taRUV-5FMevEBS8yA",
+  "extMac": "Uq6lra6LxFrs6aEeYU0jiwNXJxhT66ytuBrHy--3ZV4",
+  "extMacInput": "00000013737572667461702d706169722d6578742d7631000000146875625f6c346762656d616d6f377a7a6f656c6400000020170d220502beb44fadc1c4072daeb1f5938770671e1df571e551b0a5dd441271000000147467745f746d79746278733570616167346777710000002031cf7f6da732c89c2bd4b681cd9f78e0728e4ad6d1111ad5cb5aab783874c25d000000203e51532bb9d6998a1ea3969427a0d15c3015d77b5a45457ee4531ebc4052f32000000020202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f000000086d61632d6d696e69000000056272617665000000046d61696e000000046d696e6900000020000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "extNonce": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8",
+  "extension": {
+    "instanceId": "tgt_tmytbxs5paag4gwq",
+    "publicKey": "Mc9_bacyyJwr1LaBzZ944HKOStbRERrVy1qreDh0wl0"
+  },
+  "hub": {
+    "hubId": "hub_l4gbemamo7zzoeld",
+    "publicKey": "Fw0iBQK-tE-twcQHLa6x9ZOHcGceHfVx5VGwpd1EEnE"
+  },
+  "hubMac": "FMhHkahTi4tspjf_sC2niwBv70Dtn2-ZGQb9KADOFEM",
+  "hubMacInput": "00000013737572667461702d706169722d6875622d7631000000146875625f6c346762656d616d6f377a7a6f656c6400000020170d220502beb44fadc1c4072daeb1f5938770671e1df571e551b0a5dd441271000000147467745f746d79746278733570616167346777710000002031cf7f6da732c89c2bd4b681cd9f78e0728e4ad6d1111ad5cb5aab783874c25d000000203e51532bb9d6998a1ea3969427a0d15c3015d77b5a45457ee4531ebc4052f32000000020202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f000000086d61632d6d696e69000000056272617665000000046d61696e000000046d696e69",
+  "hubNonce": "ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+  "leadingZeroCode": {
+    "alias": "mini257",
+    "confirmationCode": "001922"
+  },
+  "machine": "mac-mini",
+  "pairingString": "wss://hub.example.ts.net/ws#79E9-23QQ-49MB-83E3",
+  "parseCases": [
+    {
+      "input": "wss://hub.example.ts.net/ws#79E9-23QQ-49MB-83E3",
+      "secret": "3a5c910ef72268b40dc3",
+      "wsUrl": "wss://hub.example.ts.net/ws"
+    },
+    {
+      "input": "  wss://hub.example.ts.net/ws#79e923qq49mb83e3\n",
+      "secret": "3a5c910ef72268b40dc3",
+      "wsUrl": "wss://hub.example.ts.net/ws"
+    },
+    {
+      "input": "ws://127.0.0.1:47831/ws#ZZZZ-ZZZZ-ZZZZ-ZZZZ",
+      "secret": "ffffffffffffffffffff",
+      "wsUrl": "ws://127.0.0.1:47831/ws"
+    },
+    {
+      "error": true,
+      "input": "https://hub.example.ts.net/ws#79E9-23QQ-49MB-83E3"
+    },
+    {
+      "error": true,
+      "input": "wss://hub.example.ts.net/ws"
+    },
+    {
+      "error": true,
+      "input": "wss://hub.example.ts.net/ws#"
+    },
+    {
+      "error": true,
+      "input": "wss://hub.example.ts.net/ws#79E9-23QQ-49MB-83E"
+    },
+    {
+      "error": true,
+      "input": "wss://hub.example.ts.net/ws#79E9-23QQ-49MB-83E33"
+    },
+    {
+      "error": true,
+      "input": "wss://hub.example.ts.net/ws#79E9-23QQ-49MB-83EU"
+    },
+    {
+      "error": true,
+      "input": "79E9-23QQ-49MB-83E3"
+    },
+    {
+      "error": true,
+      "input": "wss://hub.example.ts.net/ws#00000000000000ß"
+    }
+  ],
+  "profile": "main",
+  "protocolVersion": 1,
+  "secret": "3a5c910ef72268b40dc3",
+  "secretEncodings": [
+    {
+      "secret": "00000000000000000000",
+      "text": "0000-0000-0000-0000"
+    },
+    {
+      "secret": "ffffffffffffffffffff",
+      "text": "ZZZZ-ZZZZ-ZZZZ-ZZZZ"
+    },
+    {
+      "secret": "3a5c910ef72268b40dc3",
+      "text": "79E9-23QQ-49MB-83E3"
+    }
+  ],
+  "withoutAlias": {
+    "confirmationCode": "358923",
+    "extMac": "lGtjY09INSqFIxmdZy-TXpzfLNWdYb-bq9tqKFRBr2g",
+    "hubMac": "wqLTt-3VGoKisAJFZQEPNKi8G02-0naPv0RbElUMfrg"
+  },
+  "wsUrl": "wss://hub.example.ts.net/ws"
+}
