@@ -1,0 +1,13 @@
+[extend]
+useDefault = true
+
+# Fixed, public test vectors: the pairing secret in this fixture is a known
+# value both implementations must reproduce, not a credential.
+[[allowlists]]
+description = "Pairing protocol test vectors"
+paths = ['''^protocol/fixtures/pairing-vectors\.json$''']
+
+# The Crockford base32 alphabet used to encode pairing secrets.
+[[allowlists]]
+description = "Crockford base32 alphabet"
+regexes = ['''^0123456789ABCDEFGHJKMNPQRSTVWXYZ$''']

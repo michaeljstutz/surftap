@@ -88,13 +88,32 @@
       ]
     },
     "ErrorCode": {
-      "type": "string",
-      "enum": [
-        "unsupported_version",
-        "repair_needed",
-        "auth_failed",
-        "invalid_message",
-        "timeout"
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "unsupported_version",
+            "repair_needed",
+            "auth_failed",
+            "invalid_message",
+            "timeout"
+          ]
+        },
+        {
+          "description": "No pairing session is open, or it expired or was burned.",
+          "type": "string",
+          "const": "pairing_unavailable"
+        },
+        {
+          "description": "Bad MAC or commitment.",
+          "type": "string",
+          "const": "pairing_failed"
+        },
+        {
+          "description": "The operator declined at the hub.",
+          "type": "string",
+          "const": "pairing_rejected"
+        }
       ]
     },
     "ExtensionMessage": {
@@ -145,6 +164,72 @@
           "required": [
             "type",
             "extSig"
+          ]
+        },
+        {
+          "description": "Starts pairing. `extCommit` is SHA-256 over the commitment label and\nthe extension nonce, which stays secret until `pair_confirm`.",
+          "type": "object",
+          "properties": {
+            "alias": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "extCommit": {
+              "type": "string"
+            },
+            "extPublicKey": {
+              "type": "string"
+            },
+            "machine": {
+              "type": "string"
+            },
+            "meta": {
+              "$ref": "#/$defs/ExtensionMeta"
+            },
+            "profile": {
+              "type": "string"
+            },
+            "protocolVersion": {
+              "type": "integer",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0
+            },
+            "type": {
+              "type": "string",
+              "const": "pair_hello"
+            }
+          },
+          "required": [
+            "type",
+            "protocolVersion",
+            "extPublicKey",
+            "extCommit",
+            "machine",
+            "profile",
+            "meta"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "extMac": {
+              "type": "string"
+            },
+            "extNonce": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "pair_confirm"
+            }
+          },
+          "required": [
+            "type",
+            "extNonce",
+            "extMac"
           ]
         }
       ]
@@ -231,6 +316,60 @@
             "type": {
               "type": "string",
               "const": "ready"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "targetKey"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "hubId": {
+              "type": "string"
+            },
+            "hubMac": {
+              "type": "string"
+            },
+            "hubNonce": {
+              "type": "string"
+            },
+            "hubPublicKey": {
+              "type": "string"
+            },
+            "protocolVersion": {
+              "type": "integer",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0
+            },
+            "type": {
+              "type": "string",
+              "const": "pair_hello_ack"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "protocolVersion",
+            "hubId",
+            "hubPublicKey",
+            "hubNonce",
+            "hubMac"
+          ]
+        },
+        {
+          "description": "Sent once the operator approves at the hub; the extension then\nreconnects with the normal handshake.",
+          "type": "object",
+          "properties": {
+            "targetKey": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "pair_complete"
             }
           },
           "additionalProperties": false,

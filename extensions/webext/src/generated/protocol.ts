@@ -3,7 +3,11 @@
 
 export type BookmarkKind = "bookmark" | "folder" | "separator";
 export type RootRole = "bar" | "other" | "menu" | "mobile";
-export type ErrorCode = "unsupported_version" | "repair_needed" | "auth_failed" | "invalid_message" | "timeout";
+export type ErrorCode =
+  | ("unsupported_version" | "repair_needed" | "auth_failed" | "invalid_message" | "timeout")
+  | "pairing_unavailable"
+  | "pairing_failed"
+  | "pairing_rejected";
 /**
  * Messages the extension sends. The hub tolerates unknown fields here so a
  * newer extension can add optional fields without a version bump.
@@ -21,6 +25,21 @@ export type ExtensionMessage =
   | {
       extSig: string;
       type: "auth";
+    }
+  | {
+      alias?: string | null;
+      extCommit: string;
+      extPublicKey: string;
+      machine: string;
+      meta: ExtensionMeta;
+      profile: string;
+      protocolVersion: number;
+      type: "pair_hello";
+    }
+  | {
+      extMac: string;
+      extNonce: string;
+      type: "pair_confirm";
     };
 /**
  * Messages the hub sends. The extension rejects unknown fields.
@@ -37,6 +56,18 @@ export type HubMessage =
   | {
       targetKey: string;
       type: "ready";
+    }
+  | {
+      hubId: string;
+      hubMac: string;
+      hubNonce: string;
+      hubPublicKey: string;
+      protocolVersion: number;
+      type: "pair_hello_ack";
+    }
+  | {
+      targetKey: string;
+      type: "pair_complete";
     }
   | {
       code: ErrorCode;

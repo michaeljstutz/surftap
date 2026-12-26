@@ -37,6 +37,10 @@ Both `mise run hub:test` and `mise run webext:test` load the JSON files in
   test 1, fixed hub and extension keys with their derived `hubId` and
   `instanceId`, nonces, the expected signing transcripts, and their
   signatures. Rust (`ed25519-dalek`) and WebCrypto must both reproduce them.
+- `fixtures/pairing-vectors.json`: a pairing secret and its encodings,
+  pairing-string parse cases, the commitment, MAC and code inputs, both MACs,
+  and the confirmation code (with and without an alias). Rust (`hmac`, `sha2`)
+  and WebCrypto must both reproduce them.
 
 ## Handshake signing
 
@@ -50,3 +54,43 @@ length, then the bytes):
 `instanceId` and `hubId` are `tgt_` or `hub_` followed by the lowercase
 base32 of the first 10 bytes of SHA-256 over the Ed25519 public key. Nonces,
 public keys, and signatures travel as base64url without padding.
+
+## Pairing
+
+A new extension pairs over `/ws` before it has a key the hub trusts:
+
+1. The hub shows a pairing string: its WebSocket URL with an 80-bit secret in
+   the fragment, as 16 Crockford base32 characters in groups of four, e.g.
+   `wss://hub.example.ts.net/ws#7K2M-QX9D-4HRT-W8NP`. The extension accepts
+   the secret in any case, with or without dashes.
+2. `pair_hello` (extension): public key, `machine`, `profile`, optional
+   `alias`, `meta`, and `extCommit`, a SHA-256 commitment to a fresh nonce.
+3. `pair_hello_ack` (hub): `hubId`, hub public key, hub nonce, and `hubMac`.
+   The extension stops unless `hubMac` verifies.
+4. `pair_confirm` (extension): the nonce behind `extCommit` and `extMac`.
+5. Both sides show a 6-digit confirmation code. After the operator approves
+   at the hub, it sends `pair_complete` and stores the key; the extension
+   then reconnects with the normal handshake.
+
+`extNonce`, `hubNonce`, `extCommit`, `hubMac`, `extMac`, and both public keys
+travel as base64url without padding and enter transcripts as their decoded
+bytes. Labels, `hubId`, `instanceId`, `machine`, `browser`, `profile`, and the
+alias enter as UTF-8. Labels and inputs, each a length-prefixed transcript as
+above:
+
+- Commitment: SHA-256 of `surftap-pair-commit-v1`, extension nonce.
+- MAC fields: `hubId`, hub public key, `instanceId`, extension public key,
+  `extCommit`, hub nonce, `machine`, `meta.browser`, `profile`, alias (empty
+  when absent).
+- `hubMac`: HMAC-SHA256 keyed by the secret over `surftap-pair-hub-v1` and the
+  MAC fields.
+- `extMac`: the same over `surftap-pair-ext-v1`, the MAC fields, and the
+  extension nonce.
+- Code: the first 4 bytes of SHA-256 over `surftap-pair-code-v1`, the MAC
+  fields, and the extension nonce, as a big-endian `u32` mod 1,000,000,
+  zero-padded to six digits (`fixtures/pairing-vectors.json` includes a code
+  with leading zeros).
+
+The commitment stops a man-in-the-middle who holds a leaked secret from
+choosing its nonce last and trying values until both codes match. Other
+`meta` fields stay informational and unauthenticated.

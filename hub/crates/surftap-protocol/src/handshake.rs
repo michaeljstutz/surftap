@@ -29,6 +29,22 @@ pub enum ExtensionMessage {
     Auth {
         ext_sig: String,
     },
+    /// Starts pairing. `extCommit` is SHA-256 over the commitment label and
+    /// the extension nonce, which stays secret until `pair_confirm`.
+    PairHello {
+        protocol_version: u32,
+        ext_public_key: String,
+        ext_commit: String,
+        machine: String,
+        profile: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        alias: Option<String>,
+        meta: ExtensionMeta,
+    },
+    PairConfirm {
+        ext_nonce: String,
+        ext_mac: String,
+    },
 }
 
 /// Self-reported and informational only; never grants access.
@@ -64,6 +80,18 @@ pub enum HubMessage {
     Ready {
         target_key: String,
     },
+    PairHelloAck {
+        protocol_version: u32,
+        hub_id: String,
+        hub_public_key: String,
+        hub_nonce: String,
+        hub_mac: String,
+    },
+    /// Sent once the operator approves at the hub; the extension then
+    /// reconnects with the normal handshake.
+    PairComplete {
+        target_key: String,
+    },
     Error {
         code: ErrorCode,
         message: String,
@@ -78,6 +106,12 @@ pub enum ErrorCode {
     AuthFailed,
     InvalidMessage,
     Timeout,
+    /// No pairing session is open, or it expired or was burned.
+    PairingUnavailable,
+    /// Bad MAC or commitment.
+    PairingFailed,
+    /// The operator declined at the hub.
+    PairingRejected,
 }
 
 /// Bytes the hub signs in `hello_ack`.
@@ -102,7 +136,7 @@ pub fn ext_transcript(ext_nonce: &[u8], hub_nonce: &[u8], hub_id: &str) -> Vec<u
 
 /// Each field is prefixed with its length as a big-endian u32, so no field
 /// boundary is ambiguous.
-fn transcript(fields: &[&[u8]]) -> Vec<u8> {
+pub(crate) fn transcript(fields: &[&[u8]]) -> Vec<u8> {
     let mut out = Vec::with_capacity(fields.iter().map(|f| 4 + f.len()).sum());
     for field in fields {
         let len = u32::try_from(field.len()).expect("transcript field exceeds u32::MAX bytes");
