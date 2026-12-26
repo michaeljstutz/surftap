@@ -121,5 +121,27 @@
     "type": "snapshot_failed",
     "callId": 7,
     "message": "the snapshot is not valid JSON"
+  },
+  "mutationResult": {
+    "type": "call_result",
+    "callId": 7,
+    "result": {
+      "node": {
+        "id": "10",
+        "parentId": "1",
+        "index": 0,
+        "kind": "bookmark",
+        "title": "Example docs",
+        "path": "/bar/Example docs",
+        "url": "https://example.com/docs"
+      },
+      "snapshotId": "snap_1798321775538_abcdefgh"
+    }
+  },
+  "notEmpty": {
+    "type": "call_error",
+    "callId": 7,
+    "code": "not_empty",
+    "message": "/bar/Dev has childCount 2; pass recursive: true to delete it and everything in it"
   }
 }

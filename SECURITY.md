@@ -57,13 +57,26 @@ the token that made a request can collect it; a later token with the same
 name cannot. A clock that moved back before the
 window's start, or a browser restart, closes the window; Pause all blocks
 every capability and survives restarts. `surftap_get_capabilities` is not
-gated and returns only the top-level folders and access settings. No tool
-changes bookmarks yet. Do not expose the hub beyond loopback until the
-remaining controls below are implemented.
+gated and returns only the top-level folders and access settings.
+
+Changes go through the same gate: creating, renaming, and moving need the
+`write` capability and deleting needs `delete`, both prompting by default. A
+change names its target by ID, refuses the top-level folders and anything in
+a folder the browser marks read-only (such as managed bookmarks), and accepts
+only `http` and `https` URLs, so an agent cannot plant a `javascript:`
+bookmarklet. Before an update, move, or delete, the browser saves a snapshot
+on the hub and refuses to change anything if that fails. A delete then reads
+its target again and stops if it or anything in it changed during the
+upload; this narrows, but cannot close, the window in which another change
+could slip in before the browser deletes. Last, the browser checks the
+gate once more, since an unlock window can close while the snapshot uploads.
+Do not expose the hub beyond loopback until the remaining controls below are
+implemented.
 
 Snapshots hold a browser's whole tree, titles and URLs included. The browser
 sends one only while running a call it has allowed: `bookmarks_export_snapshot`
-needs the `read` capability, and changes will send one after approval. The hub
+needs the `read` capability, and a change sends one after its own gate
+allows it. The hub
 writes each as a gzipped file readable only by its user, under
 `snapshots/<instanceId>/` in the data dir, keeps the newest 50 per browser
 plus the first of each day for 14 days, and shows them only through the admin

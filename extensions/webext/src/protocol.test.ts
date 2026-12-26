@@ -76,6 +76,8 @@ describe('tool-calls fixture', () => {
       'status',
       'snapshotPart',
       'snapshotPartLast',
+      'mutationResult',
+      'notEmpty',
     ]) {
       expect(
         validate.ExtensionMessage(fixture[key]),
@@ -91,6 +93,10 @@ describe('tool-calls fixture', () => {
       validate.SnapshotData(fixture.snapshotData),
       JSON.stringify(validate.SnapshotData.errors),
     ).toBe(true);
+    const { result: changed } = fixture.mutationResult as { result: unknown };
+    expect(validate.MutationResult(changed), JSON.stringify(validate.MutationResult.errors)).toBe(
+      true,
+    );
     const parts = [fixture.snapshotPart, fixture.snapshotPartLast] as { data: string }[];
     expect(JSON.parse(parts.map((part) => part.data).join(''))).toEqual(fixture.snapshotData);
     const { result } = fixture.callResult as { result: unknown };

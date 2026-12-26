@@ -1,5 +1,6 @@
-// Read tools over one snapshot of the browser's bookmark tree. Paths come
-// from the roots report, so agents never see browser-specific root IDs.
+// One reading of the browser's bookmark tree, for the read tools and for
+// checking mutations before they run. Paths come from the roots report, so
+// agents never see browser-specific root IDs.
 import { InvalidArgs, ToolError } from './errors';
 import type {
   BookmarkKind,
@@ -34,7 +35,10 @@ interface Entry {
   node: TreeNode;
   path: string;
   kind: BookmarkKind;
+  /** Set on root entries only. */
   root?: BookmarkRoot;
+  /** The root this entry is in, or is. */
+  top: BookmarkRoot;
 }
 
 interface Shape {
@@ -110,24 +114,30 @@ function candidates(entries: Entry[]): string {
 
 export class Bookmarks {
   readonly roots: BookmarkRoot[];
+  /**
+   * Firefox gives every node a `type` and reads a move's `index` as the final
+   * position; Chromium reads it as a position before the node is taken out.
+   */
+  readonly firefox: boolean;
   private readonly entries = new Map<string, Entry>();
   /** Every entry below the browser's top-level node, in tree order. */
   private readonly ordered: Entry[] = [];
 
   constructor(tree: TreeNode[]) {
     this.roots = describeRoots(tree).roots;
+    this.firefox = tree[0]?.type !== undefined;
     const rootsById = new Map(this.roots.map((root) => [root.id, root]));
-    const walk = (node: TreeNode, path: string, root?: BookmarkRoot) => {
-      const entry: Entry = { node, path, kind: kindOf(node), root };
+    const walk = (node: TreeNode, path: string, top: BookmarkRoot, root?: BookmarkRoot) => {
+      const entry: Entry = { node, path, kind: kindOf(node), root, top };
       this.entries.set(node.id, entry);
       this.ordered.push(entry);
       for (const child of node.children ?? []) {
-        walk(child, `${path}/${escapeTitle(child.title)}`);
+        walk(child, `${path}/${escapeTitle(child.title)}`, top);
       }
     };
     for (const node of tree[0]?.children ?? []) {
       const root = rootsById.get(node.id)!;
-      walk(node, root.path, root);
+      walk(node, root.path, root, root);
     }
   }
 
@@ -206,6 +216,76 @@ export class Bookmarks {
       duplicates: [],
       truncated: matches.length > limit,
     };
+  }
+
+  /** The node a mutation would change; roots and read-only nodes refuse. */
+  changeable(id: string): BookmarkNode {
+    const entry = this.entry(id);
+    if (entry.root) {
+      throw new ToolError('read_only', `${entry.path} is a root and cannot be changed`);
+    }
+    this.requireWritable(entry);
+    return this.toNode(entry, SHALLOW);
+  }
+
+  /** The folder a mutation would add a child to. */
+  destination(folderId: string): BookmarkNode {
+    const entry = this.folder(folderId, null);
+    this.requireWritable(entry);
+    return this.toNode(entry, SHALLOW);
+  }
+
+  /** `id` and everything inside it, flat and in tree order. */
+  subtree(id: string): BookmarkNode[] {
+    const entry = this.entry(id);
+    return [entry, ...this.descendants(entry)].map((each) => this.toNode(each, SHALLOW));
+  }
+
+  /**
+   * A node as the browser returned it from a create, update, or move, placed
+   * in this reading of the tree, which was taken before the change.
+   */
+  changed(returned: TreeNode): BookmarkNode {
+    const parent = this.entry(returned.parentId!);
+    const existing = this.entries.get(returned.id);
+    const node = { ...returned, children: existing?.node.children ?? [] };
+    return this.toNode(
+      {
+        node,
+        path: `${parent.path}/${escapeTitle(returned.title)}`,
+        kind: existing?.kind ?? kindOf(node),
+        top: parent.top,
+      },
+      SHALLOW,
+    );
+  }
+
+  /** Whether `id` is `ancestorId` or inside it. */
+  within(id: string, ancestorId: string): boolean {
+    for (let entry = this.entries.get(id); entry;) {
+      if (entry.node.id === ancestorId) {
+        return true;
+      }
+      entry = entry.node.parentId == null ? undefined : this.entries.get(entry.node.parentId);
+    }
+    return false;
+  }
+
+  private entry(id: string): Entry {
+    const entry = this.entries.get(id);
+    if (!entry) {
+      throw new ToolError('not_found', `no bookmark or folder has ID ${id}`);
+    }
+    return entry;
+  }
+
+  private requireWritable(entry: Entry): void {
+    if (entry.top.readOnly) {
+      throw new ToolError(
+        'read_only',
+        `${entry.path} is in ${entry.top.path}, which this browser does not let extensions change`,
+      );
+    }
   }
 
   private folder(folderId: string | null | undefined, path: string | null | undefined): Entry {

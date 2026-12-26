@@ -5,7 +5,8 @@ import { browser } from 'wxt/browser';
 import { AccessDenied, describeAccess, loadAccess, requireAccess, unlock } from './access';
 import { Bookmarks, type TreeNode } from './bookmarks';
 import type { Dispatch, SaveSnapshot, ToolCall } from './connection';
-import { InvalidArgs, ToolError } from './errors';
+import { InvalidArgs, parse, ToolError, type Validator } from './errors';
+import { browserWrites, mutationTools, type BookmarkWrites } from './mutations';
 import type { Prompts } from './prompts';
 import type { Capabilities, Capability, UnlockDuration } from './protocol';
 import { validate } from './protocol';
@@ -26,6 +27,8 @@ export interface Tool {
 
 export interface ToolContext {
   saveSnapshot: SaveSnapshot;
+  /** Checks access again, for a tool about to change something after a wait. */
+  recheck(): Promise<void>;
 }
 
 const noSnapshots: SaveSnapshot = () =>
@@ -54,10 +57,16 @@ export function createDispatch(tools: ReadonlyMap<string, Tool>, deps: DispatchD
         message: `this extension has no tool ${call.tool}; update it`,
       };
     }
-    const run = async () => {
+    const run = async (approved = false) => {
       const ended = deps.started?.(call);
+      const { capability } = tool;
+      const recheck = async () => {
+        if (capability) {
+          await deps.requireAccess(capability, approved);
+        }
+      };
       try {
-        return await tool.run(call.args, { saveSnapshot });
+        return await tool.run(call.args, { saveSnapshot, recheck });
       } finally {
         ended?.();
       }
@@ -85,7 +94,7 @@ export function createDispatch(tools: ReadonlyMap<string, Tool>, deps: DispatchD
               await deps.unlock?.(unlock, includeOthers ? undefined : [capability]);
             }
             await deps.requireAccess(capability, true);
-            return run();
+            return run(true);
           },
         );
         onPending({
@@ -107,21 +116,6 @@ export function createDispatch(tools: ReadonlyMap<string, Tool>, deps: DispatchD
       };
     }
   };
-}
-
-interface Validator<T> {
-  (data: unknown): data is T;
-  errors?: { instancePath: string; message?: string }[] | null;
-}
-
-function parse<T>(validator: Validator<T>, args: unknown): T {
-  if (!validator(args)) {
-    const detail = validator.errors
-      ?.map((error) => `${error.instancePath || 'arguments'} ${error.message ?? 'invalid'}`)
-      .join('; ');
-    throw new InvalidArgs(detail ?? 'invalid arguments');
-  }
-  return args;
 }
 
 function requireNoArgs(args: unknown): void {
@@ -153,7 +147,10 @@ export async function getCapabilities(
 }
 
 /** The bundled tools, reading bookmarks through `getTree`. */
-export function bundledTools(getTree: GetTree = browserTree): Map<string, Tool> {
+export function bundledTools(
+  getTree: GetTree = browserTree,
+  writes: BookmarkWrites = browserWrites,
+): Map<string, Tool> {
   const read = <T>(
     validator: Validator<T>,
     run: (bookmarks: Bookmarks, args: T) => unknown,
@@ -180,6 +177,7 @@ export function bundledTools(getTree: GetTree = browserTree): Map<string, Tool> 
         },
       },
     ],
+    ...mutationTools(getTree, writes),
   ]);
 }
 
