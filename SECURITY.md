@@ -38,9 +38,11 @@ Every `/mcp` request needs a named token (`stp_` plus 256 random bits) as a
 bearer credential, including from loopback. The hub keeps only each token's
 SHA-256 hash, in a file only its user can read, and logs calls with the token's
 name. Requests carrying an `Origin` header are refused, which keeps web pages
-out. The only tool so far, `surftap_list_targets`, answers from hub state;
-no tool call reaches a browser yet. Do not expose the hub beyond loopback
-until the remaining controls below are implemented.
+out. `surftap_get_capabilities` reaches a browser, but only to describe its
+bookmark roots: the extension reads the bookmark tree locally and sends back
+only the top-level folders. No tool returns or changes bookmarks yet. The extension runs
+calls only from a fixed table of bundled handlers. Do not expose the hub
+beyond loopback until the remaining controls below are implemented.
 
 The hub refuses to start unless its data dir, both keys, and `state.json` are
 owned by the user running it and private (see the README). It trusts the

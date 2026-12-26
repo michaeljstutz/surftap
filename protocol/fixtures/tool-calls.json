@@ -1,0 +1,43 @@
+{
+  "call": {
+    "type": "call",
+    "callId": 7,
+    "tool": "surftap_get_capabilities",
+    "caller": "claude-code",
+    "args": {}
+  },
+  "callResult": {
+    "type": "call_result",
+    "callId": 7,
+    "result": {
+      "modules": ["bookmarks"],
+      "roots": [
+        {
+          "id": "1",
+          "title": "Bookmarks bar",
+          "path": "/bar",
+          "role": "bar",
+          "storage": "local",
+          "readOnly": false,
+          "folderType": "bookmarks-bar",
+          "syncing": false
+        },
+        {
+          "id": "4",
+          "title": "Managed bookmarks",
+          "path": "/managed",
+          "role": "managed",
+          "readOnly": true,
+          "folderType": "managed"
+        }
+      ],
+      "warnings": []
+    }
+  },
+  "callError": {
+    "type": "call_error",
+    "callId": 7,
+    "code": "unknown_tool",
+    "message": "unknown tool \"surftap_future\""
+  }
+}

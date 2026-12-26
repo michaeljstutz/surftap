@@ -26,6 +26,12 @@ function fakeStore(connect: Connect) {
   let setHubGate: Promise<void> = Promise.resolve();
   const deps: ControllerDeps = {
     connect,
+    dispatch: async (call) => ({
+      type: 'call_error',
+      callId: call.callId,
+      code: 'unknown_tool',
+      message: 'none',
+    }),
     collectMeta: async () => ({ extensionVersion: '0.0.0', browser: 'chrome' }),
     loadOrCreateKeyPair: async () => state.keyPair ?? (state.keyPair = {} as CryptoKeyPair),
     loadKeyPair: async () => state.keyPair,

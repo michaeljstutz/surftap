@@ -87,6 +87,97 @@
         "path"
       ]
     },
+    "BookmarkRoot": {
+      "description": "A top-level bookmark folder, such as the bookmarks bar.",
+      "type": "object",
+      "properties": {
+        "folderType": {
+          "description": "Chromium's `folderType`, as reported.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "description": "Browser-native ID.",
+          "type": "string"
+        },
+        "path": {
+          "description": "`/bar`, `/bar.account`, or `/x-<id>` for a root with no known role.",
+          "type": "string"
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RootRole"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "storage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RootStorage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "syncing": {
+          "description": "Chromium's `syncing`, as reported.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "path",
+        "readOnly"
+      ]
+    },
+    "Capabilities": {
+      "description": "`surftap_get_capabilities`: what this browser offers and how its bookmark\nroots map to paths. Never includes bookmark contents.",
+      "type": "object",
+      "properties": {
+        "modules": {
+          "description": "Feature areas this extension implements, e.g. `bookmarks`.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "roots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BookmarkRoot"
+          }
+        },
+        "warnings": {
+          "description": "Duplicate role folders, unknown roots, and similar surprises.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "modules",
+        "roots"
+      ]
+    },
     "ErrorCode": {
       "oneOf": [
         {
@@ -243,6 +334,56 @@
           },
           "required": [
             "type"
+          ]
+        },
+        {
+          "description": "Answers `call` with the tool's result.",
+          "type": "object",
+          "properties": {
+            "callId": {
+              "type": "integer",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0
+            },
+            "result": true,
+            "type": {
+              "type": "string",
+              "const": "call_result"
+            }
+          },
+          "required": [
+            "type",
+            "callId",
+            "result"
+          ]
+        },
+        {
+          "description": "Answers `call` when the tool could not run.",
+          "type": "object",
+          "properties": {
+            "callId": {
+              "type": "integer",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0
+            },
+            "code": {
+              "$ref": "#/$defs/ToolErrorCode"
+            },
+            "message": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "call_error"
+            }
+          },
+          "required": [
+            "type",
+            "callId",
+            "code",
+            "message"
           ]
         }
       ]
@@ -406,6 +547,37 @@
           ]
         },
         {
+          "description": "Asks the extension to run a tool after `ready`. `tool` is a string so\nan older extension can answer `unknown_tool` instead of rejecting the\nmessage; `caller` names the MCP token for display.",
+          "type": "object",
+          "properties": {
+            "args": true,
+            "callId": {
+              "type": "integer",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0
+            },
+            "caller": {
+              "type": "string"
+            },
+            "tool": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "call"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "callId",
+            "tool",
+            "caller",
+            "args"
+          ]
+        },
+        {
           "type": "object",
           "properties": {
             "code": {
@@ -429,12 +601,29 @@
       ]
     },
     "RootRole": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "bar",
+            "other",
+            "menu",
+            "mobile"
+          ]
+        },
+        {
+          "description": "Set by an administrator; always read-only.",
+          "type": "string",
+          "const": "managed"
+        }
+      ]
+    },
+    "RootStorage": {
+      "description": "Whether a root syncs with the browser account or stays on this device.",
       "type": "string",
       "enum": [
-        "bar",
-        "other",
-        "menu",
-        "mobile"
+        "account",
+        "local"
       ]
     },
     "TargetIdentity": {
@@ -481,6 +670,27 @@
         "profile",
         "slug",
         "displayName"
+      ]
+    },
+    "ToolErrorCode": {
+      "description": "Why an extension could not complete a call.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "invalid_args"
+          ]
+        },
+        {
+          "description": "The extension has no handler for this tool (e.g. it is older than the hub).",
+          "type": "string",
+          "const": "unknown_tool"
+        },
+        {
+          "description": "The handler failed, e.g. a browser API call threw.",
+          "type": "string",
+          "const": "internal"
+        }
       ]
     },
     "UnlockDuration": {

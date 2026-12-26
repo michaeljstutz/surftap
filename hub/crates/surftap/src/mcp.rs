@@ -15,10 +15,12 @@ use rmcp::transport::streamable_http_server::session::local::LocalSessionManager
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData, Json, schemars, tool, tool_router};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
+use surftap_protocol::Capabilities;
 
 use crate::store::PairedExtension;
 use crate::tokens::Authenticated;
-use crate::{Hub, Presence};
+use crate::{CallError, Hub, Presence};
 
 pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
     // The hub's own filter checks `Host` (including configured hostnames),
@@ -111,8 +113,68 @@ struct TargetInfo {
     match_reason: Option<String>,
 }
 
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+struct TargetArgs {
+    /// The exact `instanceId` from `surftap_list_targets`.
+    target: String,
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "camelCase")]
+struct CapabilitiesResult {
+    instance_id: String,
+    slug: String,
+    display_name: String,
+    #[serde(flatten)]
+    capabilities: Capabilities,
+}
+
 #[tool_router(server_handler)]
 impl McpServer {
+    #[tool(
+        description = "Describe what a paired browser offers: its modules and how its bookmark roots map to paths such as /bar and /other, with warnings for duplicate or unknown roots. Never returns bookmark contents. `target` must be an exact `instanceId` from `surftap_list_targets`."
+    )]
+    async fn surftap_get_capabilities(
+        &self,
+        Parameters(args): Parameters<TargetArgs>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<Json<CapabilitiesResult>, ErrorData> {
+        let caller = self.caller(&parts, "surftap_get_capabilities")?;
+        let target = self.hub.extension(&args.target).ok_or_else(|| {
+            ErrorData::invalid_params(
+                format!(
+                    "no paired browser has instanceId {:?}; call surftap_list_targets for exact IDs",
+                    args.target
+                ),
+                Some(json!({ "code": "unknown_target" })),
+            )
+        })?;
+        let result = self
+            .hub
+            .call(
+                &target.instance_id,
+                "surftap_get_capabilities",
+                &caller.name,
+                json!({}),
+            )
+            .await
+            .map_err(|err| call_error(&target.slug(), err))?;
+        let capabilities: Capabilities = serde_json::from_value(result).map_err(|err| {
+            ErrorData::internal_error(
+                format!("{} returned malformed capabilities: {err}", target.slug()),
+                Some(json!({ "code": "invalid_result" })),
+            )
+        })?;
+        Ok(Json(CapabilitiesResult {
+            slug: target.slug(),
+            instance_id: target.instance_id,
+            display_name: target.display_name,
+            capabilities,
+        }))
+    }
+
     #[tool(
         description = "List paired browsers. With `query`, returns ranked candidates and why each matched; it never picks one. If several match, ask the user which they mean. Bookmark tools need the exact `instanceId`."
     )]
@@ -182,6 +244,27 @@ impl McpServer {
             online,
             last_seen,
             match_reason,
+        }
+    }
+}
+
+/// A failed forwarded call as an MCP error, with a stable `code` in `data`.
+fn call_error(slug: &str, err: CallError) -> ErrorData {
+    match err {
+        CallError::Offline => ErrorData::invalid_request(
+            format!("{slug} is offline; ask the user to open that browser"),
+            Some(json!({ "code": "target_offline" })),
+        ),
+        CallError::Timeout => ErrorData::internal_error(
+            format!("{slug} did not answer in time"),
+            Some(json!({ "code": "timeout" })),
+        ),
+        CallError::Disconnected => ErrorData::internal_error(
+            format!("{slug} disconnected before answering"),
+            Some(json!({ "code": "target_disconnected" })),
+        ),
+        CallError::Failed { code, message } => {
+            ErrorData::internal_error(format!("{slug}: {message}"), Some(json!({ "code": code })))
         }
     }
 }

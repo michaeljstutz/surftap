@@ -1,11 +1,13 @@
 use serde::Deserialize;
 use serde_json::Value;
 use surftap_protocol::{
-    BookmarkKind, BookmarkNode, RootRole, TargetIdentity, UnlockDuration, normalize_target_key,
+    BookmarkKind, BookmarkNode, Capabilities, ExtensionMessage, HubMessage, RootRole,
+    TargetIdentity, UnlockDuration, normalize_target_key,
 };
 
 const TARGET_ROUTING: &str = include_str!("../../../../protocol/fixtures/target-routing.json");
 const BOOKMARK_NODE: &str = include_str!("../../../../protocol/fixtures/bookmark-node.json");
+const TOOL_CALLS: &str = include_str!("../../../../protocol/fixtures/tool-calls.json");
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -105,4 +107,23 @@ fn unknown_fields_are_rejected() {
     )
     .unwrap_err();
     assert!(err.to_string().contains("unknown field"), "{err}");
+}
+
+#[test]
+fn tool_call_messages_round_trip() {
+    let raw: Value = serde_json::from_str(TOOL_CALLS).unwrap();
+
+    let call: HubMessage = serde_json::from_value(raw["call"].clone()).unwrap();
+    assert!(matches!(call, HubMessage::Call { call_id: 7, .. }));
+    assert_eq!(serde_json::to_value(&call).unwrap(), raw["call"]);
+
+    for key in ["callResult", "callError"] {
+        let message: ExtensionMessage = serde_json::from_value(raw[key].clone()).unwrap();
+        assert_eq!(serde_json::to_value(&message).unwrap(), raw[key], "{key}");
+    }
+
+    let result = &raw["callResult"]["result"];
+    let capabilities: Capabilities = serde_json::from_value(result.clone()).unwrap();
+    assert_eq!(capabilities.roots[1].role, Some(RootRole::Managed));
+    assert_eq!(&serde_json::to_value(&capabilities).unwrap(), result);
 }

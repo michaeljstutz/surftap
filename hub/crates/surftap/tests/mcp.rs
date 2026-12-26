@@ -1,6 +1,9 @@
 mod common;
 
-use common::{admin_client, admin_request, extension_instance_id, spawn_hub};
+use common::{
+    admin_client, admin_request, extension_instance_id, extension_key, handshake_as, recv, send,
+    spawn_hub,
+};
 use reqwest::Method;
 use serde_json::{Value, json};
 use surftap::{CreatedToken, Hub, HubConfig, TokenSummary};
@@ -165,7 +168,11 @@ async fn list_targets_ranks_matches_and_records_token_use() {
         .iter()
         .map(|tool| tool["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["surftap_list_targets"], "{tools}");
+    assert_eq!(
+        names,
+        ["surftap_get_capabilities", "surftap_list_targets"],
+        "{tools}"
+    );
 
     let all: Value = mcp(&hub, Some(&token), &[], call(json!({})))
         .await
@@ -332,4 +339,171 @@ async fn a_token_revoked_before_the_body_arrives_cannot_call_tools() {
     stream.read_to_string(&mut response).await.unwrap();
     assert!(response.contains("MCP token revoked"), "{response}");
     assert!(!response.contains("structuredContent"), "{response}");
+}
+
+fn capabilities_call(target: &str) -> Value {
+    json!({
+        "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+        "params": {"name": "surftap_get_capabilities", "arguments": {"target": target}}
+    })
+}
+
+/// Starts a `surftap_get_capabilities` request as `token`, plays the
+/// extension's side of the call with `answer`, and returns the MCP response.
+async fn capabilities_with(answer: impl FnOnce(Value) -> Option<Value>) -> Value {
+    let hub = spawn_hub(&[]).await;
+    let token = create_token(&hub, "agent").await;
+    let (mut socket, ready) = handshake_as(&hub, &extension_key()).await;
+    assert_eq!(ready["type"], "ready");
+    let request = mcp(
+        &hub,
+        Some(&token),
+        &[],
+        capabilities_call(&extension_instance_id()),
+    );
+    let extension = async move {
+        let call = recv(&mut socket).await;
+        assert_eq!(call["type"], "call", "{call}");
+        assert_eq!(call["tool"], "surftap_get_capabilities");
+        assert_eq!(call["caller"], "agent");
+        assert_eq!(call["args"], json!({}));
+        match answer(call) {
+            Some(reply) => send(&mut socket, reply).await,
+            None => drop(socket),
+        }
+    };
+    let (response, ()) = tokio::join!(request, extension);
+    response.json().await.unwrap()
+}
+
+#[tokio::test]
+async fn get_capabilities_forwards_to_the_extension() {
+    let body = capabilities_with(|call| {
+        Some(json!({
+            "type": "call_result",
+            "callId": call["callId"],
+            "result": {
+                "modules": ["bookmarks"],
+                "roots": [{"id": "1", "title": "Bar", "path": "/bar", "role": "bar", "readOnly": false}],
+                "warnings": [],
+                "futureField": true
+            }
+        }))
+    })
+    .await;
+    let result = &body["result"]["structuredContent"];
+    assert_eq!(result["instanceId"], extension_instance_id(), "{body}");
+    assert_eq!(result["slug"], "mac-mini/brave/main");
+    assert_eq!(result["displayName"], "Mac Mini");
+    assert_eq!(result["modules"], json!(["bookmarks"]));
+    assert_eq!(result["roots"][0]["path"], "/bar");
+    assert!(result.get("futureField").is_none(), "{body}");
+}
+
+#[tokio::test]
+async fn get_capabilities_reports_extension_failures() {
+    let failed = capabilities_with(|call| {
+        Some(json!({
+            "type": "call_error", "callId": call["callId"],
+            "code": "unknown_tool", "message": "update the extension"
+        }))
+    })
+    .await;
+    assert_eq!(failed["error"]["data"]["code"], "unknown_tool", "{failed}");
+    assert!(
+        failed["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("update the extension")
+    );
+
+    let malformed = capabilities_with(|call| {
+        Some(json!({"type": "call_result", "callId": call["callId"], "result": {"roots": 3}}))
+    })
+    .await;
+    assert_eq!(
+        malformed["error"]["data"]["code"], "invalid_result",
+        "{malformed}"
+    );
+
+    let dropped = capabilities_with(|_| None).await;
+    assert_eq!(
+        dropped["error"]["data"]["code"], "target_disconnected",
+        "{dropped}"
+    );
+}
+
+#[tokio::test]
+async fn get_capabilities_needs_a_known_online_target() {
+    let hub = spawn_hub(&[]).await;
+    let token = create_token(&hub, "agent").await;
+    let unknown: Value = mcp(
+        &hub,
+        Some(&token),
+        &[],
+        capabilities_call("mac-mini/brave/main"),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(
+        unknown["error"]["data"]["code"], "unknown_target",
+        "{unknown}"
+    );
+    let offline: Value = mcp(
+        &hub,
+        Some(&token),
+        &[],
+        capabilities_call(&extension_instance_id()),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(
+        offline["error"]["data"]["code"], "target_offline",
+        "{offline}"
+    );
+}
+
+#[tokio::test]
+async fn overlapping_calls_get_their_own_answers() {
+    let hub = spawn_hub(&[]).await;
+    let token = create_token(&hub, "agent").await;
+    let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
+    let target = extension_instance_id();
+    let result = |call: &Value, title: &str| {
+        json!({
+            "type": "call_result", "callId": call["callId"],
+            "result": {"modules": [], "roots": [{"id": "1", "title": title, "path": "/bar", "readOnly": false}]}
+        })
+    };
+
+    let first = mcp(&hub, Some(&token), &[], capabilities_call(&target));
+    let rest = async {
+        let call1 = recv(&mut socket).await;
+        let second = mcp(&hub, Some(&token), &[], capabilities_call(&target));
+        let extension = async {
+            let call2 = recv(&mut socket).await;
+            assert_ne!(call1["callId"], call2["callId"]);
+            // Unknown IDs are ignored; answers arrive in reverse order.
+            send(
+                &mut socket,
+                json!({"type": "call_result", "callId": 999_999, "result": {}}),
+            )
+            .await;
+            send(&mut socket, result(&call2, "second")).await;
+            send(&mut socket, result(&call1, "first")).await;
+        };
+        tokio::join!(second, extension).0
+    };
+    let (first, second) = tokio::join!(first, rest);
+    for (response, title) in [(first, "first"), (second, "second")] {
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(
+            body["result"]["structuredContent"]["roots"][0]["title"], title,
+            "{body}"
+        );
+    }
 }

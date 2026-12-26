@@ -2,7 +2,9 @@ use schemars::generate::SchemaSettings;
 use schemars::transform::RecursiveTransform;
 use schemars::{Schema, json_schema};
 
-use crate::{BookmarkNode, ExtensionMessage, HubMessage, TargetIdentity, UnlockDuration};
+use crate::{
+    BookmarkNode, Capabilities, ExtensionMessage, HubMessage, TargetIdentity, UnlockDuration,
+};
 
 /// JSON Schema for every wire type, committed as
 /// `protocol/schema/protocol.schema.json`. The extension generates its types
@@ -14,6 +16,7 @@ pub fn protocol_schema() -> Schema {
     generator.subschema_for::<ExtensionMessage>();
     generator.subschema_for::<HubMessage>();
     generator.subschema_for::<BookmarkNode>();
+    generator.subschema_for::<Capabilities>();
     generator.subschema_for::<TargetIdentity>();
     generator.subschema_for::<UnlockDuration>();
     let defs = generator.take_definitions(true);

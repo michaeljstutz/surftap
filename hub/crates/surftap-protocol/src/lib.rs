@@ -5,6 +5,7 @@ mod handshake;
 mod identity;
 mod pairing;
 mod schema;
+mod tools;
 
 pub use handshake::{
     EXT_SIG_LABEL, ErrorCode, ExtensionMessage, ExtensionMeta, HUB_SIG_LABEL, HubMessage,
@@ -16,6 +17,7 @@ pub use pairing::{
     PairingTranscript, encode_pairing_secret, pair_commit, pairing_string,
 };
 pub use schema::protocol_schema;
+pub use tools::{BookmarkRoot, Capabilities, RootStorage, ToolErrorCode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -24,6 +26,8 @@ pub enum RootRole {
     Other,
     Menu,
     Mobile,
+    /// Set by an administrator; always read-only.
+    Managed,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

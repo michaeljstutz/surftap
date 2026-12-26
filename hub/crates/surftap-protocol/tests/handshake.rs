@@ -1,9 +1,10 @@
 use data_encoding::{BASE64URL_NOPAD, HEXLOWER};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::Deserialize;
+use serde_json::json;
 use surftap_protocol::{
-    ErrorCode, ExtensionMessage, HubMessage, PROTOCOL_VERSION, ext_transcript, hub_id,
-    hub_transcript, instance_id,
+    Capabilities, ErrorCode, ExtensionMessage, HubMessage, PROTOCOL_VERSION, RootRole, RootStorage,
+    ToolErrorCode, ext_transcript, hub_id, hub_transcript, instance_id,
 };
 
 const VECTORS: &str = include_str!("../../../../protocol/fixtures/handshake-vectors.json");
@@ -183,4 +184,59 @@ fn hub_error_serializes_snake_case_code() {
         serde_json::to_string(&message).unwrap(),
         r#"{"type":"error","code":"repair_needed","message":"re-pair needed"}"#
     );
+}
+
+#[test]
+fn tool_calls_serialize_with_camel_case_fields() {
+    let call = HubMessage::Call {
+        call_id: 7,
+        tool: "surftap_get_capabilities".into(),
+        caller: "agent".into(),
+        args: json!({}),
+    };
+    assert_eq!(
+        serde_json::to_value(&call).unwrap(),
+        json!({"type": "call", "callId": 7, "tool": "surftap_get_capabilities", "caller": "agent", "args": {}})
+    );
+    let result: ExtensionMessage =
+        serde_json::from_value(json!({"type": "call_result", "callId": 7, "result": {"a": 1}}))
+            .unwrap();
+    assert_eq!(
+        result,
+        ExtensionMessage::CallResult {
+            call_id: 7,
+            result: json!({"a": 1})
+        }
+    );
+    let error: ExtensionMessage = serde_json::from_value(
+        json!({"type": "call_error", "callId": 7, "code": "unknown_tool", "message": "m"}),
+    )
+    .unwrap();
+    assert_eq!(
+        error,
+        ExtensionMessage::CallError {
+            call_id: 7,
+            code: ToolErrorCode::UnknownTool,
+            message: "m".into()
+        }
+    );
+}
+
+#[test]
+fn capabilities_tolerate_unknown_fields() {
+    let capabilities: Capabilities = serde_json::from_value(json!({
+        "modules": ["bookmarks"],
+        "roots": [{
+            "id": "1", "title": "Bar", "path": "/bar.account", "role": "bar",
+            "storage": "account", "readOnly": false, "folderType": "bookmarks-bar",
+            "syncing": true, "later": 1
+        }],
+        "added": true
+    }))
+    .unwrap();
+    assert!(capabilities.warnings.is_empty());
+    let root = &capabilities.roots[0];
+    assert_eq!(root.role, Some(RootRole::Bar));
+    assert_eq!(root.storage, Some(RootStorage::Account));
+    assert_eq!(root.syncing, Some(true));
 }

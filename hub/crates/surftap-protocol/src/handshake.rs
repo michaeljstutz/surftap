@@ -1,6 +1,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::ToolErrorCode;
+
 /// Version carried in `hello` and `hello_ack`. Additive optional fields do not
 /// bump it; breaking changes do.
 pub const PROTOCOL_VERSION: u32 = 1;
@@ -48,6 +50,17 @@ pub enum ExtensionMessage {
     /// Keepalive after `ready`; the hub answers `pong`. Traffic at least every
     /// 30 seconds keeps a Chrome MV3 service worker (and its socket) alive.
     Ping,
+    /// Answers `call` with the tool's result.
+    CallResult {
+        call_id: u32,
+        result: serde_json::Value,
+    },
+    /// Answers `call` when the tool could not run.
+    CallError {
+        call_id: u32,
+        code: ToolErrorCode,
+        message: String,
+    },
 }
 
 /// Self-reported and informational only; never grants access.
@@ -97,6 +110,15 @@ pub enum HubMessage {
     },
     /// Answers `ping`.
     Pong,
+    /// Asks the extension to run a tool after `ready`. `tool` is a string so
+    /// an older extension can answer `unknown_tool` instead of rejecting the
+    /// message; `caller` names the MCP token for display.
+    Call {
+        call_id: u32,
+        tool: String,
+        caller: String,
+        args: serde_json::Value,
+    },
     Error {
         code: ErrorCode,
         message: String,
