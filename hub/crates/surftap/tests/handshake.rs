@@ -101,6 +101,8 @@ async fn paired_extension_completes_the_handshake() {
     send(&mut socket, json!({ "type": "future_request" })).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(hub.hub.is_online(&extension_instance_id()));
+    send(&mut socket, json!({ "type": "ping" })).await;
+    assert_eq!(recv(&mut socket).await, json!({ "type": "pong" }));
 
     socket.close(None).await.unwrap();
     wait_until(|| !hub.hub.is_online(&extension_instance_id())).await;

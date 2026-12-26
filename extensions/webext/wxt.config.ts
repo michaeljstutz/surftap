@@ -5,8 +5,8 @@ export default defineConfig({
     name: 'SurfTap',
     description:
       'Connects live browser capabilities to a local or self-hosted SurfTap MCP hub under user-controlled approval leases.',
-    // Chrome 116+ resets the 30-second MV3 service worker idle timer on active WebSocket traffic.
-    minimum_chrome_version: '116',
+    // Chrome 137 adds Ed25519 to WebCrypto, which signs the hub handshake.
+    minimum_chrome_version: '137',
     permissions: ['bookmarks', 'storage', 'alarms', 'notifications'],
   },
 });

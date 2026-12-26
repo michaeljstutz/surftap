@@ -40,6 +40,9 @@ export type ExtensionMessage =
       extMac: string;
       extNonce: string;
       type: "pair_confirm";
+    }
+  | {
+      type: "ping";
     };
 /**
  * Messages the hub sends. The extension rejects unknown fields.
@@ -68,6 +71,9 @@ export type HubMessage =
   | {
       targetKey: string;
       type: "pair_complete";
+    }
+  | {
+      type: "pong";
     }
   | {
       code: ErrorCode;

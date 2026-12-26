@@ -92,7 +92,7 @@ async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
     info!(%instance_id, "extension connected");
 
     // Requests and responses arrive with the bookmark tools; until then the
-    // channel only stays open so the target counts as online.
+    // channel answers keepalives so the target stays online.
     loop {
         tokio::select! {
             _ = &mut replaced => {
@@ -102,6 +102,13 @@ async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
             }
             message = socket.recv() => match message {
                 Some(Ok(Message::Close(_))) | Some(Err(_)) | None => break,
+                Some(Ok(Message::Text(text)))
+                    if matches!(serde_json::from_str(&text), Ok(ExtensionMessage::Ping)) =>
+                {
+                    if send(&mut socket, &HubMessage::Pong).await.is_err() {
+                        break;
+                    }
+                }
                 Some(Ok(_)) => {}
             },
         }

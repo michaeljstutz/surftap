@@ -55,6 +55,13 @@ length, then the bytes):
 base32 of the first 10 bytes of SHA-256 over the Ed25519 public key. Nonces,
 public keys, and signatures travel as base64url without padding.
 
+## Keepalive
+
+After `ready`, the extension sends `ping` every 20 seconds and the hub answers
+`pong`, also while a pairing request waits for approval. The traffic keeps the
+Chrome MV3 service worker from idling out, and a missing `pong` tells the
+extension to reconnect.
+
 ## Pairing
 
 A new extension pairs over `/ws` before it has a key the hub trusts:

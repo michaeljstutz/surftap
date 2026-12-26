@@ -1,0 +1,216 @@
+import { describe, expect, it } from 'vite-plus/test';
+import { Connection, type ConnectionStatus } from './connection';
+import {
+  base64UrlDecode,
+  base64UrlEncode,
+  extTranscript,
+  hubId,
+  hubTranscript,
+  instanceId,
+  type Bytes,
+} from './handshake';
+import type { PinnedHub } from './pair';
+import type { ExtensionMessage } from './protocol';
+import { FakeChannel } from './testing/fake-channel';
+
+const META = { extensionVersion: '0.0.0', browser: 'chrome' };
+
+async function keyPair(): Promise<CryptoKeyPair> {
+  return (await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify'])) as CryptoKeyPair;
+}
+
+async function rawPublic(keys: CryptoKeyPair): Promise<Bytes> {
+  return new Uint8Array(await crypto.subtle.exportKey('raw', keys.publicKey));
+}
+
+type Behavior = 'ok' | 'bad_signature' | 'other_hub' | 'repair_needed' | 'no_pong' | 'reject_auth';
+
+/** A hub that answers each connection according to the next behavior. */
+async function fakeHub(behaviors: Behavior[]) {
+  const hubKeys = await keyPair();
+  const extKeys = await keyPair();
+  const hubPublicKey = await rawPublic(hubKeys);
+  const pinned: PinnedHub = {
+    hubId: await hubId(hubPublicKey),
+    hubPublicKey: base64UrlEncode(hubPublicKey),
+    wsUrl: 'ws://127.0.0.1:47831/ws',
+    instanceId: await instanceId(await rawPublic(extKeys)),
+    targetKey: 'laptop/chrome/work',
+  };
+  const channels: FakeChannel[] = [];
+  const authVerified: boolean[] = [];
+  const connect = async () => {
+    const behavior = behaviors[channels.length] ?? 'ok';
+    const channel = new FakeChannel();
+    channels.push(channel);
+    let extNonce: Bytes | undefined;
+    const hubNonce = crypto.getRandomValues(new Uint8Array(32)) as Bytes;
+    channel.onSend = (message: ExtensionMessage) => {
+      void (async () => {
+        if (message.type === 'hello') {
+          if (behavior === 'repair_needed') {
+            channel.push({ type: 'error', code: 'repair_needed', message: 'unknown instance' });
+            return;
+          }
+          extNonce = base64UrlDecode(message.extNonce);
+          const signer = behavior === 'bad_signature' ? await keyPair() : hubKeys;
+          const sig = await crypto.subtle.sign(
+            'Ed25519',
+            signer.privateKey,
+            hubTranscript(extNonce, hubNonce, message.instanceId),
+          );
+          channel.push({
+            type: 'hello_ack',
+            protocolVersion: 1,
+            hubId: behavior === 'other_hub' ? 'hub_aaaaaaaaaaaaaaaa' : pinned.hubId,
+            hubVersion: '0.0.0',
+            hubNonce: base64UrlEncode(hubNonce),
+            hubSig: base64UrlEncode(new Uint8Array(sig)),
+          });
+        } else if (message.type === 'auth' && extNonce) {
+          authVerified.push(
+            await crypto.subtle.verify(
+              'Ed25519',
+              extKeys.publicKey,
+              base64UrlDecode(message.extSig),
+              extTranscript(extNonce, hubNonce, pinned.hubId),
+            ),
+          );
+          channel.push(
+            behavior === 'reject_auth'
+              ? { type: 'error', code: 'auth_failed', message: 'signature verification failed' }
+              : { type: 'ready', targetKey: pinned.targetKey },
+          );
+        } else if (message.type === 'ping' && behavior !== 'no_pong') {
+          channel.push({ type: 'pong' });
+        }
+      })();
+    };
+    return channel;
+  };
+  return { pinned, extKeys, connect, channels, authVerified };
+}
+
+function start(hub: Awaited<ReturnType<typeof fakeHub>>) {
+  const statuses: ConnectionStatus[] = [];
+  const connection = new Connection({
+    connect: hub.connect,
+    hub: hub.pinned,
+    keyPair: hub.extKeys,
+    meta: async () => META,
+    onStatus: (status) => statuses.push(status),
+    pingIntervalMs: 10,
+    pongTimeoutMs: 10,
+    firstBackoffMs: 5,
+  });
+  connection.ensure();
+  return { connection, statuses };
+}
+
+async function until(condition: () => boolean): Promise<void> {
+  for (let i = 0; i < 200; i++) {
+    if (condition()) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+  throw new Error('condition never held');
+}
+
+const states = (statuses: ConnectionStatus[]) => statuses.map((s) => s.state);
+
+describe('Connection', () => {
+  it('authenticates both ways and keeps the socket alive', async () => {
+    const hub = await fakeHub(['ok']);
+    const { connection, statuses } = start(hub);
+    await until(() => hub.channels[0]!.sent.filter((m) => m.type === 'ping').length >= 3);
+    expect(hub.authVerified).toEqual([true]);
+    expect(statuses).toEqual([
+      { state: 'connecting' },
+      { state: 'connected', targetKey: 'laptop/chrome/work' },
+    ]);
+    connection.stop();
+    await until(() => hub.channels[0]!.closed);
+    expect(hub.channels).toHaveLength(1);
+  });
+
+  it('refuses a hub that cannot sign for the pinned key, then retries', async () => {
+    const hub = await fakeHub(['bad_signature', 'other_hub', 'ok']);
+    const { connection, statuses } = start(hub);
+    await until(() => statuses.some((s) => s.state === 'connected'));
+    connection.stop();
+    const offline = statuses.filter((s) => s.state === 'offline');
+    expect(offline.map((s) => s.reason)).toEqual([
+      'hub signature did not verify',
+      'a different hub answered at this address',
+    ]);
+    // Neither impostor got a signature from this browser.
+    expect(hub.channels[0]!.sent.map((m) => m.type)).toEqual(['hello']);
+    expect(hub.channels[1]!.sent.map((m) => m.type)).toEqual(['hello']);
+  });
+
+  it('stops for good when the hub says to pair again', async () => {
+    const hub = await fakeHub(['repair_needed']);
+    const { connection, statuses } = start(hub);
+    await until(() => statuses.some((s) => s.state === 'repair_needed'));
+    connection.ensure();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(hub.channels).toHaveLength(1);
+    expect(states(statuses)).toEqual(['connecting', 'repair_needed']);
+  });
+
+  it('reconnects when pongs stop or auth fails', async () => {
+    const hub = await fakeHub(['no_pong', 'reject_auth', 'ok']);
+    const { connection, statuses } = start(hub);
+    await until(() => states(statuses).filter((s) => s === 'connected').length === 2);
+    connection.stop();
+    expect(states(statuses)).toEqual([
+      'connecting',
+      'connected',
+      'offline',
+      'connecting',
+      'offline',
+      'connecting',
+      'connected',
+    ]);
+    const reasons = statuses.flatMap((s) => (s.state === 'offline' ? [s.reason] : []));
+    expect(reasons[0]).toBe('timed out waiting for the hub');
+    expect(reasons[1]).toBe('signature verification failed');
+  });
+
+  it('stop gives up on a socket still opening', async () => {
+    const hub = await fakeHub([]);
+    let signal: AbortSignal | undefined;
+    const connection = new Connection({
+      connect: (_url, s) => {
+        signal = s;
+        return new Promise(() => {});
+      },
+      hub: hub.pinned,
+      keyPair: hub.extKeys,
+      meta: async () => META,
+      onStatus: () => {},
+    });
+    connection.ensure();
+    await until(() => signal !== undefined);
+    connection.stop();
+    expect(signal!.aborted).toBe(true);
+  });
+
+  it('retries immediately when ensured during backoff', async () => {
+    const hub = await fakeHub(['bad_signature', 'ok']);
+    const connection = new Connection({
+      connect: hub.connect,
+      hub: hub.pinned,
+      keyPair: hub.extKeys,
+      meta: async () => META,
+      onStatus: () => {},
+      firstBackoffMs: 60_000,
+    });
+    connection.ensure();
+    await until(() => hub.channels.length === 1 && hub.channels[0]!.closed);
+    connection.ensure();
+    await until(() => hub.channels.length === 2);
+    connection.stop();
+  });
+});

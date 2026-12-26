@@ -45,6 +45,9 @@ pub enum ExtensionMessage {
         ext_nonce: String,
         ext_mac: String,
     },
+    /// Keepalive after `ready`; the hub answers `pong`. Traffic at least every
+    /// 30 seconds keeps a Chrome MV3 service worker (and its socket) alive.
+    Ping,
 }
 
 /// Self-reported and informational only; never grants access.
@@ -92,6 +95,8 @@ pub enum HubMessage {
     PairComplete {
         target_key: String,
     },
+    /// Answers `ping`.
+    Pong,
     Error {
         code: ErrorCode,
         message: String,

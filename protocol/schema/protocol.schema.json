@@ -231,6 +231,19 @@
             "extNonce",
             "extMac"
           ]
+        },
+        {
+          "description": "Keepalive after `ready`; the hub answers `pong`. Traffic at least every\n30 seconds keeps a Chrome MV3 service worker (and its socket) alive.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "ping"
+            }
+          },
+          "required": [
+            "type"
+          ]
         }
       ]
     },
@@ -376,6 +389,20 @@
           "required": [
             "type",
             "targetKey"
+          ]
+        },
+        {
+          "description": "Answers `ping`.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "pong"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
           ]
         },
         {

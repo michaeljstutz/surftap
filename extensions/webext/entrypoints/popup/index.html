@@ -9,7 +9,7 @@
         font-family: system-ui, sans-serif;
         margin: 0;
         padding: 12px;
-        width: 280px;
+        width: 300px;
       }
       header {
         display: flex;
@@ -31,23 +31,89 @@
         margin-top: 10px;
       }
       button,
-      select {
+      select,
+      input,
+      textarea {
         font: inherit;
         padding: 4px 8px;
+      }
+      label {
+        display: block;
+        font-size: 12px;
+        margin-top: 8px;
+      }
+      input,
+      textarea {
+        box-sizing: border-box;
+        width: 100%;
+      }
+      .code {
+        font-family: ui-monospace, monospace;
+        font-size: 28px;
+        letter-spacing: 4px;
+        text-align: center;
+        margin: 12px 0;
+      }
+      .warning {
+        color: #8a5a00;
+        font-size: 12px;
+      }
+      .error {
+        color: #b00020;
+        font-size: 12px;
+      }
+      code {
+        word-break: break-all;
       }
     </style>
   </head>
   <body>
     <header>
       <h1>SurfTap</h1>
-      <span id="status" class="status">Locked</span>
+      <span id="status" class="status"></span>
     </header>
-    <p id="target" class="status">Not paired</p>
-    <div class="controls">
-      <select id="duration" aria-label="Unlock duration"></select>
-      <button id="enable-btn" type="button" disabled>Enable</button>
-      <button id="off-btn" type="button" disabled>Off</button>
-    </div>
+
+    <form id="pair-view" hidden>
+      <label
+        >Pairing string
+        <textarea id="pairing-string" rows="3" required></textarea>
+      </label>
+      <p id="insecure" class="warning" hidden>
+        This hub uses plain ws:// to another machine. Traffic, including tool results, is not
+        encrypted.
+      </p>
+      <label>Machine <input id="machine" required /></label>
+      <label>Profile <input id="profile" required /></label>
+      <label>Alias (optional) <input id="alias" /></label>
+      <p id="pair-error" class="error" hidden></p>
+      <div class="controls"><button type="submit">Pair</button></div>
+    </form>
+
+    <section id="confirm-view" hidden>
+      <p class="status">Check that the hub shows this code, then approve it there.</p>
+      <p id="code" class="code"></p>
+      <div class="controls"><button id="cancel-btn" type="button">Cancel</button></div>
+    </section>
+
+    <section id="connecting-view" hidden>
+      <p class="status">Contacting the hub…</p>
+    </section>
+
+    <section id="paired-view" hidden>
+      <p class="status">Target <code id="target"></code></p>
+      <p class="status">Hub <code id="hub-url"></code></p>
+      <p id="connection-detail" class="status"></p>
+      <div class="controls">
+        <select id="duration" aria-label="Unlock duration"></select>
+        <button id="enable-btn" type="button" disabled>Enable</button>
+        <button id="off-btn" type="button" disabled>Off</button>
+      </div>
+      <div class="controls">
+        <button id="retry-btn" type="button" hidden>Retry now</button>
+        <button id="forget-btn" type="button">Forget hub</button>
+      </div>
+    </section>
+
     <script type="module" src="./main.ts"></script>
   </body>
 </html>
