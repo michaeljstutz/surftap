@@ -13,17 +13,19 @@ use rmcp::handler::server::tool::Extension;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
-use rmcp::{ErrorData, Json, schemars, tool, tool_router};
+use rmcp::{ErrorData, Json, ServerHandler, schemars, tool, tool_handler, tool_router};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use surftap_protocol::{
-    Capabilities, GetArgs, GetChildrenArgs, GetTreeArgs, NodesResult, SearchArgs, SearchResult,
+    Access, Capabilities, GetArgs, GetChildrenArgs, GetTreeArgs, NodesResult, SearchArgs,
+    SearchResult,
 };
 
+use crate::approvals::Waited;
 use crate::store::PairedExtension;
 use crate::tokens::Authenticated;
-use crate::{CallError, Hub, Presence};
+use crate::{CallError, CallOutcome, Hub, Presence};
 
 pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
     // The hub's own filter checks `Host` (including configured hostnames),
@@ -114,6 +116,11 @@ struct TargetInfo {
     last_seen: Option<u64>,
     /// Which field matched `query`; absent without a query.
     match_reason: Option<String>,
+    /// The browser's access settings, unlock window, and pause, as it last
+    /// reported them; absent while offline.
+    access: Option<Access>,
+    /// Requests waiting for the user's approval in the browser.
+    pending_approvals: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
@@ -145,8 +152,68 @@ struct Targeted<T> {
     result: T,
 }
 
-#[tool_router(server_handler)]
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "camelCase")]
+struct AwaitArgs {
+    /// The `requestId` from an `approval_pending` error.
+    request_id: String,
+}
+
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+#[serde(rename_all = "camelCase")]
+struct AwaitResult {
+    request_id: String,
+    /// The tool that was waiting for approval.
+    tool: String,
+    instance_id: String,
+    slug: String,
+    display_name: String,
+    /// What that tool returned.
+    result: serde_json::Value,
+}
+
+// Explains the approval flow to agents.
+#[tool_handler(
+    instructions = "SurfTap reaches bookmarks in the user's own browsers. Call surftap_list_targets to find a browser's instanceId, then pass it as `target`. Each browser decides when tools run: a call may wait up to 45 seconds for the user to approve it in the browser, and if they have not decided by then it fails with code approval_pending and a requestId. Tell the user to approve it from the SurfTap toolbar icon in that browser, then call surftap_await_approval with the requestId; repeat while it stays pending. Prompts expire after 10 minutes."
+)]
+impl ServerHandler for McpServer {}
+
+#[tool_router]
 impl McpServer {
+    #[tool(
+        description = "Wait up to 45 seconds more for the user to decide on a call that failed with approval_pending, and return that call's result. Fails with denied or expired when the user denied it or never decided, or approval_pending again if still waiting. Only the MCP token that made the call can pick it up."
+    )]
+    async fn surftap_await_approval(
+        &self,
+        Parameters(args): Parameters<AwaitArgs>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<Json<AwaitResult>, ErrorData> {
+        let caller = self.caller(&parts, "surftap_await_approval")?;
+        let id = args.request_id;
+        let info = self
+            .hub
+            .approvals
+            .info(&id, &caller.id())
+            .ok_or_else(|| unknown_request(&id))?;
+        let target = self.hub.extension(&info.instance_id);
+        let slug = target
+            .as_ref()
+            .map_or_else(|| info.instance_id.clone(), PairedExtension::slug);
+        let result = self.await_decision(&id, &caller.id(), &slug).await?;
+        let result =
+            checked_result(&info.tool, result).map_err(|err| invalid_result(&slug, err))?;
+        Ok(Json(AwaitResult {
+            request_id: id,
+            tool: info.tool,
+            display_name: target.map_or_else(|| slug.clone(), |t| t.display_name),
+            slug,
+            instance_id: info.instance_id,
+            result,
+        }))
+    }
+
     #[tool(
         description = "Describe what a paired browser offers: its modules and how its bookmark roots map to paths such as /bar and /other, with warnings for duplicate or unknown roots. Never returns bookmark contents. `target` must be an exact `instanceId` from `surftap_list_targets`."
     )]
@@ -160,7 +227,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Read a browser's bookmark tree: every root by default, or the folder at `folderId` or an exact `path` such as /bar/Dev. `maxDepth` limits how many folder levels expand; `includeBookmarks: false` returns only folders with `childCount`, to map a large tree cheaply. Needs the browser's read access; if it fails with approval_required, ask the user to unlock SurfTap in that browser's toolbar, then retry."
+        description = "Read a browser's bookmark tree: every root by default, or the folder at `folderId` or an exact `path` such as /bar/Dev. `maxDepth` limits how many folder levels expand; `includeBookmarks: false` returns only folders with `childCount`, to map a large tree cheaply. Needs the browser's read access: the user may have to approve the call in the browser, in which case it waits up to 45 seconds and may fail with approval_pending; then follow that error's instructions and call surftap_await_approval."
     )]
     async fn bookmarks_get_tree(
         &self,
@@ -263,23 +330,49 @@ impl McpServer {
             )
         })?;
         let args = serde_json::to_value(args).expect("tool arguments always serialize");
-        let result = self
+        let slug = target.slug();
+        let outcome = self
             .hub
-            .call(&target.instance_id, tool, &caller.name, args)
+            .call(&target.instance_id, tool, &caller.name, &caller.id(), args)
             .await
-            .map_err(|err| call_error(&target.slug(), err))?;
-        let result: R = serde_json::from_value(result).map_err(|err| {
-            ErrorData::internal_error(
-                format!("{} returned a malformed result: {err}", target.slug()),
-                Some(json!({ "code": "invalid_result" })),
-            )
-        })?;
+            .map_err(|err| call_error(&slug, err))?;
+        let result = match outcome {
+            CallOutcome::Done(result) => result,
+            CallOutcome::Pending(id) => self.await_decision(&id, &caller.id(), &slug).await?,
+        };
+        let result: R = serde_json::from_value(result).map_err(|err| invalid_result(&slug, err))?;
         Ok(Json(Targeted {
             slug: target.slug(),
             instance_id: target.instance_id,
             display_name: target.display_name,
             result,
         }))
+    }
+
+    /// Holds up to `APPROVAL_HOLD` for the user's decision on request `id`.
+    async fn await_decision(
+        &self,
+        id: &str,
+        caller: &str,
+        slug: &str,
+    ) -> Result<serde_json::Value, ErrorData> {
+        match self
+            .hub
+            .approvals
+            .wait(id, caller, self.hub.approval_hold())
+            .await
+        {
+            Waited::Done(result) => result.map_err(|err| call_error(slug, err)),
+            Waited::Pending { expires_at } => Err(ErrorData::invalid_request(
+                format!(
+                    "{slug} is waiting for the user to approve this request. Ask them to approve it from the SurfTap icon in that browser's toolbar, then call surftap_await_approval with requestId {id:?}. The request expires at {expires_at}."
+                ),
+                Some(
+                    json!({ "code": "approval_pending", "requestId": id, "expiresAt": expires_at }),
+                ),
+            )),
+            Waited::Unknown => Err(unknown_request(id)),
+        }
     }
 
     /// The calling token, checked again here because the request body (and
@@ -302,7 +395,12 @@ impl McpServer {
                 last_seen.and_then(|t| t.duration_since(UNIX_EPOCH).ok().map(|d| d.as_secs())),
             ),
         };
+        let status = online
+            .then(|| self.hub.status(&target.instance_id))
+            .flatten();
         TargetInfo {
+            access: status.as_ref().map(|s| s.access.clone()),
+            pending_approvals: status.map(|s| s.pending_approvals),
             slug: target.slug(),
             instance_id: target.instance_id,
             display_name: target.display_name,
@@ -315,6 +413,41 @@ impl McpServer {
             match_reason,
         }
     }
+}
+
+fn invalid_result(slug: &str, err: impl std::fmt::Display) -> ErrorData {
+    ErrorData::internal_error(
+        format!("{slug} returned a malformed result: {err}"),
+        Some(json!({ "code": "invalid_result" })),
+    )
+}
+
+/// Checks an awaited result against its tool's result type, as `forward`
+/// does for answers within the hold.
+fn checked_result(tool: &str, result: serde_json::Value) -> Result<serde_json::Value, String> {
+    fn via<R: DeserializeOwned + Serialize>(
+        result: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let typed: R = serde_json::from_value(result).map_err(|err| err.to_string())?;
+        Ok(serde_json::to_value(typed).expect("results always serialize"))
+    }
+    match tool {
+        "surftap_get_capabilities" => via::<Capabilities>(result),
+        "bookmarks_get_tree" | "bookmarks_get_children" | "bookmarks_get" => {
+            via::<NodesResult>(result)
+        }
+        "bookmarks_search" => via::<SearchResult>(result),
+        _ => Err(format!("no result type for {tool}")),
+    }
+}
+
+fn unknown_request(id: &str) -> ErrorData {
+    ErrorData::invalid_params(
+        format!(
+            "no approval request {id:?} for this token; it expired, belongs to another token, or the hub restarted"
+        ),
+        Some(json!({ "code": "unknown_request" })),
+    )
 }
 
 /// A failed forwarded call as an MCP error, with a stable `code` in `data`.

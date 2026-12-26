@@ -69,7 +69,7 @@ describe('tool-calls fixture', () => {
     expect(validate.HubMessage(fixture.call), JSON.stringify(validate.HubMessage.errors)).toBe(
       true,
     );
-    for (const key of ['callResult', 'callError']) {
+    for (const key of ['callResult', 'callError', 'callPending', 'status']) {
       expect(
         validate.ExtensionMessage(fixture[key]),
         JSON.stringify(validate.ExtensionMessage.errors),
@@ -84,7 +84,7 @@ describe('hub messages', () => {
   it('accepts a valid hello_ack', () => {
     const message = {
       type: 'hello_ack',
-      protocolVersion: 1,
+      protocolVersion: 2,
       hubId: 'hub_x',
       hubVersion: '0.0.0',
       hubNonce: 'AA',

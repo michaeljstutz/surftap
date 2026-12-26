@@ -1,9 +1,19 @@
-import { loadAccess, lock, pause, resume, unlock } from '../src/access';
+import {
+  AccessDenied,
+  describeAccess,
+  loadAccess,
+  lock,
+  pause,
+  resume,
+  unlock,
+} from '../src/access';
 import { badgeFor, nextChange } from '../src/badge';
 import { connectWebSocket } from '../src/channel';
+import { ToolError } from '../src/errors';
 import { Controller } from '../src/controller';
 import { deleteKeyPair, loadKeyPair, loadOrCreateKeyPair } from '../src/keys';
 import { collectMeta } from '../src/meta';
+import { Prompts, type PromptInfo } from '../src/prompts';
 import { browserDispatch } from '../src/tools';
 import {
   getHub,
@@ -12,6 +22,7 @@ import {
   setConnection,
   setHub,
   setPairing,
+  setPrompts,
   setRepairNeeded,
   setRunning,
   type PopupMessage,
@@ -20,6 +31,7 @@ import {
 
 const RECONNECT_ALARM = 'reconnect';
 const ACCESS_ALARM = 'access';
+const PROMPT_NOTIFICATION = 'approvals';
 
 export default defineBackground(() => {
   // Keyed locally: call IDs restart with each connection.
@@ -29,7 +41,8 @@ export default defineBackground(() => {
   async function refresh(): Promise<void> {
     const state = await loadAccess();
     const now = Date.now();
-    const badge = badgeFor(state, running.size, now);
+    const badge = badgeFor(state, running.size, now, prompts.list().length);
+    void controller.sendStatus();
     await Promise.all([
       browser.action.setBadgeText({ text: badge.text }),
       browser.action.setBadgeBackgroundColor({ color: badge.color }),
@@ -41,19 +54,52 @@ export default defineBackground(() => {
       : browser.alarms.create(ACCESS_ALARM, { when: at }));
   }
 
-  const dispatch = browserDispatch(({ callId, tool, caller }) => {
-    const key = nextRun++;
-    running.set(key, { callId, tool, caller });
+  // One notification per burst of requests, cleared once none are left.
+  let notified = false;
+  function promptsChanged(list: PromptInfo[]): void {
+    void setPrompts(list);
     void refresh();
-    return () => {
-      running.delete(key);
+    if (list.length && !notified) {
+      notified = true;
+      void browser.notifications.create(PROMPT_NOTIFICATION, {
+        type: 'basic',
+        iconUrl: browser.runtime.getURL('/icon/128.png'),
+        title: 'SurfTap: approval needed',
+        message: `${list[0]!.caller} wants to use ${list[0]!.tool}. Open SurfTap from the toolbar to decide.`,
+      });
+    } else if (!list.length && notified) {
+      notified = false;
+      void browser.notifications.clear(PROMPT_NOTIFICATION);
+    }
+  }
+  const prompts = new Prompts(promptsChanged);
+  // Prompts live in this worker; cards a previous worker left are dead.
+  void setPrompts([]);
+  void browser.notifications.clear(PROMPT_NOTIFICATION);
+
+  const dispatch = browserDispatch({
+    prompts,
+    started: ({ callId, tool, caller }) => {
+      const key = nextRun++;
+      running.set(key, { callId, tool, caller });
       void refresh();
-    };
+      return () => {
+        running.delete(key);
+        void refresh();
+      };
+    },
   });
 
   const controller = new Controller({
     connect: connectWebSocket,
     dispatch,
+    status: async () => ({
+      type: 'status',
+      access: describeAccess(await loadAccess(), Date.now()),
+      pendingApprovals: prompts.list().length,
+    }),
+    // The hub ends those calls itself; this only clears the cards.
+    onClosed: () => prompts.cancelAll(new ToolError('expired', 'the hub connection closed')),
     collectMeta,
     loadOrCreateKeyPair,
     loadKeyPair,
@@ -86,9 +132,13 @@ export default defineBackground(() => {
       case 'lock':
         return lock().then(refresh);
       case 'pause':
+        prompts.cancelAll(new AccessDenied('paused', 'the user paused SurfTap in this browser'));
         return pause(message.option).then(refresh);
       case 'resume':
         return resume().then(refresh);
+      case 'decide':
+        prompts.decide(message.requestId, message.decision);
+        return;
     }
   });
 

@@ -3,16 +3,18 @@ use std::future::Future;
 use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use axum::{Json, Router, middleware, routing::get};
 use serde::Serialize;
-use surftap_protocol::{ExtensionMeta, ToolErrorCode};
+use surftap_protocol::{Access, ExtensionMeta, ToolErrorCode};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 
 mod admin;
+mod approvals;
 pub mod client;
 mod filter;
 mod mcp;
@@ -55,6 +57,9 @@ pub struct Hub {
     pairing: Mutex<pairing::Pairing>,
     sessions: Mutex<web::Sessions>,
     tokens: Mutex<Vec<store::StoredToken>>,
+    approvals: approvals::Approvals,
+    /// `APPROVAL_HOLD` in milliseconds; tests shorten it.
+    approval_hold_ms: AtomicU64,
 }
 
 struct OnlineConnection {
@@ -63,6 +68,15 @@ struct OnlineConnection {
     since: SystemTime,
     meta: ExtensionMeta,
     calls: mpsc::Sender<PendingCall>,
+    /// The browser's latest `status` report, for display.
+    status: Option<BrowserStatus>,
+}
+
+/// What a browser last reported about its access gate.
+#[derive(Debug, Clone)]
+pub(crate) struct BrowserStatus {
+    pub access: Access,
+    pub pending_approvals: u32,
 }
 
 /// How long a tool call may take in the extension, queueing included.
@@ -72,8 +86,17 @@ pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) struct PendingCall {
     pub tool: String,
     pub caller: String,
+    pub caller_id: String,
     pub args: serde_json::Value,
-    pub reply: oneshot::Sender<Result<serde_json::Value, CallError>>,
+    pub reply: oneshot::Sender<Result<CallOutcome, CallError>>,
+}
+
+/// The first answer to a forwarded call.
+#[derive(Debug, PartialEq)]
+pub(crate) enum CallOutcome {
+    Done(serde_json::Value),
+    /// The browser asked the user; the hub request ID to wait on.
+    Pending(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,6 +169,8 @@ impl Hub {
             pairing: Mutex::new(pairing::Pairing::default()),
             sessions: Mutex::new(web::Sessions::default()),
             tokens: Mutex::new(tokens),
+            approvals: approvals::Approvals::default(),
+            approval_hold_ms: AtomicU64::new(approvals::APPROVAL_HOLD.as_millis() as u64),
         })
     }
 
@@ -324,6 +349,7 @@ impl Hub {
             since: SystemTime::now(),
             meta,
             calls,
+            status: None,
         };
         let previous = self
             .online
@@ -351,8 +377,9 @@ impl Hub {
         instance_id: &str,
         tool: &str,
         caller: &str,
+        caller_id: &str,
         args: serde_json::Value,
-    ) -> Result<serde_json::Value, CallError> {
+    ) -> Result<CallOutcome, CallError> {
         let calls = self
             .online
             .lock()
@@ -364,6 +391,7 @@ impl Hub {
         let call = PendingCall {
             tool: tool.to_owned(),
             caller: caller.to_owned(),
+            caller_id: caller_id.to_owned(),
             args,
             reply,
         };
@@ -376,6 +404,36 @@ impl Hub {
         })
         .await;
         outcome.unwrap_or(Err(CallError::Timeout))
+    }
+
+    fn set_status(&self, instance_id: &str, id: u64, access: Access, pending_approvals: u32) {
+        if let Some(connection) = self.online.lock().unwrap().get_mut(instance_id)
+            && connection.id == id
+        {
+            connection.status = Some(BrowserStatus {
+                access,
+                pending_approvals,
+            });
+        }
+    }
+
+    pub(crate) fn status(&self, instance_id: &str) -> Option<BrowserStatus> {
+        self.online
+            .lock()
+            .unwrap()
+            .get(instance_id)
+            .and_then(|connection| connection.status.clone())
+    }
+
+    pub(crate) fn approval_hold(&self) -> Duration {
+        Duration::from_millis(self.approval_hold_ms.load(Ordering::Relaxed))
+    }
+
+    /// Shortens how long MCP calls wait for an approval, for tests.
+    #[doc(hidden)]
+    pub fn set_approval_hold(&self, hold: Duration) {
+        let ms = u64::try_from(hold.as_millis()).unwrap_or(u64::MAX);
+        self.approval_hold_ms.store(ms, Ordering::Relaxed);
     }
 
     // Lock order: `online`, then `last_seen`.
@@ -502,6 +560,8 @@ mod tests {
             pairing: Mutex::new(pairing::Pairing::default()),
             sessions: Mutex::new(web::Sessions::default()),
             tokens: Mutex::new(Vec::new()),
+            approvals: approvals::Approvals::default(),
+            approval_hold_ms: AtomicU64::new(approvals::APPROVAL_HOLD.as_millis() as u64),
         }
     }
 
@@ -519,7 +579,7 @@ mod tests {
     async fn calls_time_out_and_report_closed_connections() {
         let hub = hub();
         assert_eq!(
-            hub.call("tgt_a", "tool", "agent", serde_json::json!({}))
+            hub.call("tgt_a", "tool", "agent", "tok_a", serde_json::json!({}))
                 .await,
             Err(CallError::Offline)
         );
@@ -535,7 +595,7 @@ mod tests {
             drop(call);
         });
         assert_eq!(
-            hub.call("tgt_a", "tool", "agent", serde_json::json!({}))
+            hub.call("tgt_a", "tool", "agent", "tok_a", serde_json::json!({}))
                 .await,
             Err(CallError::Timeout)
         );
@@ -546,7 +606,7 @@ mod tests {
         drop(queue);
         let _replaced = hub.register("tgt_a", 2, meta(), calls);
         assert_eq!(
-            hub.call("tgt_a", "tool", "agent", serde_json::json!({}))
+            hub.call("tgt_a", "tool", "agent", "tok_a", serde_json::json!({}))
                 .await,
             Err(CallError::Disconnected)
         );

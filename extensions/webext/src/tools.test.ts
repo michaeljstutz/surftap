@@ -3,17 +3,35 @@ import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { AccessDenied, DEFAULT_POLICY, type AccessState } from './access';
 import type { ToolCall } from './connection';
 import type { Capability } from './protocol';
-import { bundledTools, createDispatch, getCapabilities, InvalidArgs, type Tool } from './tools';
+import { Prompts } from './prompts';
+import {
+  bundledTools,
+  createDispatch,
+  getCapabilities,
+  InvalidArgs,
+  type DispatchDeps,
+  type Tool,
+} from './tools';
 
 const call = (tool: string, args: unknown = {}): ToolCall => ({
   type: 'call',
   callId: 7,
   tool,
   caller: 'agent',
+  callerId: 'tok_agent',
   args,
 });
 
 const allow = async () => {};
+
+/** A dispatcher whose calls never wait for approval. */
+function testDispatch(tools: ReadonlyMap<string, Tool>, deps: DispatchDeps) {
+  const dispatch = createDispatch(tools, deps);
+  return (c: ToolCall) =>
+    dispatch(c, () => {
+      throw new Error('unexpected call_pending');
+    });
+}
 
 describe('dispatch', () => {
   const tools = new Map<string, Tool>([
@@ -36,7 +54,7 @@ describe('dispatch', () => {
       },
     ],
   ]);
-  const dispatch = createDispatch(tools, { requireAccess: allow });
+  const dispatch = testDispatch(tools, { requireAccess: allow });
 
   it('answers with the handler result', async () => {
     expect(await dispatch(call('echo', { a: 1 }))).toEqual({
@@ -72,7 +90,7 @@ describe('dispatch', () => {
   });
 
   it('cuts long error messages without splitting a surrogate pair', async () => {
-    const long = createDispatch(
+    const long = testDispatch(
       new Map<string, Tool>([
         [
           'wordy',
@@ -96,7 +114,7 @@ describe('dispatch', () => {
   it('checks access before gated tools and tracks only calls that run', async () => {
     const checked: Capability[] = [];
     const events: string[] = [];
-    const gated = createDispatch(tools, {
+    const gated = testDispatch(tools, {
       requireAccess: async (capability) => {
         checked.push(capability);
         throw new AccessDenied('approval_required', 'unlock first');
@@ -119,6 +137,139 @@ describe('dispatch', () => {
   });
 });
 
+describe('dispatch with prompts', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function setup(approved: { setting: 'prompt' | 'paused' } = { setting: 'prompt' }) {
+    const runs: unknown[] = [];
+    const unlocks: unknown[] = [];
+    const tools = new Map<string, Tool>([
+      [
+        'reader',
+        {
+          capability: 'read',
+          check: (args) => {
+            if (args === 'bad') {
+              throw new InvalidArgs('bad input');
+            }
+          },
+          run: async (args) => {
+            runs.push(args);
+            return 'read it';
+          },
+        },
+      ],
+    ]);
+    const prompts = new Prompts(() => {});
+    const dispatch = createDispatch(tools, {
+      prompts,
+      requireAccess: async (_, ok) => {
+        if (!ok || approved.setting === 'paused') {
+          throw new AccessDenied(ok ? 'paused' : 'approval_required', 'needs approval');
+        }
+      },
+      unlock: async (duration, scope) => {
+        unlocks.push([duration, scope]);
+      },
+    });
+    const pending: { callId: number; requestId: string; expiresAt: string }[] = [];
+    const run = (c: ToolCall) =>
+      dispatch(c, (p) => {
+        pending.push({ callId: c.callId, ...p });
+      });
+    return { prompts, run, runs, unlocks, pending };
+  }
+
+  it('waits for approval, then runs the call once for every identical request', async () => {
+    const { prompts, run, runs, pending } = setup();
+    const first = run(call('reader', { q: 1 }));
+    const again = run({ ...call('reader', { q: 1 }), callId: 8 });
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    expect(pending[0]!.requestId).toBe(pending[1]!.requestId);
+    expect(Date.parse(pending[0]!.expiresAt)).toBeGreaterThan(Date.now());
+    expect(prompts.list()).toHaveLength(1);
+    prompts.decide(pending[0]!.requestId, { type: 'approve' });
+    expect(await first).toEqual({ type: 'call_result', callId: 7, result: 'read it' });
+    expect(await again).toEqual({ type: 'call_result', callId: 8, result: 'read it' });
+    expect(runs).toEqual([{ q: 1 }]);
+    expect(prompts.list()).toEqual([]);
+  });
+
+  it('checks arguments before prompting', async () => {
+    const { run, pending } = setup();
+    expect(await run(call('reader', 'bad'))).toMatchObject({ code: 'invalid_args' });
+    expect(pending).toEqual([]);
+  });
+
+  it('reports denial and opens the chosen unlock window on approval', async () => {
+    const { prompts, run, unlocks, pending } = setup();
+    const denied = run(call('reader', 1));
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    prompts.decide(pending[0]!.requestId, { type: 'deny' });
+    expect(await denied).toMatchObject({ type: 'call_error', code: 'denied' });
+
+    const once = run(call('reader', 2));
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    prompts.decide(pending[1]!.requestId, { type: 'approve', unlock: '5m' });
+    expect(await once).toMatchObject({ type: 'call_result' });
+    const all = run(call('reader', 3));
+    await vi.waitFor(() => expect(pending).toHaveLength(3));
+    prompts.decide(pending[2]!.requestId, { type: 'approve', unlock: '1h', includeOthers: true });
+    expect(await all).toMatchObject({ type: 'call_result' });
+    expect(unlocks).toEqual([
+      ['5m', ['read']],
+      ['1h', undefined],
+    ]);
+  });
+
+  it('still checks the gate after approval', async () => {
+    const approved = { setting: 'paused' as const };
+    const { prompts, run, runs, pending } = setup(approved);
+    const reply = run(call('reader'));
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    prompts.decide(pending[0]!.requestId, { type: 'approve' });
+    expect(await reply).toMatchObject({ code: 'paused' });
+    expect(runs).toEqual([]);
+  });
+
+  it('does not prompt for a call whose gate check outlasted a cancel', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const prompts = new Prompts(() => {});
+    const dispatch = createDispatch(
+      new Map<string, Tool>([['reader', { capability: 'read', run: async () => 1 }]]),
+      {
+        prompts,
+        requireAccess: async () => {
+          await gate;
+          throw new AccessDenied('approval_required', 'needs approval');
+        },
+      },
+    );
+    const onPending = vi.fn();
+    const reply = dispatch(call('reader'), onPending);
+    prompts.cancelAll(new AccessDenied('paused', 'the user paused SurfTap'));
+    release();
+    expect(await reply).toMatchObject({ type: 'call_error', code: 'paused' });
+    expect(onPending).not.toHaveBeenCalled();
+    expect(prompts.list()).toEqual([]);
+  });
+
+  it('fails with approval_required when no prompts are available', async () => {
+    const dispatch = testDispatch(
+      new Map<string, Tool>([['reader', { capability: 'read', run: async () => 1 }]]),
+      {
+        requireAccess: async () => {
+          throw new AccessDenied('approval_required', 'needs approval');
+        },
+      },
+    );
+    expect(await dispatch(call('reader'))).toMatchObject({ code: 'approval_required' });
+  });
+});
+
 describe('bundled tools', () => {
   const tree = async () => [
     {
@@ -137,7 +288,7 @@ describe('bundled tools', () => {
       ],
     },
   ];
-  const dispatch = createDispatch(bundledTools(tree), { requireAccess: allow });
+  const dispatch = testDispatch(bundledTools(tree), { requireAccess: allow });
 
   it('need read access, except get_capabilities', () => {
     const tools = bundledTools(tree);

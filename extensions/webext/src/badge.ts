@@ -1,4 +1,5 @@
-// The toolbar badge: paused, working, or the time left in an unlock window.
+// The toolbar badge: paused, requests waiting for approval, working, or the
+// time left in an unlock window.
 import { paused, unlocked, UNTIL_RESUMED, type AccessState } from './access';
 
 export interface Badge {
@@ -8,9 +9,12 @@ export interface Badge {
 
 const MINUTE = 60_000;
 
-export function badgeFor(state: AccessState, working: number, now: number): Badge {
+export function badgeFor(state: AccessState, working: number, now: number, pending = 0): Badge {
   if (paused(state, now)) {
     return { text: '||', color: '#6b7280' };
+  }
+  if (pending > 0) {
+    return { text: String(pending), color: '#d97706' };
   }
   if (working > 0) {
     return { text: '...', color: '#2563eb' };

@@ -96,6 +96,21 @@ describe('checkAccess', () => {
   });
 });
 
+describe('checkAccess after the user approved', () => {
+  it('stands in for a window under prompt only', () => {
+    const policy = {
+      version: 1,
+      capabilities: { read: 'prompt', write: 'silent', delete: 'not_offered' },
+    } as const;
+    const s = state({ policy });
+    expect(code(() => checkAccess(s, 'read', NOW, true))).toBeUndefined();
+    expect(code(() => checkAccess(s, 'write', NOW, true))).toBe('locked');
+    expect(code(() => checkAccess(s, 'delete', NOW, true))).toBe('not_offered');
+    const paused = state({ policy, pausedUntil: UNTIL_RESUMED });
+    expect(code(() => checkAccess(paused, 'read', NOW, true))).toBe('paused');
+  });
+});
+
 describe('describeAccess', () => {
   it('reports settings, an open window, and a pause', () => {
     expect(describeAccess(state(), NOW)).toEqual({ settings: DEFAULT_POLICY.capabilities });
@@ -153,6 +168,16 @@ describe('stored state', () => {
     await expect(requireAccess('write', () => NOW + MINUTE)).rejects.toMatchObject({
       code: 'locked',
     });
+  });
+
+  it('unlock can cover only some gated capabilities', async () => {
+    await unlock('5m', NOW, ['read']);
+    expect((await loadAccess()).unlockScope).toEqual(['read']);
+    await expect(requireAccess('read', () => NOW)).resolves.toBeUndefined();
+    await expect(requireAccess('write', () => NOW)).rejects.toMatchObject({
+      code: 'approval_required',
+    });
+    await expect(requireAccess('write', () => NOW, true)).resolves.toBeUndefined();
   });
 
   it('pauses for a while or until resumed', async () => {

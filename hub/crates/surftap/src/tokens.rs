@@ -4,7 +4,7 @@
 use std::io;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use data_encoding::BASE64URL_NOPAD;
+use data_encoding::{BASE32_NOPAD, BASE64URL_NOPAD};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -39,6 +39,21 @@ pub struct CreatedToken {
 pub(crate) struct Authenticated {
     pub name: String,
     hash: [u8; 32],
+}
+
+impl Authenticated {
+    /// A stable ID for this token that reveals nothing about its secret.
+    /// Unlike the name, it never passes to a later token.
+    pub fn id(&self) -> String {
+        let digest = Sha256::new()
+            .chain_update(b"surftap caller id\0")
+            .chain_update(self.hash)
+            .finalize();
+        format!(
+            "tok_{}",
+            BASE32_NOPAD.encode(&digest[..10]).to_ascii_lowercase()
+        )
+    }
 }
 
 #[derive(Debug)]

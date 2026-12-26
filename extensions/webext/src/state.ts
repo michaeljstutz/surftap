@@ -4,6 +4,7 @@ import type { PauseOption } from './access';
 import type { ConnectionStatus } from './connection';
 import type { UnlockDuration } from './protocol';
 import type { PairRequest, PinnedHub } from './pair';
+import type { Decision, PromptInfo } from './prompts';
 
 export type PairingProgress =
   | { state: 'connecting' }
@@ -19,7 +20,8 @@ export type PopupMessage =
   | { type: 'unlock'; duration: UnlockDuration }
   | { type: 'lock' }
   | { type: 'pause'; option: PauseOption }
-  | { type: 'resume' };
+  | { type: 'resume' }
+  | { type: 'decide'; requestId: string; decision: Decision };
 
 /** A tool call running now, for the popup. */
 export interface RunningCall {
@@ -51,17 +53,26 @@ export async function setRepairNeeded(reason: string): Promise<void> {
   await browser.storage.local.set({ repairNeeded: reason });
 }
 
-/** Session-only: connection status, pairing progress, and running calls. */
-export async function getSession(): Promise<{
+export interface Session {
   connection?: ConnectionStatus;
   pairing?: PairingProgress;
   running?: RunningCall[];
-}> {
-  return browser.storage.session.get(['connection', 'pairing', 'running']) as Promise<{
-    connection?: ConnectionStatus;
-    pairing?: PairingProgress;
-    running?: RunningCall[];
-  }>;
+  /** Requests waiting for the user's approval. */
+  prompts?: PromptInfo[];
+}
+
+/** Session-only: connection, pairing, running calls, and prompts. */
+export async function getSession(): Promise<Session> {
+  return browser.storage.session.get([
+    'connection',
+    'pairing',
+    'running',
+    'prompts',
+  ]) as Promise<Session>;
+}
+
+export async function setPrompts(prompts: PromptInfo[]): Promise<void> {
+  await browser.storage.session.set({ prompts });
 }
 
 export async function setRunning(running: RunningCall[]): Promise<void> {

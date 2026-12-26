@@ -1,5 +1,10 @@
 import { HubError, type Connect } from './channel';
-import { Connection, type ConnectionStatus, type Dispatch } from './connection';
+import {
+  Connection,
+  type ConnectionOptions,
+  type ConnectionStatus,
+  type Dispatch,
+} from './connection';
 import { pair, type PairRequest, type PinnedHub } from './pair';
 import type { ExtensionMeta } from './protocol';
 import type { PairingProgress } from './state';
@@ -8,6 +13,9 @@ import type { PairingProgress } from './state';
 export interface ControllerDeps {
   connect: Connect;
   dispatch: Dispatch;
+  status?: ConnectionOptions['status'];
+  /** A hub connection ended; calls waiting on it cannot be answered. */
+  onClosed?: () => void;
   collectMeta: () => Promise<ExtensionMeta>;
   loadOrCreateKeyPair: () => Promise<CryptoKeyPair>;
   loadKeyPair: () => Promise<CryptoKeyPair | undefined>;
@@ -108,6 +116,11 @@ export class Controller {
     }
   }
 
+  /** Reports the gate state to the hub, if connected. */
+  sendStatus(): Promise<void> {
+    return this.connection?.sendStatus() ?? Promise.resolve();
+  }
+
   cancelPairing(): void {
     this.pairing?.abort();
   }
@@ -145,6 +158,8 @@ export class Controller {
       keyPair,
       meta: deps.collectMeta,
       dispatch: deps.dispatch,
+      status: deps.status,
+      onClosed: deps.onClosed,
       onStatus: (status) => {
         if (this.connection !== connection) {
           return;

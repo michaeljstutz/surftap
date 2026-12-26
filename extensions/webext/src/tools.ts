@@ -2,11 +2,12 @@
 // hub can name a tool but never supply code. Arguments are checked against
 // the generated schema, and gated tools check access right before running.
 import { browser } from 'wxt/browser';
-import { describeAccess, loadAccess, requireAccess } from './access';
+import { AccessDenied, describeAccess, loadAccess, requireAccess, unlock } from './access';
 import { Bookmarks, type TreeNode } from './bookmarks';
 import type { Dispatch, ToolCall } from './connection';
 import { InvalidArgs, ToolError } from './errors';
-import type { Capabilities, Capability } from './protocol';
+import type { Prompts } from './prompts';
+import type { Capabilities, Capability, UnlockDuration } from './protocol';
 import { validate } from './protocol';
 import { describeRoots } from './roots';
 
@@ -18,18 +19,24 @@ const MAX_ERROR_CHARS = 2000;
 export interface Tool {
   /** Checked against the browser's access settings before every run. */
   capability?: Capability;
+  /** Throws `InvalidArgs` for bad arguments, before the gate can prompt. */
+  check?(args: unknown): void;
   run(args: unknown): Promise<unknown>;
 }
 
 export interface DispatchDeps {
-  requireAccess(capability: Capability): Promise<void>;
+  /** `approved`: the user approved this call in the browser. */
+  requireAccess(capability: Capability, approved?: boolean): Promise<void>;
   /** Called once a call passes the gate; the returned function when it ends. */
   started?(call: ToolCall): () => void;
+  /** Without prompts, calls that need approval fail with `approval_required`. */
+  prompts?: Prompts;
+  unlock?(duration: UnlockDuration, scope?: readonly Capability[]): Promise<unknown>;
 }
 
 /** Builds the dispatcher over `tools`, so tests can supply fakes. */
 export function createDispatch(tools: ReadonlyMap<string, Tool>, deps: DispatchDeps): Dispatch {
-  return async (call: ToolCall) => {
+  return async (call, onPending) => {
     const { callId } = call;
     const tool = tools.get(call.tool);
     if (!tool) {
@@ -40,13 +47,47 @@ export function createDispatch(tools: ReadonlyMap<string, Tool>, deps: DispatchD
         message: `this extension has no tool ${call.tool}; update it`,
       };
     }
-    let ended: (() => void) | undefined;
-    try {
-      if (tool.capability) {
-        await deps.requireAccess(tool.capability);
+    const run = async () => {
+      const ended = deps.started?.(call);
+      try {
+        return await tool.run(call.args);
+      } finally {
+        ended?.();
       }
-      ended = deps.started?.(call);
-      return { type: 'call_result', callId, result: await tool.run(call.args) };
+    };
+    try {
+      tool.check?.(call.args);
+      const { capability } = tool;
+      if (!capability) {
+        return { type: 'call_result', callId, result: await run() };
+      }
+      const epoch = deps.prompts?.epoch();
+      try {
+        await deps.requireAccess(capability);
+      } catch (error) {
+        const { prompts } = deps;
+        if (!prompts || !(error instanceof AccessDenied) || error.code !== 'approval_required') {
+          throw error;
+        }
+        const prompt = prompts.request(
+          call,
+          capability,
+          epoch!,
+          async ({ unlock, includeOthers }) => {
+            if (unlock) {
+              await deps.unlock?.(unlock, includeOthers ? undefined : [capability]);
+            }
+            await deps.requireAccess(capability, true);
+            return run();
+          },
+        );
+        onPending({
+          requestId: prompt.info.requestId,
+          expiresAt: new Date(prompt.info.expiresAt).toISOString(),
+        });
+        return { type: 'call_result', callId, result: await prompt.outcome };
+      }
+      return { type: 'call_result', callId, result: await run() };
     } catch (error) {
       return {
         type: 'call_error',
@@ -57,8 +98,6 @@ export function createDispatch(tools: ReadonlyMap<string, Tool>, deps: DispatchD
           .slice(0, MAX_ERROR_CHARS)
           .toWellFormed(),
       };
-    } finally {
-      ended?.();
     }
   };
 }
@@ -108,22 +147,27 @@ export async function getCapabilities(
 
 /** The bundled tools, reading bookmarks through `getTree`. */
 export function bundledTools(getTree: GetTree = browserTree): Map<string, Tool> {
-  const read = (run: (bookmarks: Bookmarks, args: unknown) => unknown): Tool => ({
+  const read = <T>(
+    validator: Validator<T>,
+    run: (bookmarks: Bookmarks, args: T) => unknown,
+  ): Tool => ({
     capability: 'read',
-    run: async (args) => run(new Bookmarks(await getTree()), args),
+    check: (args) => parse(validator, args),
+    run: async (args) => run(new Bookmarks(await getTree()), parse(validator, args)),
   });
   return new Map<string, Tool>([
     ['surftap_get_capabilities', { run: (args) => getCapabilities(args, getTree) }],
-    ['bookmarks_get_tree', read((b, args) => b.getTree(parse(validate.GetTreeArgs, args)))],
-    [
-      'bookmarks_get_children',
-      read((b, args) => b.getChildren(parse(validate.GetChildrenArgs, args))),
-    ],
-    ['bookmarks_get', read((b, args) => b.get(parse(validate.GetArgs, args)))],
-    ['bookmarks_search', read((b, args) => b.search(parse(validate.SearchArgs, args)))],
+    ['bookmarks_get_tree', read(validate.GetTreeArgs, (b, args) => b.getTree(args))],
+    ['bookmarks_get_children', read(validate.GetChildrenArgs, (b, args) => b.getChildren(args))],
+    ['bookmarks_get', read(validate.GetArgs, (b, args) => b.get(args))],
+    ['bookmarks_search', read(validate.SearchArgs, (b, args) => b.search(args))],
   ]);
 }
 
-export function browserDispatch(started: DispatchDeps['started']): Dispatch {
-  return createDispatch(bundledTools(), { requireAccess: (c) => requireAccess(c), started });
+export function browserDispatch(deps: Omit<DispatchDeps, 'requireAccess' | 'unlock'>): Dispatch {
+  return createDispatch(bundledTools(), {
+    ...deps,
+    requireAccess: (capability, approved) => requireAccess(capability, Date.now, approved),
+    unlock: (duration, scope) => unlock(duration, Date.now(), scope),
+  });
 }

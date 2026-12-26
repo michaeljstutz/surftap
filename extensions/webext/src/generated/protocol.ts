@@ -70,6 +70,20 @@ export type ExtensionMessage =
     }
   | {
       callId: number;
+      /**
+       * ISO 8601.
+       */
+      expiresAt: string;
+      requestId: string;
+      type: "call_pending";
+    }
+  | {
+      access: Access;
+      pendingApprovals: number;
+      type: "status";
+    }
+  | {
+      callId: number;
       code: ToolErrorCode;
       message: string;
       type: "call_error";
@@ -85,6 +99,9 @@ export type ToolErrorCode =
   | "paused"
   | "locked"
   | "approval_required"
+  | "denied"
+  | "expired"
+  | "too_many_pending"
   | "not_found"
   | "ambiguous_path";
 /**
@@ -122,6 +139,7 @@ export type HubMessage =
       args: unknown;
       callId: number;
       caller: string;
+      callerId: string;
       tool: string;
       type: "call";
     }

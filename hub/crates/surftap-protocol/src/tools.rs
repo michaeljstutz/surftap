@@ -237,6 +237,12 @@ pub enum ToolErrorCode {
     Locked,
     /// The capability needs the user to unlock it in the browser first.
     ApprovalRequired,
+    /// The user denied the request in the browser.
+    Denied,
+    /// Nobody approved the request before its prompt expired.
+    Expired,
+    /// The browser already has as many approval prompts open as it allows.
+    TooManyPending,
     /// No bookmark or folder has this ID or path.
     NotFound,
     /// A path matches more than one folder; the message lists their IDs.

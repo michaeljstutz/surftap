@@ -4,6 +4,7 @@
     "callId": 7,
     "tool": "surftap_get_capabilities",
     "caller": "claude-code",
+    "callerId": "tok_7k2mqx9d4hrtw8np",
     "args": {}
   },
   "callResult": {
@@ -54,5 +55,22 @@
     "callId": 7,
     "code": "unknown_tool",
     "message": "unknown tool \"surftap_future\""
+  },
+  "callPending": {
+    "type": "call_pending",
+    "callId": 7,
+    "requestId": "5f0c2a64-8a51-4d0e-9b1e-0c6f1b7a2d93",
+    "expiresAt": "2026-12-26T12:10:00.000Z"
+  },
+  "status": {
+    "type": "status",
+    "access": {
+      "settings": {
+        "read": "prompt",
+        "write": "prompt",
+        "delete": "not_offered"
+      }
+    },
+    "pendingApprovals": 1
   }
 }
