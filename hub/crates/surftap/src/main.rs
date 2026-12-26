@@ -1,7 +1,9 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use clap::{Parser, Subcommand};
+use surftap::{Hub, HubConfig};
 use tokio::net::TcpListener;
 use tracing::info;
 use tracing_subscriber::EnvFilter;
@@ -19,8 +21,16 @@ enum Command {
     Serve {
         #[arg(long, env = "SURFTAP_BIND", default_value = "127.0.0.1:47831")]
         bind: SocketAddr,
+        /// Defaults to $XDG_DATA_HOME/surftap or ~/.local/share/surftap.
         #[arg(long, env = "SURFTAP_DATA_DIR")]
         data_dir: Option<PathBuf>,
+        /// Hostnames accepted in the Host header besides loopback (comma-separated).
+        #[arg(
+            long = "allowed-host",
+            env = "SURFTAP_ALLOWED_HOSTS",
+            value_delimiter = ','
+        )]
+        allowed_hosts: Vec<String>,
     },
     /// Bridge stdio MCP clients to a running SurfTap hub.
     Mcp {
@@ -51,12 +61,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let cli = Cli::parse();
     match cli.command {
-        Command::Serve { bind, data_dir } => {
+        Command::Serve {
+            bind,
+            data_dir,
+            allowed_hosts,
+        } => {
+            let data_dir = data_dir
+                .or_else(surftap::default_data_dir)
+                .ok_or("no data dir: set SURFTAP_DATA_DIR or HOME")?;
+            let hub = Arc::new(Hub::load(HubConfig {
+                data_dir: data_dir.clone(),
+                allowed_hosts,
+            })?);
             let listener = TcpListener::bind(bind).await?;
             let local_addr = listener.local_addr()?;
             let shutdown = surftap::shutdown_signal()?;
-            info!(%local_addr, ?data_dir, "surftap hub listening");
-            surftap::serve_with_shutdown(listener, shutdown).await?;
+            info!(
+                %local_addr,
+                data_dir = %data_dir.display(),
+                hub_id = %hub.identity.hub_id,
+                paired = hub.extensions.len(),
+                "surftap hub listening"
+            );
+            surftap::serve_with_shutdown(listener, hub, shutdown).await?;
         }
         Command::Mcp { hub } => {
             eprintln!("surftap mcp bridge to {hub} is not implemented in the initial scaffold yet");

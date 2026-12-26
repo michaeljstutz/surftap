@@ -53,8 +53,14 @@ docker compose up --build
 
 The hub listens on port `47831` inside the container (published on host
 loopback only) and exposes `GET /healthz` for health checks. `/data` is a
-named volume reserved for hub state and bookmark snapshots; the scaffold does
-not write to it yet.
+named volume holding the hub's identity key (`hub.key`) and paired-extension
+state; bookmark snapshots will live there too. Outside Docker the data dir
+defaults to `$XDG_DATA_HOME/surftap` or `~/.local/share/surftap`
+(`SURFTAP_DATA_DIR` overrides). The hub refuses to start unless the data dir,
+its state, and `hub.key` are owned by the user running it, nothing there is
+writable by others, and `hub.key` is unreadable by others. Requests must use
+a loopback `Host`; add other hostnames, such as a Tailscale name, with
+`SURFTAP_ALLOWED_HOSTS`.
 
 ## Documentation
 

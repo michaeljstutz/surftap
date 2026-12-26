@@ -4,9 +4,9 @@ services:
       context: .
       dockerfile: Dockerfile
     ports:
-      # Loopback only. The scaffold hub has no authentication; do not expose it
-      # remotely. TLS reverse proxy / Tailscale exposure is planned for 0.1.0
-      # once pairing and bearer tokens exist (see SECURITY.md).
+      # Loopback only until pairing, MCP tokens, and admin access exist (see
+      # SECURITY.md). Remote exposure (TLS reverse proxy or Tailscale) also
+      # needs the hostname in SURFTAP_ALLOWED_HOSTS.
       - "127.0.0.1:47831:47831"
     environment:
       SURFTAP_BIND: "0.0.0.0:47831"

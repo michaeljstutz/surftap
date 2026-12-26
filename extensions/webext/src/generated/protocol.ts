@@ -3,7 +3,7 @@
 
 export type BookmarkKind = "bookmark" | "folder" | "separator";
 export type RootRole = "bar" | "other" | "menu" | "mobile";
-export type ErrorCode = "unsupported_version" | "repair_needed" | "auth_failed" | "invalid_message";
+export type ErrorCode = "unsupported_version" | "repair_needed" | "auth_failed" | "invalid_message" | "timeout";
 /**
  * Messages the extension sends. The hub tolerates unknown fields here so a
  * newer extension can add optional fields without a version bump.

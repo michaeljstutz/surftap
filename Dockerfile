@@ -21,7 +21,8 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --create-home --shell /usr/sbin/nologin surftap \
     && mkdir -p /data \
-    && chown surftap:surftap /data
+    && chown surftap:surftap /data \
+    && chmod 700 /data
 
 COPY --from=builder /usr/local/bin/surftap /usr/local/bin/surftap
 
