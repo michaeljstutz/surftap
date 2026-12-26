@@ -14,9 +14,12 @@ use rmcp::handler::server::wrapper::Parameters;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData, Json, schemars, tool, tool_router};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use surftap_protocol::Capabilities;
+use surftap_protocol::{
+    Capabilities, GetArgs, GetChildrenArgs, GetTreeArgs, NodesResult, SearchArgs, SearchResult,
+};
 
 use crate::store::PairedExtension;
 use crate::tokens::Authenticated;
@@ -120,15 +123,26 @@ struct TargetArgs {
     target: String,
 }
 
+/// A browser tool's arguments: `target` plus what the extension receives.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[schemars(crate = "rmcp::schemars")]
+struct ToolArgs<T> {
+    /// The exact `instanceId` from `surftap_list_targets`.
+    target: String,
+    #[serde(flatten)]
+    args: T,
+}
+
+/// A browser's answer, labeled with the browser it came from.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "camelCase")]
-struct CapabilitiesResult {
+struct Targeted<T> {
     instance_id: String,
     slug: String,
     display_name: String,
     #[serde(flatten)]
-    capabilities: Capabilities,
+    result: T,
 }
 
 #[tool_router(server_handler)]
@@ -140,39 +154,57 @@ impl McpServer {
         &self,
         Parameters(args): Parameters<TargetArgs>,
         Extension(parts): Extension<Parts>,
-    ) -> Result<Json<CapabilitiesResult>, ErrorData> {
-        let caller = self.caller(&parts, "surftap_get_capabilities")?;
-        let target = self.hub.extension(&args.target).ok_or_else(|| {
-            ErrorData::invalid_params(
-                format!(
-                    "no paired browser has instanceId {:?}; call surftap_list_targets for exact IDs",
-                    args.target
-                ),
-                Some(json!({ "code": "unknown_target" })),
-            )
-        })?;
-        let result = self
-            .hub
-            .call(
-                &target.instance_id,
-                "surftap_get_capabilities",
-                &caller.name,
-                json!({}),
-            )
+    ) -> Result<Json<Targeted<Capabilities>>, ErrorData> {
+        self.forward(&parts, "surftap_get_capabilities", &args.target, json!({}))
             .await
-            .map_err(|err| call_error(&target.slug(), err))?;
-        let capabilities: Capabilities = serde_json::from_value(result).map_err(|err| {
-            ErrorData::internal_error(
-                format!("{} returned malformed capabilities: {err}", target.slug()),
-                Some(json!({ "code": "invalid_result" })),
-            )
-        })?;
-        Ok(Json(CapabilitiesResult {
-            slug: target.slug(),
-            instance_id: target.instance_id,
-            display_name: target.display_name,
-            capabilities,
-        }))
+    }
+
+    #[tool(
+        description = "Read a browser's bookmark tree: every root by default, or the folder at `folderId` or an exact `path` such as /bar/Dev. `maxDepth` limits how many folder levels expand; `includeBookmarks: false` returns only folders with `childCount`, to map a large tree cheaply. Needs the browser's read access; if it fails with approval_required, ask the user to unlock SurfTap in that browser's toolbar, then retry."
+    )]
+    async fn bookmarks_get_tree(
+        &self,
+        Parameters(args): Parameters<ToolArgs<GetTreeArgs>>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<Json<Targeted<NodesResult>>, ErrorData> {
+        self.forward(&parts, "bookmarks_get_tree", &args.target, &args.args)
+            .await
+    }
+
+    #[tool(
+        description = "List the direct children of one folder, by `folderId` or exact `path`, in order. Child folders include `childCount`. Needs the browser's read access, like bookmarks_get_tree."
+    )]
+    async fn bookmarks_get_children(
+        &self,
+        Parameters(args): Parameters<ToolArgs<GetChildrenArgs>>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<Json<Targeted<NodesResult>>, ErrorData> {
+        self.forward(&parts, "bookmarks_get_children", &args.target, &args.args)
+            .await
+    }
+
+    #[tool(
+        description = "Get bookmarks and folders by ID, each with its path. Needs the browser's read access, like bookmarks_get_tree."
+    )]
+    async fn bookmarks_get(
+        &self,
+        Parameters(args): Parameters<ToolArgs<GetArgs>>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<Json<Targeted<NodesResult>>, ErrorData> {
+        self.forward(&parts, "bookmarks_get", &args.target, &args.args)
+            .await
+    }
+
+    #[tool(
+        description = "Search a browser's bookmarks by words in the title or URL, exact `url`, `domain` (subdomains included), folder `pathPrefix`, and `kind`; every given filter must match. `findDuplicates` returns groups of bookmarks sharing a URL instead. Results stop at `limit` (default 100) with `truncated` set. Needs the browser's read access, like bookmarks_get_tree."
+    )]
+    async fn bookmarks_search(
+        &self,
+        Parameters(args): Parameters<ToolArgs<SearchArgs>>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<Json<Targeted<SearchResult>>, ErrorData> {
+        self.forward(&parts, "bookmarks_search", &args.target, &args.args)
+            .await
     }
 
     #[tool(
@@ -213,6 +245,43 @@ impl McpServer {
 }
 
 impl McpServer {
+    /// Runs `tool` in the browser `target` and checks the answer's shape.
+    async fn forward<R: DeserializeOwned>(
+        &self,
+        parts: &Parts,
+        tool: &str,
+        target: &str,
+        args: impl Serialize,
+    ) -> Result<Json<Targeted<R>>, ErrorData> {
+        let caller = self.caller(parts, tool)?;
+        let target = self.hub.extension(target).ok_or_else(|| {
+            ErrorData::invalid_params(
+                format!(
+                    "no paired browser has instanceId {target:?}; call surftap_list_targets for exact IDs"
+                ),
+                Some(json!({ "code": "unknown_target" })),
+            )
+        })?;
+        let args = serde_json::to_value(args).expect("tool arguments always serialize");
+        let result = self
+            .hub
+            .call(&target.instance_id, tool, &caller.name, args)
+            .await
+            .map_err(|err| call_error(&target.slug(), err))?;
+        let result: R = serde_json::from_value(result).map_err(|err| {
+            ErrorData::internal_error(
+                format!("{} returned a malformed result: {err}", target.slug()),
+                Some(json!({ "code": "invalid_result" })),
+            )
+        })?;
+        Ok(Json(Targeted {
+            slug: target.slug(),
+            instance_id: target.instance_id,
+            display_name: target.display_name,
+            result,
+        }))
+    }
+
     /// The calling token, checked again here because the request body (and
     /// so the call) may arrive after the token was revoked.
     fn caller<'a>(&self, parts: &'a Parts, tool: &str) -> Result<&'a Authenticated, ErrorData> {
@@ -262,6 +331,16 @@ fn call_error(slug: &str, err: CallError) -> ErrorData {
         CallError::Disconnected => ErrorData::internal_error(
             format!("{slug} disconnected before answering"),
             Some(json!({ "code": "target_disconnected" })),
+        ),
+        CallError::TooLarge => ErrorData::internal_error(
+            format!(
+                "{slug}'s answers in progress passed 16 MiB; narrow the request (maxDepth, includeBookmarks: false, or a folderId), or retry once other calls to it finish"
+            ),
+            Some(json!({ "code": "result_too_large" })),
+        ),
+        CallError::Malformed => ErrorData::internal_error(
+            format!("{slug} returned a malformed result"),
+            Some(json!({ "code": "invalid_result" })),
         ),
         CallError::Failed { code, message } => {
             ErrorData::internal_error(format!("{slug}: {message}"), Some(json!({ "code": code })))

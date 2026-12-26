@@ -103,11 +103,19 @@
       <p class="status">Target <code id="target"></code></p>
       <p class="status">Hub <code id="hub-url"></code></p>
       <p id="connection-detail" class="status"></p>
+      <p id="access" class="status"></p>
       <div class="controls">
         <select id="duration" aria-label="Unlock duration"></select>
-        <button id="enable-btn" type="button" disabled>Enable</button>
-        <button id="off-btn" type="button" disabled>Off</button>
+        <button id="unlock-btn" type="button">Unlock</button>
+        <button id="lock-btn" type="button">Lock</button>
       </div>
+      <div class="controls">
+        <select id="pause-option" aria-label="Pause duration"></select>
+        <button id="pause-btn" type="button">Pause all</button>
+        <button id="resume-btn" type="button" hidden>Resume</button>
+      </div>
+      <p id="running-summary" class="status" hidden></p>
+      <ul id="running" class="status"></ul>
       <div class="controls">
         <button id="retry-btn" type="button" hidden>Retry now</button>
         <button id="forget-btn" type="button">Forget hub</button>

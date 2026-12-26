@@ -21,10 +21,14 @@ use crate::{CallError, Hub, PendingCall, pairing};
 /// Each handshake step must arrive within this window.
 pub const HANDSHAKE_STEP_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Handshake and pairing messages arrive before the peer is authenticated,
-/// and tool results so far are small; larger messages are rejected by the
-/// WebSocket layer before they are buffered.
+/// Every message, before and after authentication; larger messages are
+/// rejected by the WebSocket layer before they are buffered. Results that
+/// do not fit arrive as `call_result_part` pieces.
 const MAX_MESSAGE_BYTES: usize = 64 << 10;
+
+/// The most result text sent in parts that one connection may hold at once,
+/// across all its calls.
+const MAX_RESULT_BYTES: usize = 16 << 20;
 
 /// A peer that stops reading fills the socket buffers; writes that cannot
 /// finish within this window end the connection.
@@ -110,6 +114,11 @@ async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
     // Calls waiting for an answer. Dropping the map on exit tells their
     // callers the connection closed.
     let mut pending: HashMap<u32, Reply> = HashMap::new();
+    // Result text received so far for calls answering in parts.
+    let mut parts: HashMap<u32, String> = HashMap::new();
+    // Frees partial results of calls that timed out on an idle connection.
+    let mut prune = tokio::time::interval(crate::CALL_TIMEOUT);
+    prune.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut next_call_id: u32 = 1;
     loop {
         tokio::select! {
@@ -117,6 +126,10 @@ async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
                 debug!(%instance_id, "connection replaced by a newer one");
                 let _ = tokio::time::timeout(WRITE_TIMEOUT, socket.send(Message::Close(None))).await;
                 break;
+            }
+            _ = prune.tick() => {
+                pending.retain(|_, reply| !reply.is_closed());
+                parts.retain(|call_id, _| pending.contains_key(call_id));
             }
             Some(call) = calls.recv() => {
                 // The caller timed out while the call waited in the queue.
@@ -126,6 +139,7 @@ async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
                 // Forget calls whose callers gave up, so an extension that
                 // never answers cannot grow the map.
                 pending.retain(|_, reply| !reply.is_closed());
+                parts.retain(|call_id, _| pending.contains_key(call_id));
                 let call_id = allocate_call_id(&pending, &mut next_call_id);
                 let message = HubMessage::Call {
                     call_id,
@@ -148,11 +162,20 @@ async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
                         }
                     }
                     Ok(ExtensionMessage::CallResult { call_id, result }) => {
+                        parts.remove(&call_id);
                         if let Some(reply) = pending.remove(&call_id) {
                             let _ = reply.send(Ok(result));
                         }
                     }
+                    Ok(ExtensionMessage::CallResultPart { call_id, data, last }) => {
+                        if let Some(answer) = add_part(&mut parts, &pending, call_id, &data, last)
+                            && let Some(reply) = pending.remove(&call_id)
+                        {
+                            let _ = reply.send(answer);
+                        }
+                    }
                     Ok(ExtensionMessage::CallError { call_id, code, message }) => {
+                        parts.remove(&call_id);
                         if let Some(reply) = pending.remove(&call_id) {
                             let _ = reply.send(Err(CallError::Failed { code, message }));
                         }
@@ -166,6 +189,36 @@ async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
 
     hub.unregister(&instance_id, connection_id);
     info!(%instance_id, "extension disconnected");
+}
+
+/// Adds one piece of a result sent in parts. Returns the answer once the
+/// last piece arrives or the text passes `MAX_RESULT_BYTES`.
+fn add_part(
+    parts: &mut HashMap<u32, String>,
+    pending: &HashMap<u32, Reply>,
+    call_id: u32,
+    data: &str,
+    last: bool,
+) -> Option<Result<serde_json::Value, CallError>> {
+    // The caller gave up (e.g. timed out): drop what arrived.
+    if !pending
+        .get(&call_id)
+        .is_some_and(|reply| !reply.is_closed())
+    {
+        parts.remove(&call_id);
+        return None;
+    }
+    let held: usize = parts.values().map(String::len).sum();
+    if held + data.len() > MAX_RESULT_BYTES {
+        parts.remove(&call_id);
+        return Some(Err(CallError::TooLarge));
+    }
+    parts.entry(call_id).or_default().push_str(data);
+    if !last {
+        return None;
+    }
+    let text = parts.remove(&call_id).unwrap_or_default();
+    Some(serde_json::from_str(&text).map_err(|_| CallError::Malformed))
 }
 
 /// Returns the next call ID, skipping IDs still waiting after a wrap.
@@ -316,5 +369,35 @@ mod tests {
         assert_eq!(allocate_call_id(&pending, &mut next), u32::MAX);
         assert_eq!(allocate_call_id(&pending, &mut next), 1);
         assert_eq!(next, 2);
+    }
+
+    #[test]
+    fn parts_are_dropped_for_abandoned_calls_and_bounded_per_connection() {
+        let mut pending = HashMap::new();
+        let mut parts = HashMap::new();
+        let (live, _live_rx) = oneshot::channel();
+        let (abandoned, abandoned_rx) = oneshot::channel();
+        pending.insert(1, live);
+        pending.insert(2, abandoned);
+
+        assert!(add_part(&mut parts, &pending, 2, "{", false).is_none());
+        drop(abandoned_rx);
+        assert!(add_part(&mut parts, &pending, 2, "}", true).is_none());
+        assert!(!parts.contains_key(&2));
+
+        let half = "x".repeat(MAX_RESULT_BYTES / 2);
+        assert!(add_part(&mut parts, &pending, 1, &half, false).is_none());
+        let (other, _other_rx) = oneshot::channel();
+        pending.insert(3, other);
+        assert!(add_part(&mut parts, &pending, 3, &half, false).is_none());
+        assert!(matches!(
+            add_part(&mut parts, &pending, 3, "x", false),
+            Some(Err(CallError::TooLarge))
+        ));
+        assert!(!parts.contains_key(&3));
+        assert!(matches!(
+            add_part(&mut parts, &pending, 1, "x", true),
+            Some(Err(CallError::Malformed))
+        ));
     }
 }

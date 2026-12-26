@@ -66,16 +66,25 @@ extension to reconnect.
 
 After `ready`, the hub sends `call` with a `callId`, the tool name, the
 calling MCP token's name, and the arguments. The extension answers with
-`call_result` (the tool's result) or `call_error` (`unknown_tool`,
-`invalid_args`, or `internal`, plus a message) carrying the same `callId`.
+`call_result` (the tool's result) or `call_error` (a `ToolErrorCode` such as
+`unknown_tool`, `invalid_args`, `approval_required`, or `not_found`, plus a
+message) carrying the same `callId`.
 Calls may overlap, and answers may come in any order. `callId` counts up per
 connection and wraps at 2^32.
 
 The tool name is a plain string rather than an enum, so an extension that
 handles `call` but predates a tool answers `unknown_tool` instead of rejecting
-the message. The
-extension runs only tools in its bundled handler table. Result types, such as
-`Capabilities`, are in the schema; the hub ignores fields it does not know.
+the message. The extension runs only tools in its bundled handler table.
+Argument types (such
+as `GetTreeArgs`, which the extension validates and which reject unknown
+fields) and result types (such as `Capabilities` and `NodesResult`, where the
+hub ignores fields it does not know) are in the schema.
+
+Every message is limited to 64 KiB. A result whose JSON text is longer
+than 8192 UTF-16 code units goes as `call_result_part` messages instead:
+consecutive pieces of that text, never splitting a surrogate pair, the
+final one marked `last`. The hub holds up to 16 MiB of such text per
+connection, across all calls answering in parts at once.
 
 ## Pairing
 

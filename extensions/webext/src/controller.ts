@@ -19,6 +19,8 @@ export interface ControllerDeps {
   getPairing: () => Promise<PairingProgress | undefined>;
   setPairing: (progress: PairingProgress | undefined) => Promise<void>;
   setConnection: (status: ConnectionStatus | undefined) => Promise<void>;
+  /** Closes the unlock window, so a window never carries over to another hub. */
+  lock: () => Promise<void>;
 }
 
 const REVOKED = 'the hub no longer trusts this browser';
@@ -88,6 +90,7 @@ export class Controller {
         if (superseded() || controller.signal.aborted) {
           return;
         }
+        await deps.lock();
         await deps.setHub(hub);
         await deps.setPairing(undefined);
         await this.connectPinnedHub();
@@ -113,6 +116,7 @@ export class Controller {
     this.pairing?.abort();
     return this.exclusive(async () => {
       this.disconnect();
+      await this.deps.lock();
       await this.deps.setHub(undefined);
       await this.deps.deleteKeyPair();
       await this.deps.setConnection(undefined);

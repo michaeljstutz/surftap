@@ -2,6 +2,38 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "SurfTapProtocol",
   "$defs": {
+    "Access": {
+      "description": "The browser's access settings and any open unlock window or pause.",
+      "type": "object",
+      "properties": {
+        "pause": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Pause"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "settings": {
+          "$ref": "#/$defs/CapabilitySettings"
+        },
+        "unlock": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Unlock"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "settings"
+      ]
+    },
     "BookmarkKind": {
       "type": "string",
       "enum": [
@@ -11,6 +43,7 @@
       ]
     },
     "BookmarkNode": {
+      "description": "A bookmark, folder, or separator as tools return it. Like every\nextension message, unknown fields are tolerated.",
       "type": "object",
       "properties": {
         "childCount": {
@@ -68,6 +101,16 @@
             }
           ]
         },
+        "storage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RootStorage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "title": {
           "type": "string"
         },
@@ -78,7 +121,6 @@
           ]
         }
       },
-      "additionalProperties": false,
       "required": [
         "id",
         "index",
@@ -151,6 +193,17 @@
       "description": "`surftap_get_capabilities`: what this browser offers and how its bookmark\nroots map to paths. Never includes bookmark contents.",
       "type": "object",
       "properties": {
+        "access": {
+          "description": "Absent from extensions older than the access gate.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Access"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "modules": {
           "description": "Feature areas this extension implements, e.g. `bookmarks`.",
           "type": "array",
@@ -176,6 +229,77 @@
       "required": [
         "modules",
         "roots"
+      ]
+    },
+    "Capability": {
+      "description": "What a browser offers, as `Capabilities.access` and in the policy\ndocument. Bookmark tools need `read`, `write`, or `delete`.",
+      "type": "string",
+      "enum": [
+        "read",
+        "write",
+        "delete"
+      ]
+    },
+    "CapabilitySetting": {
+      "description": "When a capability may run. The browser enforces this, never the hub.",
+      "oneOf": [
+        {
+          "description": "Always rejected.",
+          "type": "string",
+          "const": "not_offered"
+        },
+        {
+          "description": "Runs while the user has unlocked it; otherwise asks the user.",
+          "type": "string",
+          "const": "prompt"
+        },
+        {
+          "description": "Runs while the user has unlocked it; otherwise rejected.",
+          "type": "string",
+          "const": "silent"
+        },
+        {
+          "description": "Runs without asking, unless paused.",
+          "type": "string",
+          "const": "always"
+        }
+      ]
+    },
+    "CapabilitySettings": {
+      "type": "object",
+      "properties": {
+        "delete": {
+          "$ref": "#/$defs/CapabilitySetting"
+        },
+        "read": {
+          "$ref": "#/$defs/CapabilitySetting"
+        },
+        "write": {
+          "$ref": "#/$defs/CapabilitySetting"
+        }
+      },
+      "required": [
+        "read",
+        "write",
+        "delete"
+      ]
+    },
+    "DuplicateGroup": {
+      "type": "object",
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BookmarkNode"
+          }
+        },
+        "url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "nodes"
       ]
     },
     "ErrorCode": {
@@ -359,6 +483,34 @@
           ]
         },
         {
+          "description": "Part of a result too large for one message: consecutive pieces of the\nresult's JSON text. The piece with `last` completes the answer.",
+          "type": "object",
+          "properties": {
+            "callId": {
+              "type": "integer",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0
+            },
+            "data": {
+              "type": "string"
+            },
+            "last": {
+              "type": "boolean"
+            },
+            "type": {
+              "type": "string",
+              "const": "call_result_part"
+            }
+          },
+          "required": [
+            "type",
+            "callId",
+            "data",
+            "last"
+          ]
+        },
+        {
           "description": "Answers `call` when the tool could not run.",
           "type": "object",
           "properties": {
@@ -421,6 +573,83 @@
         "extensionVersion",
         "browser"
       ]
+    },
+    "GetArgs": {
+      "description": "`bookmarks_get` arguments, after the hub removes `target`.",
+      "type": "object",
+      "properties": {
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 1000,
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "ids"
+      ]
+    },
+    "GetChildrenArgs": {
+      "description": "`bookmarks_get_children` arguments, after the hub removes `target`.",
+      "type": "object",
+      "properties": {
+        "folderId": {
+          "description": "The folder to list. Give exactly one of `folderId` and `path`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "The folder's exact path, e.g. `/other/Research`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "GetTreeArgs": {
+      "description": "`bookmarks_get_tree` arguments, after the hub removes `target`.",
+      "type": "object",
+      "properties": {
+        "folderId": {
+          "description": "Start at this folder instead of the whole tree. Give at most one of\n`folderId` and `path`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "includeBookmarks": {
+          "description": "`false` returns only folders, each with `childCount`, to map a large\ntree cheaply. Defaults to `true`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "maxDepth": {
+          "description": "Folder levels to expand below the start, up to 40; 0 returns only the\nstart with `childCount`. Without it, every level is expanded, and a\ntree nested deeper than 40 levels is an error.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "maximum": 40,
+          "minimum": 0
+        },
+        "path": {
+          "description": "Start at the folder with this exact path, e.g. `/bar/Dev`. Escape `/`\nin a title as `\\/` and `\\` as `\\\\`; an empty title is `\"\"` and a\ntitle of exactly `\"\"` is `\\\"\\\"`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "HubMessage": {
       "description": "Messages the hub sends. The extension rejects unknown fields.",
@@ -600,6 +829,54 @@
         }
       ]
     },
+    "NodesResult": {
+      "description": "Nodes from `bookmarks_get_tree`, `bookmarks_get_children`, and\n`bookmarks_get`.",
+      "type": "object",
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BookmarkNode"
+          }
+        }
+      },
+      "required": [
+        "nodes"
+      ]
+    },
+    "Pause": {
+      "description": "Every capability is blocked while paused.",
+      "type": "object",
+      "properties": {
+        "until": {
+          "description": "ISO 8601; absent when paused until the user resumes.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "PolicyConfig": {
+      "description": "The extension's stored policy document. Versioned so it can be exported\nand imported later.",
+      "type": "object",
+      "properties": {
+        "capabilities": {
+          "$ref": "#/$defs/CapabilitySettings"
+        },
+        "version": {
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 1,
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "version",
+        "capabilities"
+      ]
+    },
     "RootRole": {
       "oneOf": [
         {
@@ -624,6 +901,96 @@
       "enum": [
         "account",
         "local"
+      ]
+    },
+    "SearchArgs": {
+      "description": "`bookmarks_search` arguments, after the hub removes `target`. Every\ngiven filter must match.",
+      "type": "object",
+      "properties": {
+        "domain": {
+          "description": "A host name; also matches its subdomains.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "findDuplicates": {
+          "description": "Return groups of bookmarks that share a URL instead of `nodes`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "kind": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BookmarkKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "limit": {
+          "description": "At most this many nodes or groups; 100 by default.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "maximum": 1000,
+          "minimum": 1
+        },
+        "pathPrefix": {
+          "description": "Only items inside the folder with this exact path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "query": {
+          "description": "Words that must all appear in the title or URL, ignoring case.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "An exact URL.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "SearchResult": {
+      "description": "`bookmarks_search` matches, in tree order.",
+      "type": "object",
+      "properties": {
+        "duplicates": {
+          "description": "With `findDuplicates`: bookmarks grouped by shared URL.",
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/DuplicateGroup"
+          }
+        },
+        "nodes": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/BookmarkNode"
+          }
+        },
+        "truncated": {
+          "description": "More matched than `limit`.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "truncated"
       ]
     },
     "TargetIdentity": {
@@ -690,7 +1057,57 @@
           "description": "The handler failed, e.g. a browser API call threw.",
           "type": "string",
           "const": "internal"
+        },
+        {
+          "description": "The browser does not offer the tool's capability.",
+          "type": "string",
+          "const": "not_offered"
+        },
+        {
+          "description": "The user paused all access in the browser.",
+          "type": "string",
+          "const": "paused"
+        },
+        {
+          "description": "The capability runs only while the user has unlocked it.",
+          "type": "string",
+          "const": "locked"
+        },
+        {
+          "description": "The capability needs the user to unlock it in the browser first.",
+          "type": "string",
+          "const": "approval_required"
+        },
+        {
+          "description": "No bookmark or folder has this ID or path.",
+          "type": "string",
+          "const": "not_found"
+        },
+        {
+          "description": "A path matches more than one folder; the message lists their IDs.",
+          "type": "string",
+          "const": "ambiguous_path"
         }
+      ]
+    },
+    "Unlock": {
+      "description": "An unlock window the user opened in the browser.",
+      "type": "object",
+      "properties": {
+        "capabilities": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Capability"
+          }
+        },
+        "expiresAt": {
+          "description": "ISO 8601.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "capabilities",
+        "expiresAt"
       ]
     },
     "UnlockDuration": {

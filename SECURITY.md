@@ -38,11 +38,20 @@ Every `/mcp` request needs a named token (`stp_` plus 256 random bits) as a
 bearer credential, including from loopback. The hub keeps only each token's
 SHA-256 hash, in a file only its user can read, and logs calls with the token's
 name. Requests carrying an `Origin` header are refused, which keeps web pages
-out. `surftap_get_capabilities` reaches a browser, but only to describe its
-bookmark roots: the extension reads the bookmark tree locally and sends back
-only the top-level folders. No tool returns or changes bookmarks yet. The extension runs
-calls only from a fixed table of bundled handlers. Do not expose the hub
-beyond loopback until the remaining controls below are implemented.
+out. The extension runs calls only from a fixed table of bundled handlers and
+checks each call's arguments against the protocol schema.
+
+The read tools return bookmark titles, URLs, and paths, so each browser gates
+them itself; neither the hub nor a token can open the gate. Reads need the
+`read` capability, which defaults to prompting: until approvals exist, a read
+outside an unlock window the user opened in the popup fails with
+`approval_required`. The extension checks its stored window and pause state
+immediately before each call runs. A clock that moved back before the
+window's start, or a browser restart, closes the window; Pause all blocks
+every capability and survives restarts. `surftap_get_capabilities` is not
+gated and returns only the top-level folders and access settings. No tool
+changes bookmarks yet. Do not expose the hub beyond loopback until the
+remaining controls below are implemented.
 
 The hub refuses to start unless its data dir, both keys, and `state.json` are
 owned by the user running it and private (see the README). It trusts the

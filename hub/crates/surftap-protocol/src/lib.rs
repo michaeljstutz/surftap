@@ -17,7 +17,11 @@ pub use pairing::{
     PairingTranscript, encode_pairing_secret, pair_commit, pairing_string,
 };
 pub use schema::protocol_schema;
-pub use tools::{BookmarkRoot, Capabilities, RootStorage, ToolErrorCode};
+pub use tools::{
+    Access, BookmarkRoot, Capabilities, Capability, CapabilitySetting, CapabilitySettings,
+    DuplicateGroup, GetArgs, GetChildrenArgs, GetTreeArgs, NodesResult, Pause, PolicyConfig,
+    RootStorage, SearchArgs, SearchResult, ToolErrorCode, Unlock,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
@@ -38,8 +42,10 @@ pub enum BookmarkKind {
     Separator,
 }
 
+/// A bookmark, folder, or separator as tools return it. Like every
+/// extension message, unknown fields are tolerated.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct BookmarkNode {
     pub id: String,
     pub parent_id: Option<String>,
@@ -50,6 +56,8 @@ pub struct BookmarkNode {
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<RootRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<RootStorage>,
     pub path: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub date_added: Option<String>,

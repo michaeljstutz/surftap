@@ -170,9 +170,31 @@ async fn list_targets_ranks_matches_and_records_token_use() {
         .collect();
     assert_eq!(
         names,
-        ["surftap_get_capabilities", "surftap_list_targets"],
+        [
+            "bookmarks_get",
+            "bookmarks_get_children",
+            "bookmarks_get_tree",
+            "bookmarks_search",
+            "surftap_get_capabilities",
+            "surftap_list_targets"
+        ],
         "{tools}"
     );
+    let get_tree = tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|tool| tool["name"] == "bookmarks_get_tree")
+        .unwrap();
+    let schema = &get_tree["inputSchema"];
+    assert_eq!(schema["required"], json!(["target"]), "{schema}");
+    for field in ["target", "folderId", "path", "maxDepth", "includeBookmarks"] {
+        assert!(
+            schema["properties"].get(field).is_some(),
+            "{field}: {schema}"
+        );
+    }
+    assert_ne!(schema["additionalProperties"], json!(false), "{schema}");
 
     let all: Value = mcp(&hub, Some(&token), &[], call(json!({})))
         .await
@@ -386,6 +408,7 @@ async fn get_capabilities_forwards_to_the_extension() {
                 "modules": ["bookmarks"],
                 "roots": [{"id": "1", "title": "Bar", "path": "/bar", "role": "bar", "readOnly": false}],
                 "warnings": [],
+                "access": {"settings": {"read": "prompt", "write": "prompt", "delete": "prompt"}},
                 "futureField": true
             }
         }))
@@ -476,7 +499,11 @@ async fn overlapping_calls_get_their_own_answers() {
     let result = |call: &Value, title: &str| {
         json!({
             "type": "call_result", "callId": call["callId"],
-            "result": {"modules": [], "roots": [{"id": "1", "title": title, "path": "/bar", "readOnly": false}]}
+            "result": {
+                "modules": [],
+                "roots": [{"id": "1", "title": title, "path": "/bar", "readOnly": false}],
+                "access": {"settings": {"read": "prompt", "write": "prompt", "delete": "prompt"}}
+            }
         })
     };
 
@@ -506,4 +533,174 @@ async fn overlapping_calls_get_their_own_answers() {
             "{body}"
         );
     }
+}
+
+/// Calls `tool` with `arguments` on the test extension, which checks what
+/// arrives and answers with `answer`.
+async fn browser_tool(tool: &str, arguments: Value, forwarded: Value, answer: Value) -> Value {
+    browser_tool_replies(tool, arguments, forwarded, vec![answer]).await
+}
+
+/// Like `browser_tool`, answering with several messages in order.
+async fn browser_tool_replies(
+    tool: &str,
+    arguments: Value,
+    forwarded: Value,
+    answers: Vec<Value>,
+) -> Value {
+    let hub = spawn_hub(&[]).await;
+    let token = create_token(&hub, "agent").await;
+    let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
+    let mut arguments = arguments;
+    arguments["target"] = json!(extension_instance_id());
+    let request = mcp(
+        &hub,
+        Some(&token),
+        &[],
+        json!({
+            "jsonrpc": "2.0", "id": 4, "method": "tools/call",
+            "params": {"name": tool, "arguments": arguments}
+        }),
+    );
+    let extension = async move {
+        let call = recv(&mut socket).await;
+        assert_eq!(call["tool"], tool);
+        assert_eq!(call["args"], forwarded, "{call}");
+        for mut reply in answers {
+            reply["callId"] = call["callId"].clone();
+            send(&mut socket, reply).await;
+        }
+    };
+    let (response, ()) = tokio::join!(request, extension);
+    response.json().await.unwrap()
+}
+
+fn node(id: &str, path: &str) -> Value {
+    json!({"id": id, "parentId": "1", "index": 0, "kind": "bookmark", "title": "T", "url": "https://example.com/", "path": path})
+}
+
+#[tokio::test]
+async fn read_tools_forward_arguments_without_the_target() {
+    let nodes = json!({"type": "call_result", "result": {"nodes": [node("5", "/bar/T")]}});
+    let tree = browser_tool(
+        "bookmarks_get_tree",
+        json!({"path": "/bar", "maxDepth": 1, "includeBookmarks": false, "ignored": 1}),
+        json!({"path": "/bar", "maxDepth": 1, "includeBookmarks": false}),
+        nodes.clone(),
+    )
+    .await;
+    let result = &tree["result"]["structuredContent"];
+    assert_eq!(result["slug"], "mac-mini/brave/main", "{tree}");
+    assert_eq!(result["nodes"][0]["path"], "/bar/T");
+
+    let children = browser_tool(
+        "bookmarks_get_children",
+        json!({"folderId": "1"}),
+        json!({"folderId": "1"}),
+        nodes.clone(),
+    )
+    .await;
+    assert_eq!(
+        children["result"]["structuredContent"]["nodes"][0]["id"],
+        "5"
+    );
+
+    let get = browser_tool(
+        "bookmarks_get",
+        json!({"ids": ["5"]}),
+        json!({"ids": ["5"]}),
+        nodes,
+    )
+    .await;
+    assert_eq!(get["result"]["structuredContent"]["nodes"][0]["id"], "5");
+
+    let search = browser_tool(
+        "bookmarks_search",
+        json!({"query": "rust", "findDuplicates": true, "limit": 5}),
+        json!({"query": "rust", "findDuplicates": true, "limit": 5}),
+        json!({"type": "call_result", "result": {
+            "duplicates": [{"url": "https://example.com/", "nodes": [node("5", "/bar/T"), node("6", "/bar/T")]}],
+            "truncated": false
+        }}),
+    )
+    .await;
+    let result = &search["result"]["structuredContent"];
+    assert_eq!(result["duplicates"][0]["nodes"][1]["id"], "6", "{search}");
+    assert_eq!(result["nodes"], json!([]));
+}
+
+#[tokio::test]
+async fn read_tools_report_the_browser_gate() {
+    let denied = browser_tool(
+        "bookmarks_search",
+        json!({}),
+        json!({}),
+        json!({"type": "call_error", "code": "approval_required", "message": "read needs approval"}),
+    )
+    .await;
+    assert_eq!(
+        denied["error"]["data"]["code"], "approval_required",
+        "{denied}"
+    );
+
+    let malformed = browser_tool(
+        "bookmarks_get",
+        json!({"ids": ["5"]}),
+        json!({"ids": ["5"]}),
+        json!({"type": "call_result", "result": {"nodes": [{"id": "5"}]}}),
+    )
+    .await;
+    assert_eq!(
+        malformed["error"]["data"]["code"], "invalid_result",
+        "{malformed}"
+    );
+}
+
+fn part(data: &str, last: bool) -> Value {
+    json!({"type": "call_result_part", "data": data, "last": last})
+}
+
+#[tokio::test]
+async fn large_results_arrive_in_parts() {
+    let text = json!({"nodes": [node("5", "/bar/T")]}).to_string();
+    let (a, rest) = text.split_at(10);
+    let (b, c) = rest.split_at(10);
+    let joined = browser_tool_replies(
+        "bookmarks_get",
+        json!({"ids": ["5"]}),
+        json!({"ids": ["5"]}),
+        vec![part(a, false), part(b, false), part(c, true)],
+    )
+    .await;
+    assert_eq!(
+        joined["result"]["structuredContent"]["nodes"][0]["path"], "/bar/T",
+        "{joined}"
+    );
+
+    let malformed = browser_tool_replies(
+        "bookmarks_get",
+        json!({"ids": ["5"]}),
+        json!({"ids": ["5"]}),
+        vec![part("{\"nodes\": [", true)],
+    )
+    .await;
+    assert_eq!(
+        malformed["error"]["data"]["code"], "invalid_result",
+        "{malformed}"
+    );
+
+    // 300 pieces of 56 KiB pass the 16 MiB limit; the hub answers at once
+    // and ignores the pieces that follow.
+    let piece = "x".repeat(56 << 10);
+    let too_large = browser_tool_replies(
+        "bookmarks_get",
+        json!({"ids": ["5"]}),
+        json!({"ids": ["5"]}),
+        (0..300).map(|_| part(&piece, false)).collect(),
+    )
+    .await;
+    assert_eq!(
+        too_large["error"]["data"]["code"], "result_too_large",
+        "{too_large}"
+    );
 }

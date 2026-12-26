@@ -196,7 +196,9 @@ export class Connection {
   private async runCall(channel: Channel, call: ToolCall): Promise<void> {
     const reply = await this.options.dispatch(call);
     try {
-      channel.send(reply);
+      for (const message of splitReply(reply)) {
+        channel.send(message);
+      }
     } catch {
       // The connection closed while the tool ran; the hub reports it.
     }
@@ -214,4 +216,37 @@ export class Connection {
       this.wake = undefined;
     });
   }
+}
+
+/**
+ * UTF-16 code units of result text per message. Even if JSON escaping grows
+ * every unit to six bytes, a piece stays under the hub's 64 KiB limit.
+ */
+export const PART_UNITS = 8192;
+
+/** Sends a large `call_result` as `call_result_part` pieces of its JSON text. */
+export function splitReply(reply: ExtensionMessage): ExtensionMessage[] {
+  if (reply.type !== 'call_result') {
+    return [reply];
+  }
+  const text = JSON.stringify(reply.result);
+  if (text.length <= PART_UNITS) {
+    return [reply];
+  }
+  const parts: ExtensionMessage[] = [];
+  for (let start = 0; start < text.length;) {
+    let end = Math.min(start + PART_UNITS, text.length);
+    // Never split a surrogate pair across pieces.
+    if (end < text.length && /[\uD800-\uDBFF]/.test(text[end - 1]!)) {
+      end--;
+    }
+    parts.push({
+      type: 'call_result_part',
+      callId: reply.callId,
+      data: text.slice(start, end),
+      last: end === text.length,
+    });
+    start = end;
+  }
+  return parts;
 }

@@ -1,0 +1,243 @@
+// The browser-side gate. Tools that need a capability check it here right
+// before they run, against state read fresh from storage.local.
+import { browser } from 'wxt/browser';
+import { ToolError } from './errors';
+import type {
+  Access,
+  Capability,
+  CapabilitySettings,
+  PolicyConfig,
+  ToolErrorCode,
+  UnlockDuration,
+} from './protocol';
+import { validate } from './protocol';
+
+export const CAPABILITIES: readonly Capability[] = ['read', 'write', 'delete'];
+
+export const DEFAULT_POLICY: PolicyConfig = {
+  version: 1,
+  capabilities: { read: 'prompt', write: 'prompt', delete: 'prompt' },
+};
+
+export const PAUSE_OPTIONS = ['15m', '1h', '4h', 'resume'] as const;
+export type PauseOption = (typeof PAUSE_OPTIONS)[number];
+
+/** `pausedUntil` for a pause that lasts until the user resumes. */
+export const UNTIL_RESUMED = Number.MAX_SAFE_INTEGER;
+
+const MINUTE = 60_000;
+const UNLOCK_MS: Record<UnlockDuration, number> = {
+  '1m': MINUTE,
+  '5m': 5 * MINUTE,
+  '10m': 10 * MINUTE,
+  '30m': 30 * MINUTE,
+  '1h': 60 * MINUTE,
+};
+const MAX_UNLOCK_MS = UNLOCK_MS['1h'];
+const PAUSE_MS: Record<PauseOption, number | undefined> = {
+  '15m': 15 * MINUTE,
+  '1h': 60 * MINUTE,
+  '4h': 240 * MINUTE,
+  resume: undefined,
+};
+
+/** The persisted gate state; times are `Date.now()` milliseconds. */
+export interface AccessState {
+  policy: PolicyConfig;
+  unlockStartedAt?: number;
+  unlockExpiresAt?: number;
+  unlockScope?: Capability[];
+  pausedUntil?: number;
+  /**
+   * `unlockStartedAt` again, in storage.session, which the browser clears
+   * on restart. A window whose copy is missing was opened before the
+   * browser started, so it is closed.
+   */
+  unlockSession?: number;
+}
+
+const KEYS = ['policy', 'unlockStartedAt', 'unlockExpiresAt', 'unlockScope', 'pausedUntil'];
+const UNLOCK_KEYS = ['unlockStartedAt', 'unlockExpiresAt', 'unlockScope'];
+
+export class AccessDenied extends ToolError {
+  constructor(
+    code: Extract<ToolErrorCode, 'not_offered' | 'paused' | 'locked' | 'approval_required'>,
+    message: string,
+  ) {
+    super(code, message);
+  }
+}
+
+function isTime(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+}
+
+function isCapability(value: unknown): value is Capability {
+  return CAPABILITIES.includes(value as Capability);
+}
+
+/**
+ * Reads the stored state, failing closed on anything malformed: a bad
+ * policy becomes the default, a bad window is no window, and a bad pause
+ * lasts until resumed.
+ */
+export async function loadAccess(): Promise<AccessState> {
+  const [stored, session] = await Promise.all([
+    browser.storage.local.get(KEYS),
+    browser.storage.session.get('unlockSession'),
+  ]);
+  const state: AccessState = {
+    policy: validate.PolicyConfig(stored.policy) ? stored.policy : DEFAULT_POLICY,
+  };
+  const { unlockStartedAt: start, unlockExpiresAt: end, unlockScope: scope } = stored;
+  if (
+    isTime(start) &&
+    isTime(end) &&
+    start < end &&
+    end - start <= MAX_UNLOCK_MS &&
+    Array.isArray(scope) &&
+    scope.every(isCapability)
+  ) {
+    state.unlockStartedAt = start;
+    state.unlockExpiresAt = end;
+    state.unlockScope = scope;
+    if (isTime(session.unlockSession)) {
+      state.unlockSession = session.unlockSession;
+    }
+  }
+  if (stored.pausedUntil !== undefined) {
+    state.pausedUntil = isTime(stored.pausedUntil) ? stored.pausedUntil : UNTIL_RESUMED;
+  }
+  return state;
+}
+
+// Gate reads and changes run one at a time, in order, so a check never sees
+// a half-written window and an Unlock cannot land after a later Lock.
+let gate: Promise<unknown> = Promise.resolve();
+function serialized<T>(fn: () => Promise<T>): Promise<T> {
+  const run = gate.then(fn, fn);
+  gate = run.catch(() => {});
+  return run;
+}
+
+export function paused(state: AccessState, now: number): boolean {
+  return state.pausedUntil !== undefined && now < state.pausedUntil;
+}
+
+/**
+ * Whether the unlock window is open now. A clock earlier than the window's
+ * start means the clock moved back, which closes the window, and windows
+ * end when the browser restarts.
+ */
+export function unlocked(state: AccessState, now: number): boolean {
+  const { unlockStartedAt: start, unlockExpiresAt: end } = state;
+  return (
+    start !== undefined &&
+    end !== undefined &&
+    state.unlockSession === start &&
+    start <= now &&
+    now < end
+  );
+}
+
+/** Throws `AccessDenied` unless `capability` may run at `now`. */
+export function checkAccess(state: AccessState, capability: Capability, now: number): void {
+  if (paused(state, now)) {
+    throw new AccessDenied('paused', 'the user paused SurfTap in this browser');
+  }
+  const setting = state.policy.capabilities[capability];
+  if (setting === 'not_offered') {
+    throw new AccessDenied('not_offered', `this browser does not offer ${capability}`);
+  }
+  if (setting === 'always') {
+    return;
+  }
+  if (unlocked(state, now) && state.unlockScope?.includes(capability)) {
+    return;
+  }
+  if (setting === 'silent') {
+    throw new AccessDenied('locked', `${capability} runs only while the user has unlocked it`);
+  }
+  throw new AccessDenied(
+    'approval_required',
+    `${capability} needs approval: ask the user to unlock SurfTap from the browser toolbar, then retry`,
+  );
+}
+
+/**
+ * Reads the stored state and checks it, immediately before a tool runs. A
+ * clock earlier than the window's start closes that window for good, so it
+ * cannot reopen when the clock catches up.
+ */
+export function requireAccess(capability: Capability, now = Date.now): Promise<void> {
+  return serialized(async () => {
+    const state = await loadAccess();
+    const time = now();
+    if (state.unlockStartedAt !== undefined && time < state.unlockStartedAt) {
+      await closeWindow();
+    }
+    checkAccess(state, capability, time);
+  });
+}
+
+/** Capabilities a new unlock window covers: every gated one. */
+export function gatedCapabilities(settings: CapabilitySettings): Capability[] {
+  return CAPABILITIES.filter((c) => settings[c] === 'prompt' || settings[c] === 'silent');
+}
+
+/**
+ * Opens a window over every gated capability. Replaces any open window;
+ * the expiry is never extended.
+ */
+export function unlock(duration: UnlockDuration, now = Date.now()): Promise<number> {
+  return serialized(async () => {
+    const { policy } = await loadAccess();
+    const unlockExpiresAt = now + UNLOCK_MS[duration];
+    // The window opens only once both halves are written.
+    await browser.storage.local.set({
+      unlockStartedAt: now,
+      unlockExpiresAt,
+      unlockScope: gatedCapabilities(policy.capabilities),
+    });
+    await browser.storage.session.set({ unlockSession: now });
+    return unlockExpiresAt;
+  });
+}
+
+async function closeWindow(): Promise<void> {
+  await browser.storage.session.remove('unlockSession');
+  await browser.storage.local.remove(UNLOCK_KEYS);
+}
+
+export function lock(): Promise<void> {
+  return serialized(closeWindow);
+}
+
+export function pause(option: PauseOption, now = Date.now()): Promise<void> {
+  const ms = PAUSE_MS[option];
+  return serialized(() =>
+    browser.storage.local.set({ pausedUntil: ms === undefined ? UNTIL_RESUMED : now + ms }),
+  );
+}
+
+export function resume(): Promise<void> {
+  return serialized(() => browser.storage.local.remove('pausedUntil'));
+}
+
+/** The `Capabilities.access` report: settings plus open window and pause. */
+export function describeAccess(state: AccessState, now: number): Access {
+  const access: Access = { settings: state.policy.capabilities };
+  if (unlocked(state, now) && state.unlockScope?.length) {
+    access.unlock = {
+      capabilities: state.unlockScope,
+      expiresAt: new Date(state.unlockExpiresAt!).toISOString(),
+    };
+  }
+  if (paused(state, now)) {
+    access.pause =
+      state.pausedUntil === UNTIL_RESUMED
+        ? {}
+        : { until: new Date(state.pausedUntil!).toISOString() };
+  }
+  return access;
+}

@@ -1,6 +1,8 @@
 // What the background worker and popup share. Only the background writes.
 import { browser } from 'wxt/browser';
+import type { PauseOption } from './access';
 import type { ConnectionStatus } from './connection';
+import type { UnlockDuration } from './protocol';
 import type { PairRequest, PinnedHub } from './pair';
 
 export type PairingProgress =
@@ -13,7 +15,18 @@ export type PopupMessage =
   | { type: 'pair'; request: PairRequest }
   | { type: 'cancel-pairing' }
   | { type: 'forget' }
-  | { type: 'retry' };
+  | { type: 'retry' }
+  | { type: 'unlock'; duration: UnlockDuration }
+  | { type: 'lock' }
+  | { type: 'pause'; option: PauseOption }
+  | { type: 'resume' };
+
+/** A tool call running now, for the popup. */
+export interface RunningCall {
+  callId: number;
+  tool: string;
+  caller: string;
+}
 
 /** Survives restarts: the trusted hub. */
 export async function getHub(): Promise<PinnedHub | undefined> {
@@ -38,15 +51,21 @@ export async function setRepairNeeded(reason: string): Promise<void> {
   await browser.storage.local.set({ repairNeeded: reason });
 }
 
-/** Session-only: connection status and pairing progress. */
+/** Session-only: connection status, pairing progress, and running calls. */
 export async function getSession(): Promise<{
   connection?: ConnectionStatus;
   pairing?: PairingProgress;
+  running?: RunningCall[];
 }> {
-  return browser.storage.session.get(['connection', 'pairing']) as Promise<{
+  return browser.storage.session.get(['connection', 'pairing', 'running']) as Promise<{
     connection?: ConnectionStatus;
     pairing?: PairingProgress;
+    running?: RunningCall[];
   }>;
+}
+
+export async function setRunning(running: RunningCall[]): Promise<void> {
+  await browser.storage.session.set({ running });
 }
 
 export async function setConnection(status: ConnectionStatus | undefined): Promise<void> {

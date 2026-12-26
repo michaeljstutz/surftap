@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vite-plus/test';
-import { Connection, type ConnectionStatus, type Dispatch } from './connection';
+import {
+  Connection,
+  PART_UNITS,
+  splitReply,
+  type ConnectionStatus,
+  type Dispatch,
+} from './connection';
 import {
   base64UrlDecode,
   base64UrlEncode,
@@ -258,5 +264,38 @@ describe('Connection', () => {
     connection.ensure();
     await until(() => hub.channels.length === 2);
     connection.stop();
+  });
+});
+
+describe('splitReply', () => {
+  it('sends small results and errors whole', () => {
+    const small: ExtensionMessage = { type: 'call_result', callId: 1, result: { a: 1 } };
+    const error: ExtensionMessage = {
+      type: 'call_error',
+      callId: 1,
+      code: 'internal',
+      message: 'x',
+    };
+    expect(splitReply(small)).toEqual([small]);
+    expect(splitReply(error)).toEqual([error]);
+  });
+
+  it('splits large results into pieces under 64 KiB without breaking surrogate pairs', () => {
+    // A leading quote shifts every pair so one straddles a piece boundary.
+    const result = { text: '\u0001'.repeat(PART_UNITS) + '😀'.repeat(PART_UNITS) };
+    const parts = splitReply({ type: 'call_result', callId: 9, result });
+    expect(parts.length).toBeGreaterThan(2);
+    let text = '';
+    parts.forEach((part, i) => {
+      if (part.type !== 'call_result_part') {
+        throw new Error(part.type);
+      }
+      expect(part.callId).toBe(9);
+      expect(part.last).toBe(i === parts.length - 1);
+      expect(/^[\uDC00-\uDFFF]/.test(part.data)).toBe(false);
+      expect(new TextEncoder().encode(JSON.stringify(part)).length).toBeLessThan(64 << 10);
+      text += part.data;
+    });
+    expect(JSON.parse(text)).toEqual(result);
   });
 });

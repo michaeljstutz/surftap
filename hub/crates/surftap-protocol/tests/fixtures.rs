@@ -101,12 +101,12 @@ fn bookmark_nodes_round_trip() {
 }
 
 #[test]
-fn unknown_fields_are_rejected() {
-    let err = serde_json::from_str::<BookmarkNode>(
-        r#"{"id":"1","parentId":null,"index":0,"kind":"folder","title":"x","path":"/x","dateadded":"typo"}"#,
+fn unknown_fields_are_tolerated() {
+    let node = serde_json::from_str::<BookmarkNode>(
+        r#"{"id":"1","parentId":null,"index":0,"kind":"folder","title":"x","path":"/x","later":1}"#,
     )
-    .unwrap_err();
-    assert!(err.to_string().contains("unknown field"), "{err}");
+    .unwrap();
+    assert_eq!(node.path, "/x");
 }
 
 #[test]

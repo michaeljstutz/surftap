@@ -120,9 +120,15 @@ claude mcp add --transport http surftap http://127.0.0.1:47831/mcp \
   --header "Authorization: Bearer stp_..."
 ```
 
-So far the hub offers `surftap_list_targets` (paired browsers, ranked by a
-optional query) and `surftap_get_capabilities` (a browser's bookmark roots and
-the paths they map to); bookmark tools follow.
+So far the hub offers `surftap_list_targets` (paired browsers, ranked by an
+optional query), `surftap_get_capabilities` (a browser's bookmark roots, the
+paths they map to, and its access settings), and the read tools
+`bookmarks_get_tree`, `bookmarks_get_children`, `bookmarks_get`, and
+`bookmarks_search`. Each browser gates reads itself: by default an agent's
+read fails with `approval_required` until you click Unlock in that browser's
+SurfTap popup, which opens a window of 1 minute to 1 hour. Pause all blocks
+every gated tool until it ends or you resume; `surftap_get_capabilities` still
+answers.
 
 ## Documentation
 

@@ -45,10 +45,20 @@ describe('bookmark-node fixture', () => {
     );
   });
 
-  it('rejects unknown keys in nested nodes', () => {
+  it('tolerates unknown keys in nested nodes, like the hub', () => {
     const node = structuredClone(fixture.rootBar) as { children: Record<string, unknown>[] };
-    node.children[0]!.dateadded = 'typo';
-    expect(validate.BookmarkNode(node)).toBe(false);
+    node.children[0]!.later = 1;
+    expect(validate.BookmarkNode(node)).toBe(true);
+  });
+});
+
+describe('tool arguments', () => {
+  it('reject unknown keys and out-of-range values', () => {
+    expect(validate.GetTreeArgs({ path: '/bar', maxDepth: 2 })).toBe(true);
+    expect(validate.GetTreeArgs({ pth: '/bar' })).toBe(false);
+    expect(validate.GetArgs({ ids: [] })).toBe(false);
+    expect(validate.SearchArgs({ limit: 1001 })).toBe(false);
+    expect(validate.SearchArgs({ kind: 'folder', limit: 5 })).toBe(true);
   });
 });
 

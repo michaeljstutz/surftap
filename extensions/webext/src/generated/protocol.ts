@@ -1,6 +1,15 @@
 // Generated from protocol/schema/protocol.schema.json by `mise run protocol:generate`.
 // Do not edit.
 
+/**
+ * When a capability may run. The browser enforces this, never the hub.
+ */
+export type CapabilitySetting = "not_offered" | "prompt" | "silent" | "always";
+/**
+ * What a browser offers, as `Capabilities.access` and in the policy
+ * document. Bookmark tools need `read`, `write`, or `delete`.
+ */
+export type Capability = "read" | "write" | "delete";
 export type BookmarkKind = "bookmark" | "folder" | "separator";
 export type RootRole = ("bar" | "other" | "menu" | "mobile") | "managed";
 /**
@@ -55,6 +64,12 @@ export type ExtensionMessage =
     }
   | {
       callId: number;
+      data: string;
+      last: boolean;
+      type: "call_result_part";
+    }
+  | {
+      callId: number;
       code: ToolErrorCode;
       message: string;
       type: "call_error";
@@ -62,7 +77,16 @@ export type ExtensionMessage =
 /**
  * Why an extension could not complete a call.
  */
-export type ToolErrorCode = "invalid_args" | "unknown_tool" | "internal";
+export type ToolErrorCode =
+  | "invalid_args"
+  | "unknown_tool"
+  | "internal"
+  | "not_offered"
+  | "paused"
+  | "locked"
+  | "approval_required"
+  | "not_found"
+  | "ambiguous_path";
 /**
  * Messages the hub sends. The extension rejects unknown fields.
  */
@@ -108,6 +132,42 @@ export type HubMessage =
     };
 export type UnlockDuration = "1m" | "5m" | "10m" | "30m" | "1h";
 
+/**
+ * The browser's access settings and any open unlock window or pause.
+ */
+export interface Access {
+  pause?: Pause | null;
+  settings: CapabilitySettings;
+  unlock?: Unlock | null;
+}
+/**
+ * Every capability is blocked while paused.
+ */
+export interface Pause {
+  /**
+   * ISO 8601; absent when paused until the user resumes.
+   */
+  until?: string | null;
+}
+export interface CapabilitySettings {
+  delete: CapabilitySetting;
+  read: CapabilitySetting;
+  write: CapabilitySetting;
+}
+/**
+ * An unlock window the user opened in the browser.
+ */
+export interface Unlock {
+  capabilities: Capability[];
+  /**
+   * ISO 8601.
+   */
+  expiresAt: string;
+}
+/**
+ * A bookmark, folder, or separator as tools return it. Like every
+ * extension message, unknown fields are tolerated.
+ */
 export interface BookmarkNode {
   childCount?: number | null;
   children?: BookmarkNode[] | null;
@@ -118,6 +178,7 @@ export interface BookmarkNode {
   parentId?: string | null;
   path: string;
   role?: RootRole | null;
+  storage?: RootStorage | null;
   title: string;
   url?: string | null;
 }
@@ -152,6 +213,10 @@ export interface BookmarkRoot {
  */
 export interface Capabilities {
   /**
+   * Absent from extensions older than the access gate.
+   */
+  access?: Access | null;
+  /**
    * Feature areas this extension implements, e.g. `bookmarks`.
    */
   modules: string[];
@@ -160,6 +225,10 @@ export interface Capabilities {
    * Duplicate role folders, unknown roots, and similar surprises.
    */
   warnings?: string[];
+}
+export interface DuplicateGroup {
+  nodes: BookmarkNode[];
+  url: string;
 }
 /**
  * Self-reported and informational only; never grants access.
@@ -170,6 +239,116 @@ export interface ExtensionMeta {
   extensionVersion: string;
   os?: string | null;
   profileLabel?: string | null;
+}
+/**
+ * `bookmarks_get` arguments, after the hub removes `target`.
+ */
+export interface GetArgs {
+  /**
+   * @minItems 1
+   * @maxItems 1000
+   */
+  ids: [string, ...string[]];
+}
+/**
+ * `bookmarks_get_children` arguments, after the hub removes `target`.
+ */
+export interface GetChildrenArgs {
+  /**
+   * The folder to list. Give exactly one of `folderId` and `path`.
+   */
+  folderId?: string | null;
+  /**
+   * The folder's exact path, e.g. `/other/Research`.
+   */
+  path?: string | null;
+}
+/**
+ * `bookmarks_get_tree` arguments, after the hub removes `target`.
+ */
+export interface GetTreeArgs {
+  /**
+   * Start at this folder instead of the whole tree. Give at most one of
+   * `folderId` and `path`.
+   */
+  folderId?: string | null;
+  /**
+   * `false` returns only folders, each with `childCount`, to map a large
+   * tree cheaply. Defaults to `true`.
+   */
+  includeBookmarks?: boolean | null;
+  /**
+   * Folder levels to expand below the start, up to 40; 0 returns only the
+   * start with `childCount`. Without it, every level is expanded, and a
+   * tree nested deeper than 40 levels is an error.
+   */
+  maxDepth?: number | null;
+  /**
+   * Start at the folder with this exact path, e.g. `/bar/Dev`. Escape `/`
+   * in a title as `\/` and `\` as `\\`; an empty title is `""` and a
+   * title of exactly `""` is `\"\"`.
+   */
+  path?: string | null;
+}
+/**
+ * Nodes from `bookmarks_get_tree`, `bookmarks_get_children`, and
+ * `bookmarks_get`.
+ */
+export interface NodesResult {
+  nodes: BookmarkNode[];
+}
+/**
+ * The extension's stored policy document. Versioned so it can be exported
+ * and imported later.
+ */
+export interface PolicyConfig {
+  capabilities: CapabilitySettings;
+  version: number;
+}
+/**
+ * `bookmarks_search` arguments, after the hub removes `target`. Every
+ * given filter must match.
+ */
+export interface SearchArgs {
+  /**
+   * A host name; also matches its subdomains.
+   */
+  domain?: string | null;
+  /**
+   * Return groups of bookmarks that share a URL instead of `nodes`.
+   */
+  findDuplicates?: boolean | null;
+  kind?: BookmarkKind | null;
+  /**
+   * At most this many nodes or groups; 100 by default.
+   */
+  limit?: number | null;
+  /**
+   * Only items inside the folder with this exact path.
+   */
+  pathPrefix?: string | null;
+  /**
+   * Words that must all appear in the title or URL, ignoring case.
+   */
+  query?: string | null;
+  /**
+   * An exact URL.
+   */
+  url?: string | null;
+}
+/**
+ * `bookmarks_search` matches, in tree order.
+ */
+export interface SearchResult {
+  /**
+   * With `findDuplicates`: bookmarks grouped by shared URL.
+   */
+  duplicates?: DuplicateGroup[];
+  nodes?: BookmarkNode[];
+  /**
+   * More matched than `limit`.
+   */
+  truncated: boolean;
 }
 export interface TargetIdentity {
   aliases?: string[];
