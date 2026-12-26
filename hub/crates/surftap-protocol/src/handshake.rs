@@ -77,6 +77,7 @@ pub enum ErrorCode {
     RepairNeeded,
     AuthFailed,
     InvalidMessage,
+    Timeout,
 }
 
 /// Bytes the hub signs in `hello_ack`.
