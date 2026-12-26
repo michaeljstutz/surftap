@@ -122,11 +122,14 @@ claude mcp add --transport http surftap http://127.0.0.1:47831/mcp \
 
 So far the hub offers `surftap_list_targets` (paired browsers, ranked by an
 optional query), `surftap_get_capabilities` (a browser's bookmark roots, the
-paths they map to, and its access settings), and the read tools
+paths they map to, and its access settings), the read tools
 `bookmarks_get_tree`, `bookmarks_get_children`, `bookmarks_get`,
-`bookmarks_search`, and `bookmarks_export_snapshot`. Each browser gates reads
-itself. By default a read asks
-first: the browser shows a notification, the toolbar badge counts waiting
+`bookmarks_search`, and `bookmarks_export_snapshot`, and the changes
+`bookmarks_create`, `bookmarks_update`, `bookmarks_move` (all `write`), and
+`bookmarks_delete` (`delete`). Changes address bookmarks and folders by ID,
+never by path, and cannot touch the top-level folders or managed bookmarks.
+Each browser gates every tool except the first two itself. By default a call
+asks first: the browser shows a notification, the toolbar badge counts waiting
 requests, and the SurfTap popup shows a card per request with Deny, Approve
 once, and Approve + unlock (a window of 1 minute to 1 hour, for this
 capability or every gated one). You can also click Unlock ahead of time.
@@ -142,7 +145,8 @@ notifications while a call waits, and an agent cannot cancel a waiting
 request; it expires or you deny it.
 
 `bookmarks_export_snapshot` saves the browser's whole tree on the hub, and
-changes to bookmarks will save one first. Each browser keeps its newest 50
+`bookmarks_update`, `bookmarks_move`, and `bookmarks_delete` save one before
+changing anything; if the hub cannot save it, nothing changes. Each browser keeps its newest 50
 snapshots plus the first of each day for 14 days. List and view them with:
 
 ```bash
