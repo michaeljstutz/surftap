@@ -1,0 +1,33 @@
+use schemars::generate::SchemaSettings;
+use schemars::transform::RecursiveTransform;
+use schemars::{Schema, json_schema};
+
+use crate::{BookmarkNode, ExtensionMessage, HubMessage, TargetIdentity, UnlockDuration};
+
+/// JSON Schema for every wire type, committed as
+/// `protocol/schema/protocol.schema.json`. The extension generates its types
+/// and validators from that file.
+pub fn protocol_schema() -> Schema {
+    let mut generator = SchemaSettings::draft2020_12()
+        .with_transform(RecursiveTransform(bound_uint32))
+        .into_generator();
+    generator.subschema_for::<ExtensionMessage>();
+    generator.subschema_for::<HubMessage>();
+    generator.subschema_for::<BookmarkNode>();
+    generator.subschema_for::<TargetIdentity>();
+    generator.subschema_for::<UnlockDuration>();
+    let defs = generator.take_definitions(true);
+    json_schema!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "SurfTapProtocol",
+        "$defs": defs,
+    })
+}
+
+/// schemars marks `u32` with an informational `format` only; add the upper
+/// bound so schema validators reject what serde rejects.
+fn bound_uint32(schema: &mut Schema) {
+    if schema.get("format").and_then(|f| f.as_str()) == Some("uint32") {
+        schema.insert("maximum".into(), u32::MAX.into());
+    }
+}

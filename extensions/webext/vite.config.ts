@@ -4,11 +4,11 @@ import { defineConfig } from 'vite-plus';
 // bundle (`wxt`, `wxt build`) and does not read this file.
 export default defineConfig({
   fmt: {
-    ignorePatterns: ['.output/**', '.wxt/**'],
+    ignorePatterns: ['.output/**', '.wxt/**', 'src/generated/**'],
     singleQuote: true,
   },
   lint: {
-    ignorePatterns: ['.output/**', '.wxt/**'],
+    ignorePatterns: ['.output/**', '.wxt/**', 'src/generated/**'],
     options: {
       typeAware: true,
       typeCheck: true,

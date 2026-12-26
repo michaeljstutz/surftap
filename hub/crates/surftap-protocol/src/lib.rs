@@ -1,6 +1,18 @@
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+mod handshake;
+mod identity;
+mod schema;
+
+pub use handshake::{
+    EXT_SIG_LABEL, ErrorCode, ExtensionMessage, ExtensionMeta, HUB_SIG_LABEL, HubMessage,
+    PROTOCOL_VERSION, ext_transcript, hub_transcript,
+};
+pub use identity::{hub_id, instance_id};
+pub use schema::protocol_schema;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum RootRole {
     Bar,
@@ -9,7 +21,7 @@ pub enum RootRole {
     Mobile,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum BookmarkKind {
     Bookmark,
@@ -17,7 +29,7 @@ pub enum BookmarkKind {
     Separator,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BookmarkNode {
     pub id: String,
@@ -38,16 +50,7 @@ pub struct BookmarkNode {
     pub children: Option<Vec<BookmarkNode>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum AccessMode {
-    Off,
-    Manual,
-    PreAccept,
-    AutoAccept,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum UnlockDuration {
     #[serde(rename = "1m")]
     OneMinute,
@@ -73,7 +76,7 @@ impl UnlockDuration {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TargetIdentity {
     pub instance_id: String,
@@ -84,7 +87,6 @@ pub struct TargetIdentity {
     pub display_name: String,
     #[serde(default)]
     pub aliases: Vec<String>,
-    pub access_mode: AccessMode,
     #[serde(default)]
     pub capabilities: Vec<String>,
 }

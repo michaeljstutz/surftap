@@ -26,15 +26,27 @@ until the controls below are implemented.
 
 These are design requirements, not shipped behavior:
 
-- **Local loopback hardening:** the hub binds to `127.0.0.1` by default,
-  validates extension `Origin` and `Host` headers to prevent cross-site
-  WebSocket hijacking (CSWSH), and requires a paired per-instance bearer
-  token.
+- **Connection filtering:** the hub binds to `127.0.0.1` by default. On every
+  bind address it rejects web-page `Origin` headers on the extension
+  WebSocket (cross-site WebSocket hijacking) and checks `Host` against an
+  allowlist (DNS rebinding).
+- **Mutual authentication:** the hub and each extension hold their own Ed25519
+  keys and prove possession on every connection, the hub first. Neither side
+  stores the other's private key, so a leaked hub data volume cannot
+  impersonate an extension, and an impostor process on the hub port cannot
+  send commands.
+- **Pairing:** a one-time pairing string carries an 80-bit secret that
+  authenticates the public-key exchange. Both sides then show a matching
+  6-digit code, and the hub stores the new key only after the user confirms.
+- **Agent and admin credentials:** MCP clients use named, individually
+  revocable tokens stored as hashes. The admin interface is unlocked only by a
+  CLI command run on the hub host, and admin credentials cannot call MCP tools.
 - **Remote / Docker hubs:** TLS terminates externally (reverse proxy or
-  Tailscale) so extensions connect over `wss://` and MCP clients connect over
-  `https://` with bearer authentication.
+  Tailscale) so extensions connect over `wss://` and MCP clients over
+  `https://`.
 - **No remote code execution:** MCP tool calls dispatch strictly to static,
   schema-validated handlers bundled inside the extension.
-- **User-controlled access leases:** each browser extension enforces its own
-  access mode (`off`, `manual`, `pre-accept`, `auto-accept`) and timed unlock
-  expiry (`unlockExpiresAt`) independently of the hub.
+- **User-controlled access:** each browser extension decides which
+  capabilities it offers and when they are available (always, or only inside
+  a timed unlock window the user opens), independently of the hub. Approvals
+  happen only in the browser.

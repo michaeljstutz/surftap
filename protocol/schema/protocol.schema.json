@@ -1,0 +1,330 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SurfTapProtocol",
+  "$defs": {
+    "BookmarkKind": {
+      "type": "string",
+      "enum": [
+        "bookmark",
+        "folder",
+        "separator"
+      ]
+    },
+    "BookmarkNode": {
+      "type": "object",
+      "properties": {
+        "childCount": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0
+        },
+        "children": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "$ref": "#/$defs/BookmarkNode"
+          }
+        },
+        "dateAdded": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "id": {
+          "type": "string"
+        },
+        "index": {
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0
+        },
+        "kind": {
+          "$ref": "#/$defs/BookmarkKind"
+        },
+        "parentId": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "path": {
+          "type": "string"
+        },
+        "role": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RootRole"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "index",
+        "kind",
+        "title",
+        "path"
+      ]
+    },
+    "ErrorCode": {
+      "type": "string",
+      "enum": [
+        "unsupported_version",
+        "repair_needed",
+        "auth_failed",
+        "invalid_message"
+      ]
+    },
+    "ExtensionMessage": {
+      "description": "Messages the extension sends. The hub tolerates unknown fields here so a\nnewer extension can add optional fields without a version bump.\n\nNonces, public keys, and signatures are base64url without padding.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "extNonce": {
+              "type": "string"
+            },
+            "instanceId": {
+              "type": "string"
+            },
+            "meta": {
+              "$ref": "#/$defs/ExtensionMeta"
+            },
+            "protocolVersion": {
+              "type": "integer",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0
+            },
+            "type": {
+              "type": "string",
+              "const": "hello"
+            }
+          },
+          "required": [
+            "type",
+            "protocolVersion",
+            "instanceId",
+            "extNonce",
+            "meta"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "extSig": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "auth"
+            }
+          },
+          "required": [
+            "type",
+            "extSig"
+          ]
+        }
+      ]
+    },
+    "ExtensionMeta": {
+      "description": "Self-reported and informational only; never grants access.",
+      "type": "object",
+      "properties": {
+        "browser": {
+          "type": "string"
+        },
+        "browserVersion": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "extensionVersion": {
+          "type": "string"
+        },
+        "os": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "profileLabel": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "extensionVersion",
+        "browser"
+      ]
+    },
+    "HubMessage": {
+      "description": "Messages the hub sends. The extension rejects unknown fields.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "hubId": {
+              "type": "string"
+            },
+            "hubNonce": {
+              "type": "string"
+            },
+            "hubSig": {
+              "type": "string"
+            },
+            "hubVersion": {
+              "type": "string"
+            },
+            "protocolVersion": {
+              "type": "integer",
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0
+            },
+            "type": {
+              "type": "string",
+              "const": "hello_ack"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "protocolVersion",
+            "hubId",
+            "hubVersion",
+            "hubNonce",
+            "hubSig"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "targetKey": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "ready"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "targetKey"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "code": {
+              "$ref": "#/$defs/ErrorCode"
+            },
+            "message": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "error"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "code",
+            "message"
+          ]
+        }
+      ]
+    },
+    "RootRole": {
+      "type": "string",
+      "enum": [
+        "bar",
+        "other",
+        "menu",
+        "mobile"
+      ]
+    },
+    "TargetIdentity": {
+      "type": "object",
+      "properties": {
+        "aliases": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "browser": {
+          "type": "string"
+        },
+        "capabilities": {
+          "type": "array",
+          "default": [],
+          "items": {
+            "type": "string"
+          }
+        },
+        "displayName": {
+          "type": "string"
+        },
+        "instanceId": {
+          "type": "string"
+        },
+        "machine": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "slug": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "instanceId",
+        "machine",
+        "browser",
+        "profile",
+        "slug",
+        "displayName"
+      ]
+    },
+    "UnlockDuration": {
+      "type": "string",
+      "enum": [
+        "1m",
+        "5m",
+        "10m",
+        "30m",
+        "1h"
+      ]
+    }
+  }
+}
