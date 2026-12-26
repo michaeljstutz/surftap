@@ -79,6 +79,21 @@ the hub's WebSocket URL; when extensions connect through a TLS proxy or
 Tailscale, start the hub with `SURFTAP_PUBLIC_URL` (for example
 `wss://hub.example.ts.net/ws`).
 
+## Admin web UI
+
+The hub serves a small admin UI at `/admin` for pairing browsers, renaming
+them, editing their aliases, and revoking them. There is no password: sign in
+with a one-time link printed on the hub's host.
+
+```bash
+surftap admin              # prints a sign-in link, valid once for 2 minutes
+surftap admin logout-all   # signs out every browser session
+```
+
+The link points at the host and scheme from `SURFTAP_PUBLIC_URL` (`wss://`
+becomes `https://`), so set it before signing in from another machine.
+Sessions last 24 hours and end when the hub restarts.
+
 ## Documentation
 
 - [CONTRIBUTING.md](./CONTRIBUTING.md): setup, commit messages, and pull requests

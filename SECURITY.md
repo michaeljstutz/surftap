@@ -18,13 +18,24 @@ response within roughly a week.
 ## Current state
 
 The hub serves an unauthenticated `GET /healthz` (service name and version),
-an extension WebSocket at `/ws`, and an admin API at `/admin/api`. `/ws`
-applies the connection filtering, mutual Ed25519 handshake, and pairing
-described below. The admin API serves the `surftap pair` and `surftap targets`
-CLI commands: it accepts only loopback clients presenting the local admin key
-and refuses any request carrying an `Origin` header. MCP and the admin web UI
-are not implemented yet, and the extension does not pair or connect yet. Do
-not expose the hub beyond loopback until the remaining controls below are
+an extension WebSocket at `/ws`, an admin API at `/admin/api`, and an admin
+web UI under `/admin`. `/ws` applies the connection filtering, mutual Ed25519
+handshake, and pairing described below. The admin API serves the CLI: it
+accepts only loopback clients presenting the local admin key and refuses any
+request carrying an `Origin` header.
+
+The admin web UI has no password. `surftap admin` asks the admin API for a
+one-time sign-in link (256-bit token in the URL fragment, 2-minute lifetime).
+Redeeming it sets an in-memory session cookie (`HttpOnly`, `SameSite=Strict`,
+`Secure` when the public URL is `wss://`) that lasts 24 hours or until the hub
+restarts or `surftap admin logout-all` runs. Every write must carry a
+same-origin `Origin` header, failed sign-ins are limited to 10 per minute
+across all clients, and pages are sent with a strict Content Security Policy.
+Over plain HTTP the cookie can be read on the network; the UI and CLI warn
+when the hub is reached that way from a non-loopback host.
+
+MCP is not implemented yet, and the extension does not pair or connect yet.
+Do not expose the hub beyond loopback until the remaining controls below are
 implemented.
 
 The hub refuses to start unless its data dir, both keys, and `state.json` are

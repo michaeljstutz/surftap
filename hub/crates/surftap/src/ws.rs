@@ -122,7 +122,7 @@ async fn handshake(
         protocol_version,
         instance_id,
         ext_nonce,
-        meta: _,
+        meta,
     } = hello
     else {
         unreachable!("dispatched on hello");
@@ -178,7 +178,7 @@ async fn handshake(
     // visible to the extension is the order in which they replace each other.
     let connection_id = NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed);
     let replaced = hub
-        .register_trusted(&instance_id, &extension.public_key, connection_id)
+        .register_trusted(&instance_id, &extension.public_key, connection_id, meta)
         .ok_or_else(|| {
             HandshakeError::new(ErrorCode::RepairNeeded, "instance was revoked; pair again")
         })?;

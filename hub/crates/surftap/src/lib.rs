@@ -4,9 +4,11 @@ use std::io;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use axum::{Json, Router, middleware, routing::get};
 use serde::Serialize;
+use surftap_protocol::ExtensionMeta;
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 
@@ -15,11 +17,13 @@ pub mod client;
 mod filter;
 mod pairing;
 mod store;
+mod web;
 mod ws;
 
-pub use admin::{PairingRequest, PairingStatus, StartedPairing, TargetSummary};
+pub use admin::{LoginLink, PairingRequest, PairingStatus, StartedPairing, TargetSummary};
 pub use pairing::{APPROVAL_TIMEOUT, MAX_PAIRING_FAILURES, PAIRING_TTL};
 pub use store::{HubIdentity, PairedExtension, default_data_dir, open_data_dir, read_admin_key};
+pub use web::{LOGIN_LINK_TTL, SESSION_TTL};
 pub use ws::HANDSHAKE_STEP_TIMEOUT;
 
 pub struct HubConfig {
@@ -35,22 +39,55 @@ pub struct Hub {
     data_dir: PathBuf,
     admin_key: [u8; 32],
     public_url: String,
+    /// The public URL is `wss://`, so browsers reach the hub over TLS.
+    public_tls: bool,
     extensions: Mutex<HashMap<String, PairedExtension>>,
     allowed_hosts: Vec<String>,
     online: Mutex<HashMap<String, OnlineConnection>>,
+    /// When each instance last went offline since the hub started.
+    last_seen: Mutex<HashMap<String, SystemTime>>,
     pairing: Mutex<pairing::Pairing>,
+    sessions: Mutex<web::Sessions>,
 }
 
 struct OnlineConnection {
     id: u64,
     replaced: oneshot::Sender<()>,
+    since: SystemTime,
+    meta: ExtensionMeta,
 }
+
+/// Whether a paired instance is connected, as of this hub process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Presence {
+    Online {
+        since: SystemTime,
+        meta: ExtensionMeta,
+    },
+    /// `None` if it has not connected since the hub started.
+    Offline { last_seen: Option<SystemTime> },
+}
+
+#[derive(Debug)]
+pub enum UpdateError {
+    NotFound,
+    Invalid(String),
+    Io(io::Error),
+}
+
+const MAX_ALIASES: usize = 8;
 
 impl Hub {
     /// Loads (or creates) the hub key and reads paired extensions.
     pub fn load(config: HubConfig) -> io::Result<Self> {
         // Resolved once so a retargeted data-dir symlink cannot split the key
         // and pairing state; ancestors of the data dir are trusted.
+        let admin_url = web::admin_url(&config.public_url, "/admin").ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("public URL must be ws:// or wss://: {}", config.public_url),
+            )
+        })?;
         let data_dir = store::resolve_data_dir(&config.data_dir)?;
         let identity = store::load_or_create_identity(&data_dir)?;
         let admin_key = store::load_or_create_admin_key(&data_dir)?;
@@ -60,6 +97,7 @@ impl Hub {
             data_dir,
             admin_key,
             public_url: config.public_url,
+            public_tls: admin_url.scheme() == "https",
             extensions: Mutex::new(extensions),
             allowed_hosts: config
                 .allowed_hosts
@@ -67,7 +105,9 @@ impl Hub {
                 .map(|host| host.to_ascii_lowercase())
                 .collect(),
             online: Mutex::new(HashMap::new()),
+            last_seen: Mutex::new(HashMap::new()),
             pairing: Mutex::new(pairing::Pairing::default()),
+            sessions: Mutex::new(web::Sessions::default()),
         })
     }
 
@@ -86,8 +126,76 @@ impl Hub {
         self.online.lock().unwrap().contains_key(instance_id)
     }
 
+    pub fn presence(&self, instance_id: &str) -> Presence {
+        if let Some(connection) = self.online.lock().unwrap().get(instance_id) {
+            return Presence::Online {
+                since: connection.since,
+                meta: connection.meta.clone(),
+            };
+        }
+        Presence::Offline {
+            last_seen: self.last_seen.lock().unwrap().get(instance_id).copied(),
+        }
+    }
+
+    /// Sets a target's display name and aliases. Aliases must be slug-safe,
+    /// unique, and must not name another target (compared normalized).
+    pub fn update_target(
+        &self,
+        instance_id: &str,
+        display_name: &str,
+        aliases: Vec<String>,
+    ) -> Result<(), UpdateError> {
+        let invalid = |message: String| Err(UpdateError::Invalid(message));
+        if !pairing::valid_meta(display_name) || display_name.trim() != display_name {
+            return invalid(
+                "display name must be 1-64 characters, without control characters or surrounding spaces"
+                    .to_owned(),
+            );
+        }
+        if aliases.len() > MAX_ALIASES {
+            return invalid(format!("at most {MAX_ALIASES} aliases"));
+        }
+        let mut extensions = self.extensions.lock().unwrap();
+        if !extensions.contains_key(instance_id) {
+            return Err(UpdateError::NotFound);
+        }
+        let taken = taken_names(&extensions, instance_id);
+        let mut seen = std::collections::HashSet::new();
+        for alias in &aliases {
+            if !pairing::valid_name(alias) {
+                return invalid(format!(
+                    "alias {alias:?} must be 1-64 characters, without `/`, control characters, or surrounding spaces"
+                ));
+            }
+            let key = surftap_protocol::normalize_target_key(alias);
+            if let Some(owner) = taken.get(&key) {
+                return invalid(format!("alias {alias:?} already names {owner}"));
+            }
+            if !seen.insert(key) {
+                return invalid(format!("alias {alias:?} is listed twice"));
+            }
+        }
+        let mut updated = extensions.clone();
+        let target = updated.get_mut(instance_id).expect("checked above");
+        target.display_name = display_name.to_owned();
+        target.aliases = aliases;
+        store::save_paired_extensions(&self.data_dir, &updated).map_err(UpdateError::Io)?;
+        *extensions = updated;
+        Ok(())
+    }
+
+    /// The target an incoming pairing alias already names, ignoring the
+    /// instance itself and any instance its approval would replace.
+    fn alias_owner(&self, alias: &str, instance_id: &str, slug: &str) -> Option<String> {
+        let mut extensions = self.extensions.lock().unwrap().clone();
+        extensions.retain(|_, e| e.slug() != slug);
+        taken_names(&extensions, instance_id).remove(&surftap_protocol::normalize_target_key(alias))
+    }
+
     /// Stores a newly paired extension, revoking any other instance with the
-    /// same slug. State is saved before the change is visible, and replaced
+    /// same slug and dropping a pairing alias that names another target.
+    /// State is saved before the change is visible, and replaced
     /// instances are disconnected while the lock is held so a handshake cannot
     /// re-register one in between (lock order: `extensions`, then `online`).
     fn add_extension(&self, extension: PairedExtension) -> io::Result<()> {
@@ -102,6 +210,15 @@ impl Hub {
         for old in &replaced {
             updated.remove(old);
         }
+        let mut extension = extension;
+        let taken = taken_names(&updated, &extension.instance_id);
+        extension.aliases.retain(|alias| {
+            let owner = taken.get(&surftap_protocol::normalize_target_key(alias));
+            if let Some(owner) = owner {
+                tracing::warn!(%alias, %owner, "dropping pairing alias that names another target");
+            }
+            owner.is_none()
+        });
         updated.insert(extension.instance_id.clone(), extension);
         store::save_paired_extensions(&self.data_dir, &updated)?;
         *extensions = updated;
@@ -134,31 +251,39 @@ impl Hub {
         instance_id: &str,
         public_key: &ed25519_dalek::VerifyingKey,
         id: u64,
+        meta: ExtensionMeta,
     ) -> Option<oneshot::Receiver<()>> {
         let extensions = self.extensions.lock().unwrap();
         if extensions.get(instance_id).map(|e| e.public_key) != Some(*public_key) {
             return None;
         }
-        let replaced = self.register(instance_id, id);
+        let replaced = self.register(instance_id, id, meta);
         drop(extensions);
         Some(replaced)
     }
 
     fn disconnect(&self, instance_id: &str) {
         if let Some(connection) = self.online.lock().unwrap().remove(instance_id) {
+            self.mark_seen(instance_id);
             let _ = connection.replaced.send(());
         }
     }
 
     /// Marks the instance online. A previous connection for the same instance
     /// is told to close; the returned receiver fires if this one is replaced.
-    fn register(&self, instance_id: &str, id: u64) -> oneshot::Receiver<()> {
+    fn register(&self, instance_id: &str, id: u64, meta: ExtensionMeta) -> oneshot::Receiver<()> {
         let (replaced, signal) = oneshot::channel();
+        let connection = OnlineConnection {
+            id,
+            replaced,
+            since: SystemTime::now(),
+            meta,
+        };
         let previous = self
             .online
             .lock()
             .unwrap()
-            .insert(instance_id.to_owned(), OnlineConnection { id, replaced });
+            .insert(instance_id.to_owned(), connection);
         if let Some(previous) = previous {
             let _ = previous.replaced.send(());
         }
@@ -170,8 +295,35 @@ impl Hub {
         let mut online = self.online.lock().unwrap();
         if online.get(instance_id).is_some_and(|conn| conn.id == id) {
             online.remove(instance_id);
+            self.mark_seen(instance_id);
         }
     }
+
+    // Lock order: `online`, then `last_seen`.
+    fn mark_seen(&self, instance_id: &str) {
+        self.last_seen
+            .lock()
+            .unwrap()
+            .insert(instance_id.to_owned(), SystemTime::now());
+    }
+}
+
+/// Normalized slugs and aliases of every target except `instance_id`,
+/// mapped to the owning target's slug.
+fn taken_names(
+    extensions: &HashMap<String, PairedExtension>,
+    instance_id: &str,
+) -> HashMap<String, String> {
+    extensions
+        .values()
+        .filter(|e| e.instance_id != instance_id)
+        .flat_map(|e| {
+            let owner = e.slug();
+            std::iter::once(e.slug())
+                .chain(e.aliases.iter().cloned())
+                .map(move |name| (surftap_protocol::normalize_target_key(&name), owner.clone()))
+        })
+        .collect()
 }
 
 #[derive(Debug, Serialize)]
@@ -185,6 +337,7 @@ pub fn build_router(hub: Arc<Hub>) -> Router {
     let protected = Router::new()
         .route("/ws", get(ws::upgrade))
         .nest("/admin/api", admin::router(hub.clone()))
+        .merge(web::router(hub.clone()))
         .route_layer(middleware::from_fn_with_state(
             hub.clone(),
             filter::require_allowed_host,
@@ -261,24 +414,42 @@ mod tests {
             data_dir: PathBuf::new(),
             admin_key: [0u8; 32],
             public_url: String::new(),
+            public_tls: false,
             extensions: Mutex::new(HashMap::new()),
             allowed_hosts: vec![],
             online: Mutex::new(HashMap::new()),
+            last_seen: Mutex::new(HashMap::new()),
             pairing: Mutex::new(pairing::Pairing::default()),
+            sessions: Mutex::new(web::Sessions::default()),
+        }
+    }
+
+    fn meta() -> ExtensionMeta {
+        ExtensionMeta {
+            extension_version: "0.0.0".to_owned(),
+            browser: "chrome".to_owned(),
+            browser_version: None,
+            os: None,
+            profile_label: None,
         }
     }
 
     #[test]
     fn replaced_connection_cleanup_keeps_the_newer_one_online() {
         let hub = hub();
-        let mut first = hub.register("tgt_a", 1);
-        let mut second = hub.register("tgt_a", 2);
+        let mut first = hub.register("tgt_a", 1, meta());
+        let mut second = hub.register("tgt_a", 2, meta());
         assert!(first.try_recv().is_ok(), "first is told it was replaced");
         assert!(second.try_recv().is_err(), "second is still current");
 
         hub.unregister("tgt_a", 1);
         assert!(hub.is_online("tgt_a"));
+        assert!(matches!(hub.presence("tgt_a"), Presence::Online { .. }));
         hub.unregister("tgt_a", 2);
         assert!(!hub.is_online("tgt_a"));
+        assert!(matches!(
+            hub.presence("tgt_a"),
+            Presence::Offline { last_seen: Some(_) }
+        ));
     }
 }

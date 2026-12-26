@@ -1,4 +1,5 @@
-//! CLI side of the admin API: `surftap pair` and `surftap targets`.
+//! CLI side of the admin API: `surftap pair`, `surftap targets`, and
+//! `surftap admin`.
 
 use std::io::{self, BufRead, Write};
 use std::path::Path;
@@ -7,7 +8,7 @@ use std::time::Duration;
 use data_encoding::BASE64URL_NOPAD;
 use reqwest::{Method, StatusCode};
 
-use crate::admin::{PairingRequest, PairingStatus, StartedPairing, TargetSummary};
+use crate::admin::{LoginLink, PairingRequest, PairingStatus, StartedPairing, TargetSummary};
 use crate::store::{open_data_dir, read_admin_key};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -70,20 +71,23 @@ impl AdminClient {
 fn require_loopback(hub_url: &str) -> Result<(), Error> {
     let url =
         reqwest::Url::parse(hub_url).map_err(|err| format!("invalid hub URL {hub_url}: {err}"))?;
-    let host = url.host_str().unwrap_or_default();
-    let loopback = host == "localhost"
-        || host
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .parse::<std::net::IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback());
-    if url.scheme() != "http" || !loopback {
+    if url.scheme() != "http" || !is_loopback(&url) {
         return Err(format!(
             "hub URL must be http:// on loopback (the admin key never leaves this host): {hub_url}"
         )
         .into());
     }
     Ok(())
+}
+
+fn is_loopback(url: &reqwest::Url) -> bool {
+    let host = url.host_str().unwrap_or_default();
+    host == "localhost"
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 async fn http_error(response: reqwest::Response) -> Error {
@@ -164,7 +168,13 @@ fn confirm(
     )?;
     writeln!(out, "  profile:  {}", request.profile)?;
     if let Some(alias) = &request.alias {
-        writeln!(out, "  alias:    {alias}")?;
+        match &request.alias_taken_by {
+            Some(owner) => writeln!(
+                out,
+                "  alias:    {alias} (already names {owner}; it will not be added)"
+            )?,
+            None => writeln!(out, "  alias:    {alias}")?,
+        }
     }
     if let Some(os) = &request.os {
         writeln!(out, "  os:       {os}")?;
@@ -228,4 +238,34 @@ pub async fn revoke_target(
         StatusCode::NOT_FOUND => Err(format!("no paired target {instance_id}").into()),
         _ => Err(http_error(response).await),
     }
+}
+
+/// Prints a one-time link that signs a browser in to the admin web UI.
+pub async fn admin_link(client: &AdminClient, out: &mut impl Write) -> Result<String, Error> {
+    let link: LoginLink = client.json(Method::POST, "/login-links").await?;
+    writeln!(
+        out,
+        "Open this link within {} seconds to sign in to the admin UI (it works once):\n\n  {}",
+        link.expires_in_secs, link.url
+    )?;
+    let url = reqwest::Url::parse(&link.url)?;
+    if url.scheme() == "http" && !is_loopback(&url) {
+        writeln!(
+            out,
+            "\nWarning: this link uses plain HTTP to a non-loopback host, so the session \
+             cookie can be read on the network. Serve the hub behind TLS and set \
+             SURFTAP_PUBLIC_URL to a wss:// URL."
+        )?;
+    }
+    Ok(link.url)
+}
+
+/// Signs out every admin web UI session and voids unused login links.
+pub async fn logout_all(client: &AdminClient, out: &mut impl Write) -> Result<(), Error> {
+    let response = client.call(Method::DELETE, "/sessions").await?;
+    if !response.status().is_success() {
+        return Err(http_error(response).await);
+    }
+    writeln!(out, "Signed out all admin UI sessions.")?;
+    Ok(())
 }

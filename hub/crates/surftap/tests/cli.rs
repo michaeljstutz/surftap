@@ -49,7 +49,13 @@ fn serve_rejects_a_non_websocket_public_url() {
 #[test]
 fn admin_commands_explain_a_missing_data_dir() {
     let root = tempfile::tempdir().expect("temp root");
-    for args in [&["pair"][..], &["targets"], &["targets", "revoke", "tgt_x"]] {
+    for args in [
+        &["pair"][..],
+        &["targets"],
+        &["targets", "revoke", "tgt_x"],
+        &["admin"],
+        &["admin", "logout-all"],
+    ] {
         let output = Command::new(BIN)
             .args(args)
             .env("SURFTAP_DATA_DIR", root.path().join("missing"))

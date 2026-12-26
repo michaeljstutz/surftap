@@ -59,8 +59,21 @@ enum Command {
         #[command(subcommand)]
         action: Option<TargetsAction>,
     },
+    /// Print a one-time sign-in link for the admin web UI.
+    Admin {
+        #[command(flatten)]
+        admin: AdminArgs,
+        #[command(subcommand)]
+        action: Option<AdminAction>,
+    },
     /// Manage saved pre-mutation bookmark snapshots.
     Snapshots,
+}
+
+#[derive(Debug, Subcommand)]
+enum AdminAction {
+    /// Sign out every admin web UI session.
+    LogoutAll,
 }
 
 /// How CLI commands reach the running hub and its admin key.
@@ -173,6 +186,16 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 TargetsAction::Revoke { instance_id } => {
                     client::revoke_target(&client, &instance_id, &mut out).await?;
                 }
+            }
+        }
+        Command::Admin { admin, action } => {
+            let client = admin.client()?;
+            let mut out = std::io::stdout();
+            match action {
+                None => {
+                    client::admin_link(&client, &mut out).await?;
+                }
+                Some(AdminAction::LogoutAll) => client::logout_all(&client, &mut out).await?,
             }
         }
         Command::Snapshots => {
