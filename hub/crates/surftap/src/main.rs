@@ -2,7 +2,8 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use clap::{Parser, Subcommand};
+use clap::{Args, Parser, Subcommand};
+use surftap::client::{self, AdminClient};
 use surftap::{Hub, HubConfig};
 use tokio::net::TcpListener;
 use tracing::info;
@@ -31,6 +32,11 @@ enum Command {
             value_delimiter = ','
         )]
         allowed_hosts: Vec<String>,
+        /// WebSocket URL extensions use to reach this hub, put in pairing
+        /// strings (e.g. wss://hub.example.ts.net/ws). Defaults to
+        /// ws://127.0.0.1:<port>/ws.
+        #[arg(long, env = "SURFTAP_PUBLIC_URL", value_parser = parse_ws_url)]
+        public_url: Option<String>,
     },
     /// Bridge stdio MCP clients to a running SurfTap hub.
     Mcp {
@@ -41,16 +47,68 @@ enum Command {
         )]
         hub: String,
     },
-    /// Generate a short-lived pairing code for a browser extension.
-    Pair,
-    /// List paired browser targets and their status.
-    Targets,
+    /// Pair a browser extension: print a pairing string, then confirm its code.
+    Pair {
+        #[command(flatten)]
+        admin: AdminArgs,
+    },
+    /// List or revoke paired browser targets.
+    Targets {
+        #[command(flatten)]
+        admin: AdminArgs,
+        #[command(subcommand)]
+        action: Option<TargetsAction>,
+    },
     /// Manage saved pre-mutation bookmark snapshots.
     Snapshots,
 }
 
+/// How CLI commands reach the running hub and its admin key.
+#[derive(Debug, Args)]
+struct AdminArgs {
+    #[arg(
+        long,
+        env = "SURFTAP_HUB_URL",
+        default_value = "http://127.0.0.1:47831"
+    )]
+    hub: String,
+    /// Defaults to $XDG_DATA_HOME/surftap or ~/.local/share/surftap.
+    #[arg(long, env = "SURFTAP_DATA_DIR")]
+    data_dir: Option<PathBuf>,
+}
+
+impl AdminArgs {
+    fn client(self) -> Result<AdminClient, Box<dyn std::error::Error + Send + Sync>> {
+        let data_dir = self
+            .data_dir
+            .or_else(surftap::default_data_dir)
+            .ok_or("no data dir: set SURFTAP_DATA_DIR or HOME")?;
+        AdminClient::from_data_dir(&self.hub, &data_dir)
+    }
+}
+
+#[derive(Debug, Subcommand)]
+enum TargetsAction {
+    /// List paired targets (the default).
+    List,
+    /// Revoke a target's key and disconnect it.
+    Revoke { instance_id: String },
+}
+
+fn parse_ws_url(value: &str) -> Result<String, String> {
+    let url = reqwest::Url::parse(value)
+        .map_err(|err| format!("must be a ws:// or wss:// URL with a host ({err})"))?;
+    if !matches!(url.scheme(), "ws" | "wss") || url.host_str().is_none_or(str::is_empty) {
+        return Err("must be a ws:// or wss:// URL with a host".into());
+    }
+    if url.fragment().is_some() {
+        return Err("must not have a #fragment (the pairing secret goes there)".into());
+    }
+    Ok(value.to_owned())
+}
+
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() {
     // Logs go to stderr: `surftap mcp` speaks JSON-RPC on stdout.
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
@@ -59,12 +117,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         )
         .init();
 
-    let cli = Cli::parse();
+    if let Err(err) = run(Cli::parse()).await {
+        eprintln!("surftap: {err}");
+        std::process::exit(1);
+    }
+}
+
+async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match cli.command {
         Command::Serve {
             bind,
             data_dir,
             allowed_hosts,
+            public_url,
         } => {
             let data_dir = data_dir
                 .or_else(surftap::default_data_dir)
@@ -72,6 +137,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             let hub = Arc::new(Hub::load(HubConfig {
                 data_dir: data_dir.clone(),
                 allowed_hosts,
+                public_url: public_url
+                    .unwrap_or_else(|| format!("ws://127.0.0.1:{}/ws", bind.port())),
             })?);
             let listener = TcpListener::bind(bind).await?;
             let local_addr = listener.local_addr()?;
@@ -80,7 +147,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 %local_addr,
                 data_dir = %data_dir.display(),
                 hub_id = %hub.identity.hub_id,
-                paired = hub.extensions.len(),
+                paired = hub.extensions().len(),
                 "surftap hub listening"
             );
             surftap::serve_with_shutdown(listener, hub, shutdown).await?;
@@ -89,7 +156,26 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("surftap mcp bridge to {hub} is not implemented in the initial scaffold yet");
             std::process::exit(2);
         }
-        Command::Pair | Command::Targets | Command::Snapshots => {
+        Command::Pair { admin } => {
+            let client = admin.client()?;
+            client::pair(
+                &client,
+                &mut std::io::stdin().lock(),
+                &mut std::io::stdout(),
+            )
+            .await?;
+        }
+        Command::Targets { admin, action } => {
+            let client = admin.client()?;
+            let mut out = std::io::stdout();
+            match action.unwrap_or(TargetsAction::List) {
+                TargetsAction::List => client::list_targets(&client, &mut out).await?,
+                TargetsAction::Revoke { instance_id } => {
+                    client::revoke_target(&client, &instance_id, &mut out).await?;
+                }
+            }
+        }
+        Command::Snapshots => {
             eprintln!("command is not implemented in the initial scaffold yet");
             std::process::exit(2);
         }

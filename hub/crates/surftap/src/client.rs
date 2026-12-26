@@ -1,0 +1,231 @@
+//! CLI side of the admin API: `surftap pair` and `surftap targets`.
+
+use std::io::{self, BufRead, Write};
+use std::path::Path;
+use std::time::Duration;
+
+use data_encoding::BASE64URL_NOPAD;
+use reqwest::{Method, StatusCode};
+
+use crate::admin::{PairingRequest, PairingStatus, StartedPairing, TargetSummary};
+use crate::store::{open_data_dir, read_admin_key};
+
+const POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+type Error = Box<dyn std::error::Error + Send + Sync>;
+
+pub struct AdminClient {
+    base: String,
+    bearer: String,
+    http: reqwest::Client,
+}
+
+impl AdminClient {
+    /// Reads the admin key from the hub's data dir; the CLI must run as the
+    /// hub's user on the hub's host (or inside its container).
+    pub fn from_data_dir(hub_url: &str, data_dir: &Path) -> Result<Self, Error> {
+        require_loopback(hub_url)?;
+        let data_dir = open_data_dir(data_dir)
+            .map_err(|err| format!("cannot open data dir {}: {err}", data_dir.display()))?;
+        let key = read_admin_key(&data_dir).map_err(|err| {
+            format!("cannot read the admin key (has the hub started with this data dir?): {err}")
+        })?;
+        Ok(Self {
+            base: format!("{}/admin/api", hub_url.trim_end_matches('/')),
+            bearer: format!("Bearer {}", BASE64URL_NOPAD.encode(&key)),
+            // The bearer key must only reach the local hub: no proxies from
+            // the environment, no redirects.
+            http: reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()?,
+        })
+    }
+
+    async fn call(&self, method: Method, path: &str) -> Result<reqwest::Response, Error> {
+        let response = self
+            .http
+            .request(method, format!("{}{path}", self.base))
+            .header(reqwest::header::AUTHORIZATION, &self.bearer)
+            .send()
+            .await
+            .map_err(|err| format!("cannot reach the hub at {}: {err}", self.base))?;
+        Ok(response)
+    }
+
+    async fn json<T: serde::de::DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &str,
+    ) -> Result<T, Error> {
+        let response = self.call(method, path).await?;
+        if !response.status().is_success() {
+            return Err(http_error(response).await);
+        }
+        Ok(response.json().await?)
+    }
+}
+
+/// The admin key never leaves the host, so the hub URL must be loopback.
+fn require_loopback(hub_url: &str) -> Result<(), Error> {
+    let url =
+        reqwest::Url::parse(hub_url).map_err(|err| format!("invalid hub URL {hub_url}: {err}"))?;
+    let host = url.host_str().unwrap_or_default();
+    let loopback = host == "localhost"
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if url.scheme() != "http" || !loopback {
+        return Err(format!(
+            "hub URL must be http:// on loopback (the admin key never leaves this host): {hub_url}"
+        )
+        .into());
+    }
+    Ok(())
+}
+
+async fn http_error(response: reqwest::Response) -> Error {
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    format!("hub returned {status}: {body}").into()
+}
+
+/// Opens a pairing session, prints the pairing string, and asks the operator
+/// to approve the request once the extension's code arrives.
+pub async fn pair(
+    client: &AdminClient,
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+) -> Result<String, Error> {
+    let started: StartedPairing = client.json(Method::POST, "/pairing").await?;
+    writeln!(
+        out,
+        "Paste this into the SurfTap extension within {} seconds:\n\n  {}\n\nWaiting for the extension...",
+        started.expires_in_secs, started.pairing_string
+    )?;
+    let status_path = format!("/pairing/{}", started.session);
+    let mut decided = false;
+    loop {
+        match client.json(Method::GET, &status_path).await? {
+            PairingStatus::Waiting { .. } => {}
+            PairingStatus::Pending { request } if !decided => {
+                let approve = confirm(&request, input, out)?;
+                let path = format!(
+                    "{status_path}/{}",
+                    if approve { "approve" } else { "reject" }
+                );
+                let response = client.call(Method::POST, &path).await?;
+                if response.status() == StatusCode::CONFLICT {
+                    return Err("pairing session was replaced or the request ended".into());
+                }
+                if !response.status().is_success() {
+                    return Err(http_error(response).await);
+                }
+                decided = true;
+            }
+            PairingStatus::Pending { .. } => {}
+            PairingStatus::Approved { target_key } => {
+                writeln!(out, "Paired {target_key}.")?;
+                return Ok(target_key);
+            }
+            PairingStatus::Rejected => return Err("pairing rejected".into()),
+            PairingStatus::Expired => return Err("pairing expired".into()),
+            PairingStatus::Burned => {
+                return Err("pairing failed too many times; start again".into());
+            }
+            PairingStatus::Cancelled => return Err("the extension cancelled pairing".into()),
+            PairingStatus::Failed => return Err("the hub could not save the pairing".into()),
+            PairingStatus::Superseded => {
+                return Err("pairing session was replaced by a newer one".into());
+            }
+        }
+        tokio::time::sleep(POLL_INTERVAL).await;
+    }
+}
+
+fn confirm(
+    request: &PairingRequest,
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+) -> io::Result<bool> {
+    writeln!(out, "\nPairing request from {}", request.instance_id)?;
+    writeln!(out, "  machine:  {}", request.machine)?;
+    writeln!(
+        out,
+        "  browser:  {}{}",
+        request.browser,
+        request
+            .browser_version
+            .as_deref()
+            .map(|v| format!(" {v}"))
+            .unwrap_or_default()
+    )?;
+    writeln!(out, "  profile:  {}", request.profile)?;
+    if let Some(alias) = &request.alias {
+        writeln!(out, "  alias:    {alias}")?;
+    }
+    if let Some(os) = &request.os {
+        writeln!(out, "  os:       {os}")?;
+    }
+    writeln!(out, "  version:  {}", request.extension_version)?;
+    if let Some(replaced) = &request.replaces {
+        writeln!(
+            out,
+            "  replaces: {} ({}), which will be revoked",
+            replaced.instance_id, replaced.slug
+        )?;
+    }
+    write!(
+        out,
+        "\nConfirmation code: {}\nApprove if the extension shows the same code [y/N]: ",
+        request.code
+    )?;
+    out.flush()?;
+    let mut answer = String::new();
+    input.read_line(&mut answer)?;
+    Ok(matches!(answer.trim(), "y" | "Y" | "yes" | "YES" | "Yes"))
+}
+
+pub async fn list_targets(client: &AdminClient, out: &mut impl Write) -> Result<(), Error> {
+    let targets: Vec<TargetSummary> = client.json(Method::GET, "/targets").await?;
+    if targets.is_empty() {
+        writeln!(out, "No paired targets. Run `surftap pair` to add one.")?;
+    }
+    for target in targets {
+        writeln!(
+            out,
+            "{}  {:<7}  {}",
+            target.instance_id,
+            if target.online { "online" } else { "offline" },
+            target.slug
+        )?;
+    }
+    Ok(())
+}
+
+pub async fn revoke_target(
+    client: &AdminClient,
+    instance_id: &str,
+    out: &mut impl Write,
+) -> Result<(), Error> {
+    if instance_id.is_empty()
+        || !instance_id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return Err(format!("not an instance ID: {instance_id}").into());
+    }
+    let response = client
+        .call(Method::DELETE, &format!("/targets/{instance_id}"))
+        .await?;
+    match response.status() {
+        StatusCode::NO_CONTENT => {
+            writeln!(out, "Revoked {instance_id}.")?;
+            Ok(())
+        }
+        StatusCode::NOT_FOUND => Err(format!("no paired target {instance_id}").into()),
+        _ => Err(http_error(response).await),
+    }
+}

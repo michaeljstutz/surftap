@@ -1,85 +1,20 @@
 mod common;
 
-use std::net::SocketAddr;
 use std::time::Duration;
 
-use common::{TestHub, extension_instance_id, extension_key, spawn_hub};
+use common::{
+    Socket, TestHub, assert_closed, connect, connect_with, expect_error, extension_instance_id,
+    extension_key, next_frame, recv, send, spawn_hub,
+};
 use data_encoding::BASE64URL_NOPAD;
 use ed25519_dalek::{Signature, Signer};
-use futures_util::{SinkExt, StreamExt};
+use futures_util::SinkExt;
 use serde_json::{Value, json};
 use surftap_protocol::{ext_transcript, hub_transcript};
-use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::tungstenite::client::IntoClientRequest;
-use tokio_tungstenite::tungstenite::http::{HeaderValue, StatusCode};
-use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
-
-type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
+use tokio_tungstenite::tungstenite::http::StatusCode;
 
 const EXT_NONCE: [u8; 32] = [9u8; 32];
-
-/// Upper bound for any single socket read, so a regression fails instead of
-/// hanging. Longer than the hub's own step timeout, which some tests await.
-const READ_DEADLINE: Duration = Duration::from_secs(30);
-
-async fn next_frame(
-    socket: &mut Socket,
-) -> Option<Result<Message, tokio_tungstenite::tungstenite::Error>> {
-    tokio::time::timeout(READ_DEADLINE, socket.next())
-        .await
-        .expect("socket read timed out")
-}
-
-async fn connect_with(
-    addr: SocketAddr,
-    headers: &[(&'static str, &str)],
-) -> Result<Socket, tokio_tungstenite::tungstenite::Error> {
-    let mut request = format!("ws://{addr}/ws").into_client_request().unwrap();
-    for (name, value) in headers {
-        request
-            .headers_mut()
-            .insert(*name, HeaderValue::from_str(value).unwrap());
-    }
-    tokio_tungstenite::connect_async(request)
-        .await
-        .map(|(socket, _)| socket)
-}
-
-async fn connect(hub: &TestHub) -> Socket {
-    connect_with(hub.addr, &[]).await.expect("connect")
-}
-
-async fn send(socket: &mut Socket, value: Value) {
-    socket
-        .send(Message::Text(value.to_string().into()))
-        .await
-        .unwrap();
-}
-
-async fn recv(socket: &mut Socket) -> Value {
-    loop {
-        match next_frame(socket)
-            .await
-            .expect("socket open")
-            .expect("frame")
-        {
-            Message::Text(text) => return serde_json::from_str(&text).unwrap(),
-            Message::Ping(_) | Message::Pong(_) => {}
-            other => panic!("unexpected frame {other:?}"),
-        }
-    }
-}
-
-async fn assert_closed(socket: &mut Socket) {
-    loop {
-        match next_frame(socket).await {
-            None | Some(Err(_)) | Some(Ok(Message::Close(_))) => return,
-            Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
-            Some(Ok(other)) => panic!("expected close, got {other:?}"),
-        }
-    }
-}
 
 fn hello(instance_id: &str, protocol_version: u32, ext_nonce: &str) -> Value {
     json!({
@@ -103,13 +38,6 @@ fn decode(value: &Value) -> Vec<u8> {
     BASE64URL_NOPAD
         .decode(value.as_str().unwrap().as_bytes())
         .unwrap()
-}
-
-async fn expect_error(socket: &mut Socket, code: &str) {
-    let message = recv(socket).await;
-    assert_eq!(message["type"], "error", "{message}");
-    assert_eq!(message["code"], code, "{message}");
-    assert_closed(socket).await;
 }
 
 /// Sends `hello`, checks `hello_ack`, and returns the hub nonce and hub ID.

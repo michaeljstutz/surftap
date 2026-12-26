@@ -1,0 +1,211 @@
+mod common;
+
+use common::{
+    admin_client, admin_request, assert_closed, auth, extension_instance_id, extension_key,
+    handshake_as, hello_as, spawn_hub,
+};
+use reqwest::Method;
+use surftap::{Hub, HubConfig, TargetSummary};
+
+#[tokio::test]
+async fn admin_api_requires_the_admin_key() {
+    let hub = spawn_hub(&[]).await;
+    let url = format!("http://{}/admin/api/targets", hub.addr);
+    let http = reqwest::Client::new();
+
+    assert_eq!(http.get(&url).send().await.unwrap().status(), 401);
+    for bad in ["Bearer AAAA", "Bearer not-base64!", "Basic abc"] {
+        let response = http
+            .get(&url)
+            .header("authorization", bad)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 401, "{bad}");
+    }
+    let ok = admin_request(&hub, Method::GET, "/targets", &[]).await;
+    assert_eq!(ok.status(), 200);
+}
+
+#[tokio::test]
+async fn admin_api_refuses_browser_requests() {
+    let hub = spawn_hub(&[]).await;
+    let response = admin_request(
+        &hub,
+        Method::POST,
+        "/pairing",
+        &[("origin", "http://localhost:47831")],
+    )
+    .await;
+    assert_eq!(response.status(), 403);
+    assert_eq!(
+        response.text().await.unwrap(),
+        "browser requests not allowed"
+    );
+}
+
+#[tokio::test]
+async fn admin_api_applies_the_host_allowlist() {
+    let hub = spawn_hub(&[]).await;
+    let response = admin_request(&hub, Method::GET, "/targets", &[("host", "evil.example")]).await;
+    assert_eq!(response.status(), 403);
+    assert_eq!(response.text().await.unwrap(), "host not allowed");
+}
+
+#[tokio::test]
+async fn targets_show_online_state_and_revoke_disconnects() {
+    let hub = spawn_hub(&[]).await;
+    let (mut socket, ready) = handshake_as(&hub, &extension_key()).await;
+    assert_eq!(ready["type"], "ready");
+
+    let targets: Vec<TargetSummary> = admin_request(&hub, Method::GET, "/targets", &[])
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        targets,
+        [TargetSummary {
+            instance_id: extension_instance_id(),
+            slug: "mac-mini/brave/main".to_owned(),
+            display_name: "Mac Mini".to_owned(),
+            aliases: vec!["mini".to_owned()],
+            online: true,
+        }]
+    );
+
+    let path = format!("/targets/{}", extension_instance_id());
+    assert_eq!(
+        admin_request(&hub, Method::DELETE, &path, &[])
+            .await
+            .status(),
+        204
+    );
+    assert_closed(&mut socket).await;
+    assert_eq!(
+        admin_request(&hub, Method::DELETE, &path, &[])
+            .await
+            .status(),
+        404
+    );
+    let (_s, reply) = handshake_as(&hub, &extension_key()).await;
+    assert_eq!(reply["code"], "repair_needed");
+
+    let reloaded = Hub::load(HubConfig {
+        data_dir: hub.data_dir.path().to_owned(),
+        allowed_hosts: vec![],
+        public_url: "ws://127.0.0.1:1/ws".to_owned(),
+    })
+    .unwrap();
+    assert!(reloaded.extensions().is_empty());
+}
+
+#[tokio::test]
+async fn decisions_without_a_pending_request_conflict() {
+    let hub = spawn_hub(&[]).await;
+    for path in ["/pairing/1/approve", "/pairing/1/reject"] {
+        assert_eq!(
+            admin_request(&hub, Method::POST, path, &[]).await.status(),
+            409,
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn cli_lists_and_revokes_targets() {
+    let hub = spawn_hub(&[]).await;
+    let client = admin_client(&hub);
+
+    let mut out = Vec::new();
+    surftap::client::list_targets(&client, &mut out)
+        .await
+        .unwrap();
+    let listing = String::from_utf8(out).unwrap();
+    assert!(
+        listing.contains(&extension_instance_id()) && listing.contains("offline"),
+        "{listing}"
+    );
+    assert!(listing.contains("mac-mini/brave/main"), "{listing}");
+
+    let mut out = Vec::new();
+    surftap::client::revoke_target(&client, &extension_instance_id(), &mut out)
+        .await
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        format!("Revoked {}.\n", extension_instance_id())
+    );
+
+    let err = surftap::client::revoke_target(&client, &extension_instance_id(), &mut Vec::new())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("no paired target"), "{err}");
+    let err = surftap::client::revoke_target(&client, "../pairing", &mut Vec::new())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("not an instance ID"), "{err}");
+
+    let mut out = Vec::new();
+    surftap::client::list_targets(&client, &mut out)
+        .await
+        .unwrap();
+    assert!(
+        String::from_utf8(out)
+            .unwrap()
+            .contains("No paired targets"),
+        "empty listing"
+    );
+}
+
+#[tokio::test]
+async fn cli_reports_an_unreachable_hub() {
+    let hub = spawn_hub(&[]).await;
+    let client =
+        surftap::client::AdminClient::from_data_dir("http://127.0.0.1:9", hub.data_dir.path())
+            .unwrap();
+    let err = surftap::client::list_targets(&client, &mut Vec::new())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("cannot reach the hub"), "{err}");
+
+    let empty = common::private_tempdir();
+    let err = surftap::client::AdminClient::from_data_dir("http://127.0.0.1:9", empty.path())
+        .err()
+        .expect("no admin key");
+    assert!(err.to_string().contains("admin key"), "{err}");
+}
+
+#[tokio::test]
+async fn cli_only_talks_to_a_loopback_hub() {
+    let hub = spawn_hub(&[]).await;
+    for url in [
+        "http://192.0.2.1:47831",
+        "https://127.0.0.1:47831",
+        "http://example.com",
+    ] {
+        let err = surftap::client::AdminClient::from_data_dir(url, hub.data_dir.path())
+            .err()
+            .unwrap_or_else(|| panic!("{url} accepted"));
+        assert!(err.to_string().contains("loopback"), "{url}: {err}");
+    }
+    surftap::client::AdminClient::from_data_dir("http://localhost:47831", hub.data_dir.path())
+        .unwrap();
+}
+
+#[tokio::test]
+async fn revoking_during_a_handshake_refuses_it() {
+    let hub = spawn_hub(&[]).await;
+    let (mut socket, ack) = hello_as(&hub, &extension_key()).await;
+    assert_eq!(ack["type"], "hello_ack", "{ack}");
+    let path = format!("/targets/{}", extension_instance_id());
+    assert_eq!(
+        admin_request(&hub, Method::DELETE, &path, &[])
+            .await
+            .status(),
+        204
+    );
+    let reply = auth(&mut socket, &extension_key(), &ack).await;
+    assert_eq!(reply["code"], "repair_needed", "{reply}");
+    assert!(!hub.hub.is_online(&extension_instance_id()));
+}

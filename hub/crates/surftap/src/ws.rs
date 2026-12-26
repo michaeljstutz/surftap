@@ -14,14 +14,14 @@ use surftap_protocol::{
 use tokio::sync::oneshot;
 use tracing::{debug, info};
 
-use crate::Hub;
 use crate::filter::websocket_origin_allowed;
+use crate::{Hub, pairing};
 
 /// Each handshake step must arrive within this window.
 pub const HANDSHAKE_STEP_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Only handshake messages exist so far, and they are sent before the peer is
-/// authenticated; larger messages are rejected by the WebSocket layer before
+/// Only handshake and pairing messages exist so far, and they are sent before
+/// the peer is authenticated; larger messages are rejected by the WebSocket layer before
 /// they are buffered.
 const MAX_MESSAGE_BYTES: usize = 64 << 10;
 
@@ -40,22 +40,42 @@ pub async fn upgrade(
         .on_upgrade(move |socket| connection(hub, socket))
 }
 
-struct HandshakeError {
+pub(crate) struct HandshakeError {
     code: ErrorCode,
     message: &'static str,
 }
 
 impl HandshakeError {
-    fn new(code: ErrorCode, message: &'static str) -> Self {
+    pub(crate) fn new(code: ErrorCode, message: &'static str) -> Self {
         Self { code, message }
     }
 }
 
 async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
-    let (instance_id, connection_id, mut replaced) = match handshake(&hub, &mut socket).await {
-        Ok(registered) => registered,
+    let outcome = match recv(&mut socket).await {
+        Ok(message @ ExtensionMessage::Hello { .. }) => {
+            handshake(&hub, &mut socket, message).await.map(Some)
+        }
+        Ok(message @ ExtensionMessage::PairHello { .. }) => {
+            pairing::pair(&hub, &mut socket, message)
+                .await
+                .map(|()| None)
+        }
+        Ok(_) => Err(HandshakeError::new(
+            ErrorCode::InvalidMessage,
+            "expected hello or pair_hello",
+        )),
+        Err(err) => Err(err),
+    };
+    let (instance_id, connection_id, mut replaced) = match outcome {
+        Ok(Some(registered)) => registered,
+        // Paired: the extension reconnects with the normal handshake.
+        Ok(None) => {
+            let _ = socket.send(Message::Close(None)).await;
+            return;
+        }
         Err(err) => {
-            debug!(code = ?err.code, message = err.message, "handshake rejected");
+            debug!(code = ?err.code, message = err.message, "connection rejected");
             let _ = send(
                 &mut socket,
                 &HubMessage::Error {
@@ -96,18 +116,16 @@ async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
 async fn handshake(
     hub: &Hub,
     socket: &mut WebSocket,
+    hello: ExtensionMessage,
 ) -> Result<(String, u64, oneshot::Receiver<()>), HandshakeError> {
     let ExtensionMessage::Hello {
         protocol_version,
         instance_id,
         ext_nonce,
         meta: _,
-    } = recv(socket).await?
+    } = hello
     else {
-        return Err(HandshakeError::new(
-            ErrorCode::InvalidMessage,
-            "expected hello",
-        ));
+        unreachable!("dispatched on hello");
     };
     if protocol_version != PROTOCOL_VERSION {
         return Err(HandshakeError::new(
@@ -118,7 +136,7 @@ async fn handshake(
     let ext_nonce = decode_fixed::<32>(&ext_nonce).ok_or_else(|| {
         HandshakeError::new(ErrorCode::InvalidMessage, "extNonce must be 32 bytes")
     })?;
-    let extension = hub.extensions.get(&instance_id).ok_or_else(|| {
+    let extension = hub.extension(&instance_id).ok_or_else(|| {
         HandshakeError::new(ErrorCode::RepairNeeded, "unknown instance; pair again")
     })?;
 
@@ -159,7 +177,11 @@ async fn handshake(
     // Register before `ready` so the order in which connections become
     // visible to the extension is the order in which they replace each other.
     let connection_id = NEXT_CONNECTION_ID.fetch_add(1, Ordering::Relaxed);
-    let replaced = hub.register(&instance_id, connection_id);
+    let replaced = hub
+        .register_trusted(&instance_id, &extension.public_key, connection_id)
+        .ok_or_else(|| {
+            HandshakeError::new(ErrorCode::RepairNeeded, "instance was revoked; pair again")
+        })?;
     let ready = HubMessage::Ready {
         target_key: extension.slug(),
     };
@@ -170,7 +192,7 @@ async fn handshake(
     Ok((instance_id, connection_id, replaced))
 }
 
-async fn recv(socket: &mut WebSocket) -> Result<ExtensionMessage, HandshakeError> {
+pub(crate) async fn recv(socket: &mut WebSocket) -> Result<ExtensionMessage, HandshakeError> {
     let message = tokio::time::timeout(HANDSHAKE_STEP_TIMEOUT, socket.recv())
         .await
         .map_err(|_| HandshakeError::new(ErrorCode::Timeout, "handshake timed out"))?;
@@ -184,7 +206,10 @@ async fn recv(socket: &mut WebSocket) -> Result<ExtensionMessage, HandshakeError
     }
 }
 
-async fn send(socket: &mut WebSocket, message: &HubMessage) -> Result<(), HandshakeError> {
+pub(crate) async fn send(
+    socket: &mut WebSocket,
+    message: &HubMessage,
+) -> Result<(), HandshakeError> {
     let text = serde_json::to_string(message).expect("hub messages always serialize");
     socket
         .send(Message::Text(text.into()))
@@ -192,7 +217,7 @@ async fn send(socket: &mut WebSocket, message: &HubMessage) -> Result<(), Handsh
         .map_err(|_| HandshakeError::new(ErrorCode::InvalidMessage, "connection closed"))
 }
 
-fn decode_fixed<const N: usize>(text: &str) -> Option<[u8; N]> {
+pub(crate) fn decode_fixed<const N: usize>(text: &str) -> Option<[u8; N]> {
     BASE64URL_NOPAD
         .decode(text.as_bytes())
         .ok()?
