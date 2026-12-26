@@ -1,0 +1,112 @@
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// Version carried in `hello` and `hello_ack`. Additive optional fields do not
+/// bump it; breaking changes do.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Domain-separation labels; the hub and extension sign different transcripts.
+pub const HUB_SIG_LABEL: &str = "surftap-hub-v1";
+pub const EXT_SIG_LABEL: &str = "surftap-ext-v1";
+
+/// Messages the extension sends. The hub tolerates unknown fields here so a
+/// newer extension can add optional fields without a version bump.
+///
+/// Nonces, public keys, and signatures are base64url without padding.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+pub enum ExtensionMessage {
+    Hello {
+        protocol_version: u32,
+        instance_id: String,
+        ext_nonce: String,
+        meta: ExtensionMeta,
+    },
+    Auth {
+        ext_sig: String,
+    },
+}
+
+/// Self-reported and informational only; never grants access.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtensionMeta {
+    pub extension_version: String,
+    pub browser: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile_label: Option<String>,
+}
+
+/// Messages the hub sends. The extension rejects unknown fields.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum HubMessage {
+    HelloAck {
+        protocol_version: u32,
+        hub_id: String,
+        hub_version: String,
+        hub_nonce: String,
+        hub_sig: String,
+    },
+    Ready {
+        target_key: String,
+    },
+    Error {
+        code: ErrorCode,
+        message: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ErrorCode {
+    UnsupportedVersion,
+    RepairNeeded,
+    AuthFailed,
+    InvalidMessage,
+}
+
+/// Bytes the hub signs in `hello_ack`.
+pub fn hub_transcript(ext_nonce: &[u8], hub_nonce: &[u8], instance_id: &str) -> Vec<u8> {
+    transcript(&[
+        HUB_SIG_LABEL.as_bytes(),
+        ext_nonce,
+        hub_nonce,
+        instance_id.as_bytes(),
+    ])
+}
+
+/// Bytes the extension signs in `auth`.
+pub fn ext_transcript(ext_nonce: &[u8], hub_nonce: &[u8], hub_id: &str) -> Vec<u8> {
+    transcript(&[
+        EXT_SIG_LABEL.as_bytes(),
+        ext_nonce,
+        hub_nonce,
+        hub_id.as_bytes(),
+    ])
+}
+
+/// Each field is prefixed with its length as a big-endian u32, so no field
+/// boundary is ambiguous.
+fn transcript(fields: &[&[u8]]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(fields.iter().map(|f| 4 + f.len()).sum());
+    for field in fields {
+        let len = u32::try_from(field.len()).expect("transcript field exceeds u32::MAX bytes");
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(field);
+    }
+    out
+}

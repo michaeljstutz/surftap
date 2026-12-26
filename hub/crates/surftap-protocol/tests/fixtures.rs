@@ -1,8 +1,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 use surftap_protocol::{
-    AccessMode, BookmarkKind, BookmarkNode, RootRole, TargetIdentity, UnlockDuration,
-    normalize_target_key,
+    BookmarkKind, BookmarkNode, RootRole, TargetIdentity, UnlockDuration, normalize_target_key,
 };
 
 const TARGET_ROUTING: &str = include_str!("../../../../protocol/fixtures/target-routing.json");
@@ -51,7 +50,6 @@ fn sample_target_round_trips() {
     let fixture: RoutingFixture = serde_json::from_str(TARGET_ROUTING).unwrap();
 
     assert_eq!(fixture.sample_target.slug, "mac-mini/brave/main");
-    assert_eq!(fixture.sample_target.access_mode, AccessMode::Manual);
     assert_eq!(
         serde_json::to_value(&fixture.sample_target).unwrap(),
         raw["sampleTarget"]

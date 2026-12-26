@@ -12,7 +12,11 @@ readme.workspace = true
 description = "SurfTap wire-protocol types shared by the hub and its clients."
 
 [dependencies]
+data-encoding = "2.11"
+schemars = "1.2"
 serde.workspace = true
+sha2 = "0.11"
 
 [dev-dependencies]
+ed25519-dalek = "3.0"
 serde_json.workspace = true

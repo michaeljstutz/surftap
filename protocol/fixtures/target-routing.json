@@ -50,7 +50,7 @@
     }
   ],
   "sampleTarget": {
-    "instanceId": "0195f2c0-7a1b-7d2e-9f40-0a1b2c3d4e5f",
+    "instanceId": "tgt_tmytbxs5paag4gwq",
     "machine": "mac-mini",
     "browser": "brave",
     "profile": "main",
@@ -61,7 +61,6 @@
       "macmini",
       "mini"
     ],
-    "accessMode": "manual",
     "capabilities": [
       "bookmarks"
     ]

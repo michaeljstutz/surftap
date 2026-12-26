@@ -1,37 +1,19 @@
-export type RootRole = 'bar' | 'other' | 'menu' | 'mobile';
+// Wire types and validators are generated from the Rust protocol crate; see
+// `mise run protocol:generate`.
+import type { UnlockDuration } from './generated/protocol';
 
-export type BookmarkKind = 'bookmark' | 'folder' | 'separator';
+export type * from './generated/protocol';
+export * as validate from './generated/validators.js';
 
-export interface BookmarkNode {
-  id: string;
-  parentId: string | null;
-  index: number;
-  kind: BookmarkKind;
-  title: string;
-  url?: string;
-  role?: RootRole;
-  path: string;
-  dateAdded?: string;
-  childCount?: number;
-  children?: BookmarkNode[];
-}
+export const PROTOCOL_VERSION = 1;
 
-export type AccessMode = 'off' | 'manual' | 'pre-accept' | 'auto-accept';
-
-export const UNLOCK_DURATIONS = ['1m', '5m', '10m', '30m', '1h'] as const;
-export type UnlockDuration = (typeof UNLOCK_DURATIONS)[number];
-
-export interface TargetIdentity {
-  instanceId: string;
-  machine: string;
-  browser: string;
-  profile: string;
-  slug: string;
-  displayName: string;
-  aliases: string[];
-  accessMode: AccessMode;
-  capabilities: string[];
-}
+export const UNLOCK_DURATIONS = [
+  '1m',
+  '5m',
+  '10m',
+  '30m',
+  '1h',
+] as const satisfies readonly UnlockDuration[];
 
 /**
  * Removes ASCII whitespace, `-`, and `_`, then lowercases ASCII letters.

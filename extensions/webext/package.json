@@ -9,11 +9,14 @@
     "dev:firefox": "wxt -b firefox --mv3",
     "build": "wxt build",
     "build:firefox": "wxt build -b firefox --mv3",
+    "generate": "node scripts/generate-protocol.ts",
     "check": "vp check",
     "test": "vp test run"
   },
   "devDependencies": {
     "@types/node": "~26.6.0",
+    "ajv": "~8.20.0",
+    "json-schema-to-typescript": "~16.0.0",
     "typescript": "~5.8.0",
     "vite-plus": "~1.11.1",
     "wxt": "~0.20.0"

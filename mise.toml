@@ -89,6 +89,15 @@ run = [
     { task = "webext:build" },
 ]
 
+# Protocol (Rust types are canonical; tests in both languages fail on drift)
+
+[tasks."protocol:generate"]
+description = "Regenerate protocol/schema and the extension's generated types and validators"
+run = [
+    "cd hub && SURFTAP_UPDATE_SCHEMA=1 cargo test --locked -p surftap-protocol --test schema",
+    "cd extensions/webext && pnpm generate",
+]
+
 # Repository
 
 [tasks.workflow-lint]
