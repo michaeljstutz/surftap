@@ -17,14 +17,17 @@ response within roughly a week.
 
 ## Current state
 
-The hub serves an unauthenticated `GET /healthz` (service name and version)
-and an extension WebSocket at `/ws`. `/ws` applies the connection filtering
-and mutual Ed25519 handshake described below, but pairing, MCP, and admin
-access are not implemented yet, so no extension can be paired through
-supported tooling and the extension does not connect yet. Do not expose the
-hub beyond loopback until the remaining controls below are implemented.
+The hub serves an unauthenticated `GET /healthz` (service name and version),
+an extension WebSocket at `/ws`, and an admin API at `/admin/api`. `/ws`
+applies the connection filtering, mutual Ed25519 handshake, and pairing
+described below. The admin API serves the `surftap pair` and `surftap targets`
+CLI commands: it accepts only loopback clients presenting the local admin key
+and refuses any request carrying an `Origin` header. MCP and the admin web UI
+are not implemented yet, and the extension does not pair or connect yet. Do
+not expose the hub beyond loopback until the remaining controls below are
+implemented.
 
-The hub refuses to start unless its data dir, `hub.key`, and `state.json` are
+The hub refuses to start unless its data dir, both keys, and `state.json` are
 owned by the user running it and private (see the README). It trusts the
 directories above the data dir: anyone who can rename an ancestor can swap in
 another hub-owned data dir, such as an old backup with revoked pairings. Keep
