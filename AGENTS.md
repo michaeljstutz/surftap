@@ -69,8 +69,8 @@ Don't mutate state outside the working tree without being told to.
 ## Invariants
 - **Permissions stay minimal:** `extensions/webext` requests only `bookmarks`, `storage`, `alarms`, and `notifications` in `0.1.0`. Future capabilities go behind MV3 `optional_permissions`.
 - **No remote code execution:** incoming MCP calls dispatch only into a static, bundled, schema-validated handler table inside the extension.
-- **Strict lease enforcement:** timed unlock leases persist `unlockExpiresAt` in `storage.local` and check `Date.now() < unlockExpiresAt` immediately before every tool call executes.
-- **Cross-language protocol parity:** changes to wire types, target normalization, or bookmark schemas update `protocol/fixtures/` and pass both `hub:test` and `webext:test`.
+- **Strict lease enforcement:** unlock windows persist `unlockStartedAt` and `unlockExpiresAt` in `storage.local` and check `unlockStartedAt <= Date.now() < unlockExpiresAt` immediately before every tool call executes; a clock that moved before `unlockStartedAt` closes the window.
+- **Cross-language protocol parity:** Rust types in `surftap-protocol` are canonical. After changing wire types, run `mise run protocol:generate` (never edit `protocol/schema/` or `extensions/webext/src/generated/` by hand), update `protocol/fixtures/`, and pass both `hub:test` and `webext:test`.
 - **Health check contract:** keep `GET /healthz` returning HTTP 200 JSON with `{"status":"ok",...}`; Docker `HEALTHCHECK` depends on it.
 - **Tests bind their own `TcpListener`** and pass it to `serve_with_shutdown`. Never call `shutdown_signal()` from tests (process-wide handlers); use the subprocess pattern in `hub/crates/surftap/tests/cli.rs` for signal paths.
 
