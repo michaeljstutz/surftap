@@ -1,0 +1,288 @@
+use std::collections::HashMap;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use data_encoding::BASE64URL_NOPAD;
+use ed25519_dalek::{SigningKey, VerifyingKey};
+use serde::Deserialize;
+use surftap_protocol::{hub_id, instance_id};
+
+const HUB_KEY_FILE: &str = "hub.key";
+const STATE_FILE: &str = "state.json";
+
+/// `SURFTAP_DATA_DIR` (via the CLI), else `$XDG_DATA_HOME/surftap`, else
+/// `~/.local/share/surftap`.
+pub fn default_data_dir() -> Option<PathBuf> {
+    if let Some(xdg) = std::env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()) {
+        return Some(PathBuf::from(xdg).join("surftap"));
+    }
+    std::env::var_os("HOME")
+        .filter(|v| !v.is_empty())
+        .map(|home| PathBuf::from(home).join(".local/share/surftap"))
+}
+
+pub struct HubIdentity {
+    pub key: SigningKey,
+    pub hub_id: String,
+}
+
+/// Creates the data dir (0700) if needed and returns its resolved path. The
+/// configured path may be a symlink the operator chose; the resolved
+/// directory must be owned by this user and not writable by others.
+pub fn resolve_data_dir(data_dir: &Path) -> io::Result<PathBuf> {
+    create_private_dir(data_dir)?;
+    let resolved = fs::canonicalize(data_dir)?;
+    check_private(&resolved, &fs::metadata(&resolved)?, 0o022)?;
+    Ok(resolved)
+}
+
+/// Loads the hub key from a resolved data dir, creating a new key (0600) on
+/// first start. A key other users could read is rejected rather than trusted.
+pub fn load_or_create_identity(data_dir: &Path) -> io::Result<HubIdentity> {
+    let path = data_dir.join(HUB_KEY_FILE);
+    let seed: [u8; 32] = match read_private(&path, 0o077) {
+        Ok(bytes) => bytes
+            .try_into()
+            .map_err(|_| invalid_data(format!("{} must be exactly 32 bytes", path.display())))?,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            let mut seed = [0u8; 32];
+            getrandom::fill(&mut seed).map_err(io::Error::other)?;
+            write_private_file(&path, &seed)?;
+            seed
+        }
+        Err(err) => return Err(err),
+    };
+    let key = SigningKey::from_bytes(&seed);
+    let hub_id = hub_id(&key.verifying_key().to_bytes());
+    Ok(HubIdentity { key, hub_id })
+}
+
+/// A browser extension that completed pairing.
+#[derive(Debug, Clone)]
+pub struct PairedExtension {
+    pub instance_id: String,
+    pub public_key: VerifyingKey,
+    pub machine: String,
+    pub browser: String,
+    pub profile: String,
+    pub display_name: String,
+    pub aliases: Vec<String>,
+}
+
+impl PairedExtension {
+    pub fn slug(&self) -> String {
+        format!("{}/{}/{}", self.machine, self.browser, self.profile)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct StateFile {
+    #[serde(default)]
+    extensions: Vec<ExtensionRecord>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ExtensionRecord {
+    instance_id: String,
+    public_key: String,
+    machine: String,
+    browser: String,
+    profile: String,
+    display_name: String,
+    #[serde(default)]
+    aliases: Vec<String>,
+}
+
+/// Reads paired extensions from `state.json`; a missing file means none are
+/// paired. Every record's `instanceId` must derive from its public key.
+pub fn load_paired_extensions(data_dir: &Path) -> io::Result<HashMap<String, PairedExtension>> {
+    let path = data_dir.join(STATE_FILE);
+    let raw = match read_private(&path, 0o022) {
+        Ok(raw) => String::from_utf8(raw)
+            .map_err(|_| invalid_data(format!("{}: not UTF-8", path.display())))?,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(HashMap::new()),
+        Err(err) => return Err(err),
+    };
+    let state: StateFile = serde_json::from_str(&raw)
+        .map_err(|err| invalid_data(format!("{}: {err}", path.display())))?;
+
+    let mut extensions = HashMap::new();
+    for record in state.extensions {
+        let public_key = decode_public_key(&record.public_key).ok_or_else(|| {
+            invalid_data(format!(
+                "{}: invalid public key for {}",
+                path.display(),
+                record.instance_id
+            ))
+        })?;
+        if instance_id(&public_key.to_bytes()) != record.instance_id {
+            return Err(invalid_data(format!(
+                "{}: instanceId {} does not match its public key",
+                path.display(),
+                record.instance_id
+            )));
+        }
+        let extension = PairedExtension {
+            instance_id: record.instance_id,
+            public_key,
+            machine: record.machine,
+            browser: record.browser,
+            profile: record.profile,
+            display_name: record.display_name,
+            aliases: record.aliases,
+        };
+        if extensions
+            .insert(extension.instance_id.clone(), extension)
+            .is_some()
+        {
+            return Err(invalid_data(format!(
+                "{}: duplicate instanceId",
+                path.display()
+            )));
+        }
+    }
+    Ok(extensions)
+}
+
+fn decode_public_key(text: &str) -> Option<VerifyingKey> {
+    let bytes: [u8; 32] = BASE64URL_NOPAD
+        .decode(text.as_bytes())
+        .ok()?
+        .try_into()
+        .ok()?;
+    VerifyingKey::from_bytes(&bytes).ok()
+}
+
+fn invalid_data(message: String) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+/// Reads a file that must be a regular file owned by this user with none of
+/// the `forbidden` mode bits. It is opened without following symlinks and
+/// checked through the open descriptor, so the checked file is the one read.
+fn read_private(path: &Path, forbidden: u32) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // O_NONBLOCK so a FIFO cannot block startup before the type check.
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut file = options.open(path).map_err(|err| {
+        #[cfg(unix)]
+        if err.raw_os_error() == Some(libc::ELOOP) {
+            return permission_denied(format!("{} must not be a symlink", path.display()));
+        }
+        err
+    })?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(permission_denied(format!(
+            "{} must be a regular file",
+            path.display()
+        )));
+    }
+    check_private(path, &metadata, forbidden)?;
+    let mut contents = Vec::new();
+    file.read_to_end(&mut contents)?;
+    Ok(contents)
+}
+
+#[cfg(unix)]
+fn check_private(path: &Path, metadata: &fs::Metadata, forbidden: u32) -> io::Result<()> {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    check_mode_and_owner(path, metadata, forbidden, unsafe { libc::geteuid() })
+}
+
+#[cfg(not(unix))]
+fn check_private(_path: &Path, _metadata: &fs::Metadata, _forbidden: u32) -> io::Result<()> {
+    Ok(())
+}
+
+#[cfg(unix)]
+fn check_mode_and_owner(
+    path: &Path,
+    metadata: &fs::Metadata,
+    forbidden: u32,
+    euid: u32,
+) -> io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    if metadata.uid() != euid {
+        return Err(permission_denied(format!(
+            "{} must be owned by the user running the hub",
+            path.display()
+        )));
+    }
+    if metadata.mode() & forbidden != 0 {
+        return Err(permission_denied(format!(
+            "{} is accessible to other users; run chmod go-rwx on it",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn permission_denied(message: String) -> io::Error {
+    io::Error::new(io::ErrorKind::PermissionDenied, message)
+}
+
+#[cfg(unix)]
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)
+}
+
+#[cfg(not(unix))]
+fn create_private_dir(path: &Path) -> io::Result<()> {
+    fs::create_dir_all(path)
+}
+
+/// `create_new` so a concurrent first start cannot silently replace a key.
+fn write_private_file(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    file.write_all(contents)?;
+    file.sync_all()
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::MetadataExt;
+
+    #[test]
+    fn rejects_a_fifo_without_blocking() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.json");
+        let c_path = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: c_path is a valid NUL-terminated path.
+        assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+        let err = read_private(&path, 0o022).expect_err("FIFO must be rejected");
+        assert!(err.to_string().contains("regular file"), "{err}");
+    }
+
+    #[test]
+    fn rejects_paths_owned_by_another_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let metadata = fs::metadata(dir.path()).unwrap();
+        let err = check_mode_and_owner(dir.path(), &metadata, 0, metadata.uid() + 1)
+            .expect_err("foreign owner must be rejected");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+        assert!(err.to_string().contains("owned by"), "{err}");
+        check_mode_and_owner(dir.path(), &metadata, 0, metadata.uid()).unwrap();
+    }
+}

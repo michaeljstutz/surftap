@@ -14,12 +14,22 @@ description = "SurfTap hub: WebSocket and MCP server plus CLI for browser extens
 [dependencies]
 axum = { version = "0.8", features = ["ws"] }
 clap = { version = "4", features = ["derive", "env"] }
+data-encoding = "2.11"
+ed25519-dalek = "3.0"
+getrandom = "0.4"
 serde.workspace = true
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net"] }
+serde_json.workspace = true
+surftap-protocol = { version = "0.0.0", path = "../surftap-protocol" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "time"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
+futures-util = "0.3.34"
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
-serde_json.workspace = true
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "sync"] }
+tempfile = "3.27.0"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "sync", "test-util"] }
+tokio-tungstenite = "0.30.0"
+
+[target."cfg(unix)".dependencies]
+libc = "0.2.192"

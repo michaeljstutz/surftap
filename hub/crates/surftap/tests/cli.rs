@@ -39,8 +39,12 @@ fn serve_logs_to_stderr_and_stops_on_sigterm() {
     use std::sync::mpsc;
     use std::time::{Duration, Instant};
 
+    let root = tempfile::tempdir().expect("temp root");
+    // A fresh path, so serve creates it 0700 regardless of the umask.
+    let data_dir = root.path().join("data");
     let mut child = Command::new(BIN)
         .args(["serve", "--bind", "127.0.0.1:0"])
+        .env("SURFTAP_DATA_DIR", &data_dir)
         .env("RUST_LOG", "info")
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -81,6 +85,10 @@ fn serve_logs_to_stderr_and_stops_on_sigterm() {
         std::thread::sleep(Duration::from_millis(20));
     };
     assert!(status.success(), "serve did not exit cleanly: {status:?}");
+    assert!(
+        data_dir.join("hub.key").is_file(),
+        "serve did not create hub.key"
+    );
 
     let mut stdout = String::new();
     child
@@ -90,4 +98,44 @@ fn serve_logs_to_stderr_and_stops_on_sigterm() {
         .read_to_string(&mut stdout)
         .expect("read stdout");
     assert!(stdout.is_empty(), "serve wrote to stdout: {stdout}");
+}
+
+/// `serve` creates its identity before binding, so a bind failure still shows
+/// which data dir it resolved.
+fn data_dir_used_by_serve(env: &[(&str, &std::path::Path)]) -> bool {
+    let root = tempfile::tempdir().expect("temp root");
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").expect("occupy a port");
+    let addr = occupied.local_addr().unwrap().to_string();
+    let mut command = Command::new(BIN);
+    command
+        .args(["serve", "--bind", &addr])
+        .env_remove("SURFTAP_DATA_DIR")
+        .env_remove("XDG_DATA_HOME")
+        .env("HOME", root.path());
+    for (name, value) in env {
+        command.env(name, root.path().join(value));
+    }
+    let output = command.output().expect("spawn");
+    assert!(
+        !output.status.success(),
+        "bind to an occupied port must fail"
+    );
+    let expected = match env.first() {
+        Some((_, dir)) => root.path().join(dir).join("surftap"),
+        None => root.path().join(".local/share/surftap"),
+    };
+    expected.join("hub.key").is_file()
+}
+
+#[test]
+fn serve_defaults_data_dir_to_home() {
+    assert!(data_dir_used_by_serve(&[]));
+}
+
+#[test]
+fn serve_prefers_xdg_data_home() {
+    assert!(data_dir_used_by_serve(&[(
+        "XDG_DATA_HOME",
+        std::path::Path::new("xdg")
+    )]));
 }
