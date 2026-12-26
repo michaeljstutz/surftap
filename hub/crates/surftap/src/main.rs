@@ -59,6 +59,13 @@ enum Command {
         #[command(subcommand)]
         action: Option<TargetsAction>,
     },
+    /// Create, list, or revoke the named tokens MCP clients use.
+    Tokens {
+        #[command(flatten)]
+        admin: AdminArgs,
+        #[command(subcommand)]
+        action: Option<TokensAction>,
+    },
     /// Print a one-time sign-in link for the admin web UI.
     Admin {
         #[command(flatten)]
@@ -108,6 +115,16 @@ enum TargetsAction {
     Revoke { instance_id: String },
 }
 
+#[derive(Debug, Subcommand)]
+enum TokensAction {
+    /// List tokens (the default).
+    List,
+    /// Create a token and print it once.
+    Create { name: String },
+    /// Revoke a token; clients using it are refused from then on.
+    Revoke { name: String },
+}
+
 fn parse_ws_url(value: &str) -> Result<String, String> {
     let url = reqwest::Url::parse(value)
         .map_err(|err| format!("must be a ws:// or wss:// URL with a host ({err})"))?;
@@ -147,6 +164,7 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             let data_dir = data_dir
                 .or_else(surftap::default_data_dir)
                 .ok_or("no data dir: set SURFTAP_DATA_DIR or HOME")?;
+            let _lock = surftap::lock_data_dir(&data_dir)?;
             let hub = Arc::new(Hub::load(HubConfig {
                 data_dir: data_dir.clone(),
                 allowed_hosts,
@@ -185,6 +203,19 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 TargetsAction::List => client::list_targets(&client, &mut out).await?,
                 TargetsAction::Revoke { instance_id } => {
                     client::revoke_target(&client, &instance_id, &mut out).await?;
+                }
+            }
+        }
+        Command::Tokens { admin, action } => {
+            let client = admin.client()?;
+            let mut out = std::io::stdout();
+            match action.unwrap_or(TokensAction::List) {
+                TokensAction::List => client::list_tokens(&client, &mut out).await?,
+                TokensAction::Create { name } => {
+                    client::create_token(&client, &name, &mut out).await?;
+                }
+                TokensAction::Revoke { name } => {
+                    client::revoke_token(&client, &name, &mut out).await?;
                 }
             }
         }

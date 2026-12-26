@@ -54,9 +54,10 @@ docker compose up --build
 The hub listens on port `47831` inside the container (published on host
 loopback only) and exposes `GET /healthz` for health checks. `/data` is a
 named volume holding the hub's identity key (`hub.key`), the local admin key
-(`admin.key`), and paired-extension state; bookmark snapshots will live there
-too. Outside Docker the data dir defaults to `$XDG_DATA_HOME/surftap` or
-`~/.local/share/surftap` (`SURFTAP_DATA_DIR` overrides). The hub refuses to
+(`admin.key`), paired-extension state, and MCP token hashes; bookmark
+snapshots will live there too. Outside Docker the data dir defaults to
+`$XDG_DATA_HOME/surftap` or `~/.local/share/surftap` (`SURFTAP_DATA_DIR`
+overrides). Only one hub can serve from a data dir at a time. The hub refuses to
 start unless the data dir, its state, and both keys are owned by the user
 running it, nothing there is writable by others, and the keys are unreadable
 by others. Requests must use a loopback `Host`; add other hostnames, such as a
@@ -88,7 +89,7 @@ Tailscale, start the hub with `SURFTAP_PUBLIC_URL` (for example
 ## Admin web UI
 
 The hub serves a small admin UI at `/admin` for pairing browsers, renaming
-them, editing their aliases, and revoking them. There is no password: sign in
+them, editing their aliases, revoking them, and managing MCP tokens. There is no password: sign in
 with a one-time link printed on the hub's host.
 
 ```bash
@@ -99,6 +100,27 @@ surftap admin logout-all   # signs out every browser session
 The link points at the host and scheme from `SURFTAP_PUBLIC_URL` (`wss://`
 becomes `https://`), so set it before signing in from another machine.
 Sessions last 24 hours and end when the hub restarts.
+
+## Connecting an agent
+
+Agents reach the hub over Streamable HTTP at `/mcp`. Give each agent its own
+token, created on the hub's host (or in the admin UI):
+
+```bash
+surftap tokens create claude-code   # prints an stp_ token once
+surftap tokens                      # lists tokens and when each was last used
+surftap tokens revoke claude-code
+```
+
+Then point the agent at the hub with the token as a bearer credential, for
+example in Claude Code:
+
+```bash
+claude mcp add --transport http surftap http://127.0.0.1:47831/mcp \
+  --header "Authorization: Bearer stp_..."
+```
+
+Only `surftap_list_targets` is available so far; bookmark tools follow.
 
 ## Documentation
 

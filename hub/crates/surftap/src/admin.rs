@@ -11,6 +11,7 @@ use data_encoding::BASE64URL_NOPAD;
 use serde::{Deserialize, Serialize};
 
 use crate::Hub;
+use crate::tokens::{CreatedToken, TokenError, TokenSummary};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -101,6 +102,8 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
         .route("/targets/{instance_id}", delete(revoke))
         .route("/login-links", post(login_link))
         .route("/sessions", delete(logout_all))
+        .route("/tokens", get(tokens))
+        .route("/tokens/{name}", post(create_token).delete(revoke_token))
         .route_layer(middleware::from_fn_with_state(hub, require_admin))
 }
 
@@ -198,6 +201,35 @@ async fn revoke(State(hub): State<Arc<Hub>>, Path(instance_id): Path<String>) ->
         Err(err) => {
             tracing::error!(%err, "could not save state after revoke");
             (StatusCode::INTERNAL_SERVER_ERROR, "could not save state").into_response()
+        }
+    }
+}
+
+async fn tokens(State(hub): State<Arc<Hub>>) -> Json<Vec<TokenSummary>> {
+    Json(hub.tokens())
+}
+
+async fn create_token(State(hub): State<Arc<Hub>>, Path(name): Path<String>) -> Response {
+    match hub.create_token(&name) {
+        Ok(created) => (StatusCode::CREATED, Json::<CreatedToken>(created)).into_response(),
+        Err(TokenError::Invalid(reason)) => (StatusCode::BAD_REQUEST, reason).into_response(),
+        Err(TokenError::Taken) => {
+            (StatusCode::CONFLICT, "a token with that name exists").into_response()
+        }
+        Err(TokenError::Io(err)) => {
+            tracing::error!(%err, "could not save tokens");
+            (StatusCode::INTERNAL_SERVER_ERROR, "could not save tokens").into_response()
+        }
+    }
+}
+
+async fn revoke_token(State(hub): State<Arc<Hub>>, Path(name): Path<String>) -> Response {
+    match hub.revoke_token(&name) {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => (StatusCode::NOT_FOUND, "no such token").into_response(),
+        Err(err) => {
+            tracing::error!(%err, "could not save tokens");
+            (StatusCode::INTERNAL_SERVER_ERROR, "could not save tokens").into_response()
         }
     }
 }

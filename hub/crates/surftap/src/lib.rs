@@ -15,14 +15,20 @@ use tokio::sync::oneshot;
 mod admin;
 pub mod client;
 mod filter;
+mod mcp;
 mod pairing;
 mod store;
+mod tokens;
 mod web;
 mod ws;
 
 pub use admin::{LoginLink, PairingRequest, PairingStatus, StartedPairing, TargetSummary};
 pub use pairing::{APPROVAL_TIMEOUT, MAX_PAIRING_FAILURES, PAIRING_TTL};
-pub use store::{HubIdentity, PairedExtension, default_data_dir, open_data_dir, read_admin_key};
+pub use store::{
+    DataDirLock, HubIdentity, PairedExtension, default_data_dir, lock_data_dir, open_data_dir,
+    read_admin_key,
+};
+pub use tokens::{CreatedToken, TOKEN_PREFIX, TokenError, TokenSummary};
 pub use web::{LOGIN_LINK_TTL, SESSION_TTL};
 pub use ws::HANDSHAKE_STEP_TIMEOUT;
 
@@ -48,6 +54,7 @@ pub struct Hub {
     last_seen: Mutex<HashMap<String, SystemTime>>,
     pairing: Mutex<pairing::Pairing>,
     sessions: Mutex<web::Sessions>,
+    tokens: Mutex<Vec<store::StoredToken>>,
 }
 
 struct OnlineConnection {
@@ -92,6 +99,7 @@ impl Hub {
         let identity = store::load_or_create_identity(&data_dir)?;
         let admin_key = store::load_or_create_admin_key(&data_dir)?;
         let extensions = store::load_paired_extensions(&data_dir)?;
+        let tokens = store::load_tokens(&data_dir)?;
         Ok(Self {
             identity,
             data_dir,
@@ -108,6 +116,7 @@ impl Hub {
             last_seen: Mutex::new(HashMap::new()),
             pairing: Mutex::new(pairing::Pairing::default()),
             sessions: Mutex::new(web::Sessions::default()),
+            tokens: Mutex::new(tokens),
         })
     }
 
@@ -337,6 +346,7 @@ pub fn build_router(hub: Arc<Hub>) -> Router {
     let protected = Router::new()
         .route("/ws", get(ws::upgrade))
         .nest("/admin/api", admin::router(hub.clone()))
+        .merge(mcp::router(hub.clone()))
         .merge(web::router(hub.clone()))
         .route_layer(middleware::from_fn_with_state(
             hub.clone(),
@@ -421,6 +431,7 @@ mod tests {
             last_seen: Mutex::new(HashMap::new()),
             pairing: Mutex::new(pairing::Pairing::default()),
             sessions: Mutex::new(web::Sessions::default()),
+            tokens: Mutex::new(Vec::new()),
         }
     }
 

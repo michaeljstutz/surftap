@@ -1,5 +1,5 @@
-//! CLI side of the admin API: `surftap pair`, `surftap targets`, and
-//! `surftap admin`.
+//! CLI side of the admin API: `surftap pair`, `surftap targets`,
+//! `surftap tokens`, and `surftap admin`.
 
 use std::io::{self, BufRead, Write};
 use std::path::Path;
@@ -10,6 +10,7 @@ use reqwest::{Method, StatusCode};
 
 use crate::admin::{LoginLink, PairingRequest, PairingStatus, StartedPairing, TargetSummary};
 use crate::store::{open_data_dir, read_admin_key};
+use crate::tokens::{CreatedToken, TokenSummary, valid_token_name};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -268,4 +269,107 @@ pub async fn logout_all(client: &AdminClient, out: &mut impl Write) -> Result<()
     }
     writeln!(out, "Signed out all admin UI sessions.")?;
     Ok(())
+}
+
+/// Creates a named MCP token and prints it once.
+pub async fn create_token(
+    client: &AdminClient,
+    name: &str,
+    out: &mut impl Write,
+) -> Result<(), Error> {
+    if !valid_token_name(name) {
+        return Err(format!(
+            "invalid token name {name:?}: use letters, digits, `.`, `_`, or `-`, starting with a letter or digit"
+        )
+        .into());
+    }
+    let response = client
+        .call(Method::POST, &format!("/tokens/{name}"))
+        .await?;
+    match response.status() {
+        StatusCode::CREATED => {
+            let created: CreatedToken = response.json().await?;
+            writeln!(
+                out,
+                "Created MCP token {}. Copy it now; it is not shown again:\n\n  {}",
+                created.name, created.token
+            )?;
+            Ok(())
+        }
+        StatusCode::CONFLICT => Err(format!("a token named {name} already exists").into()),
+        _ => Err(http_error(response).await),
+    }
+}
+
+pub async fn list_tokens(client: &AdminClient, out: &mut impl Write) -> Result<(), Error> {
+    let tokens: Vec<TokenSummary> = client.json(Method::GET, "/tokens").await?;
+    if tokens.is_empty() {
+        writeln!(
+            out,
+            "No MCP tokens. Run `surftap tokens create <name>` to add one."
+        )?;
+    }
+    for token in tokens {
+        let last_used = token.last_used_at.map_or_else(
+            || "never used".to_owned(),
+            |t| format!("last used {}", unix_time(t)),
+        );
+        writeln!(
+            out,
+            "{}  created {}  {last_used}",
+            token.name,
+            unix_time(token.created_at)
+        )?;
+    }
+    Ok(())
+}
+
+pub async fn revoke_token(
+    client: &AdminClient,
+    name: &str,
+    out: &mut impl Write,
+) -> Result<(), Error> {
+    if !valid_token_name(name) {
+        return Err(format!("no MCP token named {name:?}").into());
+    }
+    let response = client
+        .call(Method::DELETE, &format!("/tokens/{name}"))
+        .await?;
+    match response.status() {
+        StatusCode::NO_CONTENT => {
+            writeln!(out, "Revoked MCP token {name}.")?;
+            Ok(())
+        }
+        StatusCode::NOT_FOUND => Err(format!("no MCP token named {name}").into()),
+        _ => Err(http_error(response).await),
+    }
+}
+
+/// Unix seconds as UTC `YYYY-MM-DD HH:MM`.
+fn unix_time(secs: u64) -> String {
+    let days = secs / 86_400;
+    let (hour, minute) = (secs % 86_400 / 3600, secs % 3600 / 60);
+    // Civil-from-days (Howard Hinnant), valid for dates after 1970.
+    let z = days as i64 + 719_468;
+    let era = z / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unix_time;
+
+    #[test]
+    fn unix_time_formats_utc() {
+        assert_eq!(unix_time(0), "1970-01-01 00:00 UTC");
+        assert_eq!(unix_time(951_782_400), "2000-02-29 00:00 UTC");
+        assert_eq!(unix_time(1_798_243_260), "2026-12-26 00:01 UTC");
+    }
 }

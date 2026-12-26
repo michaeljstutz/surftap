@@ -748,3 +748,40 @@ async fn failed_saves_leave_targets_unchanged() {
     assert_eq!(target.display_name, "Mac Mini");
     assert_eq!(target.aliases, ["mini"]);
 }
+
+#[tokio::test]
+async fn mcp_tokens_from_the_web_ui() {
+    let hub = spawn_hub(&[]).await;
+    let browser = Browser::signed_in(&hub).await;
+    assert!(browser.page("/admin").await.contains("No MCP tokens yet."));
+
+    let created = browser
+        .post("/admin/tokens", &[("name", "claude-code")])
+        .await;
+    assert_eq!(created.status(), 201);
+    let page = created.text().await.unwrap();
+    let token = page
+        .split("<code class=\"secret\">")
+        .nth(1)
+        .and_then(|rest| rest.split("</code>").next())
+        .unwrap();
+    assert!(token.starts_with("stp_"), "{page}");
+    assert_eq!(hub.hub.tokens()[0].name, "claude-code");
+
+    // The secret is shown once; the dashboard lists only the name.
+    let dashboard = browser.page("/admin").await;
+    assert!(dashboard.contains("<code>claude-code</code>"));
+    assert!(dashboard.contains("never used"));
+    assert!(!dashboard.contains(token));
+
+    for (name, status) in [("claude-code", 409), ("bad name", 400)] {
+        let response = browser.post("/admin/tokens", &[("name", name)]).await;
+        assert_eq!(response.status(), status, "{name}");
+    }
+
+    let revoked = browser.post("/admin/tokens/claude-code/revoke", &[]).await;
+    assert_eq!(revoked.status(), 303);
+    assert!(hub.hub.tokens().is_empty());
+    let missing = browser.post("/admin/tokens/claude-code/revoke", &[]).await;
+    assert_eq!(missing.status(), 404);
+}

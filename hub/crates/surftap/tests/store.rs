@@ -123,6 +123,27 @@ fn rejects_two_instances_with_one_target_key() {
     );
 }
 
+#[test]
+fn rejects_malformed_or_duplicate_tokens() {
+    let hash = "A".repeat(43);
+    for tokens in [
+        r#"{"tokens":[{"name":"a","hash":"short","createdAt":0}]}"#.to_owned(),
+        format!(
+            r#"{{"tokens":[{{"name":"a","hash":"{hash}","createdAt":0}},{{"name":"a","hash":"{hash}","createdAt":0}}]}}"#
+        ),
+        r#"{"tokens":[],"extra":1}"#.to_owned(),
+    ] {
+        let dir = private_tempdir();
+        write_private(&dir.path().join("tokens.json"), tokens.as_bytes());
+        let err = load(dir.path()).err().expect("load must fail");
+        assert_eq!(
+            err.kind(),
+            std::io::ErrorKind::InvalidData,
+            "{tokens}: {err}"
+        );
+    }
+}
+
 #[cfg(unix)]
 mod permissions {
     use std::fs;
@@ -140,6 +161,15 @@ mod permissions {
     fn assert_denied(dir: &Path) {
         let err = load(dir).err().expect("load must fail");
         assert_eq!(err.kind(), ErrorKind::PermissionDenied, "{err}");
+    }
+
+    #[test]
+    fn rejects_tokens_other_users_can_read() {
+        let dir = private_tempdir();
+        let path = dir.path().join("tokens.json");
+        write_private(&path, br#"{"tokens":[]}"#);
+        chmod(&path, 0o640);
+        assert_denied(dir.path());
     }
 
     #[test]
