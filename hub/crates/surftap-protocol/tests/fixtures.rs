@@ -1,8 +1,8 @@
 use serde::Deserialize;
 use serde_json::Value;
 use surftap_protocol::{
-    BookmarkKind, BookmarkNode, Capabilities, ExtensionMessage, HubMessage, RootRole, SnapshotData,
-    TargetIdentity, UnlockDuration, normalize_target_key,
+    BookmarkKind, BookmarkNode, Capabilities, ExtensionMessage, HubMessage, MutationResult,
+    RootRole, SnapshotData, TargetIdentity, UnlockDuration, normalize_target_key,
 };
 
 const TARGET_ROUTING: &str = include_str!("../../../../protocol/fixtures/target-routing.json");
@@ -124,6 +124,8 @@ fn tool_call_messages_round_trip() {
         "status",
         "snapshotPart",
         "snapshotPartLast",
+        "mutationResult",
+        "notEmpty",
     ] {
         let message: ExtensionMessage = serde_json::from_value(raw[key].clone()).unwrap();
         assert_eq!(serde_json::to_value(&message).unwrap(), raw[key], "{key}");
@@ -133,6 +135,11 @@ fn tool_call_messages_round_trip() {
         let message: HubMessage = serde_json::from_value(raw[key].clone()).unwrap();
         assert_eq!(serde_json::to_value(&message).unwrap(), raw[key], "{key}");
     }
+
+    let mutation = &raw["mutationResult"]["result"];
+    let changed: MutationResult = serde_json::from_value(mutation.clone()).unwrap();
+    assert_eq!(changed.node.path, "/bar/Example docs");
+    assert_eq!(&serde_json::to_value(&changed).unwrap(), mutation);
 
     let data: SnapshotData = serde_json::from_value(raw["snapshotData"].clone()).unwrap();
     assert_eq!(serde_json::to_value(&data).unwrap(), raw["snapshotData"]);

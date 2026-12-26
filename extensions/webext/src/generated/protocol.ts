@@ -109,7 +109,11 @@ export type ToolErrorCode =
   | "expired"
   | "too_many_pending"
   | "not_found"
-  | "ambiguous_path";
+  | "ambiguous_path"
+  | "read_only"
+  | "not_empty"
+  | "snapshot_failed"
+  | "conflict";
 /**
  * Messages the hub sends. The extension rejects unknown fields.
  */
@@ -260,6 +264,34 @@ export interface Capabilities {
    */
   warnings?: string[];
 }
+/**
+ * `bookmarks_create` arguments, after the hub removes `target`.
+ */
+export interface CreateArgs {
+  /**
+   * Position among the folder's children; the end by default.
+   */
+  index?: number | null;
+  /**
+   * The folder to create it in.
+   */
+  parentId: string;
+  title: string;
+  /**
+   * An `http` or `https` URL for a bookmark; without it, a folder.
+   */
+  url?: string | null;
+}
+/**
+ * `bookmarks_delete` arguments, after the hub removes `target`.
+ */
+export interface DeleteArgs {
+  id: string;
+  /**
+   * Required to delete a folder that is not empty. Defaults to `false`.
+   */
+  recursive?: boolean | null;
+}
 export interface DuplicateGroup {
   nodes: BookmarkNode[];
   url: string;
@@ -342,6 +374,52 @@ export interface SnapshotResult {
   snapshotId: string;
 }
 /**
+ * `bookmarks_move` arguments, after the hub removes `target`. Give at least
+ * one of `parentId` and `index`.
+ */
+export interface MoveArgs {
+  id: string;
+  /**
+   * Its position in the destination once moved, counting from 0; the end
+   * by default.
+   */
+  index?: number | null;
+  /**
+   * The destination folder; the current one by default.
+   */
+  parentId?: string | null;
+}
+/**
+ * What `bookmarks_create`, `bookmarks_update`, `bookmarks_move`, and
+ * `bookmarks_delete` changed.
+ */
+export interface MutationResult {
+  node: BookmarkNode1;
+  /**
+   * The snapshot saved before the change, to restore from. Creates do not
+   * take one.
+   */
+  snapshotId?: string | null;
+}
+/**
+ * A bookmark, folder, or separator as tools return it. Like every
+ * extension message, unknown fields are tolerated.
+ */
+export interface BookmarkNode1 {
+  childCount?: number | null;
+  children?: BookmarkNode[] | null;
+  dateAdded?: string | null;
+  id: string;
+  index: number;
+  kind: BookmarkKind;
+  parentId?: string | null;
+  path: string;
+  role?: RootRole | null;
+  storage?: RootStorage | null;
+  title: string;
+  url?: string | null;
+}
+/**
  * Nodes from `bookmarks_get_tree`, `bookmarks_get_children`, and
  * `bookmarks_get`.
  */
@@ -419,4 +497,16 @@ export interface TargetIdentity {
   machine: string;
   profile: string;
   slug: string;
+}
+/**
+ * `bookmarks_update` arguments, after the hub removes `target`. Give at
+ * least one of `title` and `url`.
+ */
+export interface UpdateArgs {
+  id: string;
+  title?: string | null;
+  /**
+   * A new `http` or `https` URL; bookmarks only.
+   */
+  url?: string | null;
 }

@@ -284,6 +284,61 @@
         "delete"
       ]
     },
+    "CreateArgs": {
+      "description": "`bookmarks_create` arguments, after the hub removes `target`.",
+      "type": "object",
+      "properties": {
+        "index": {
+          "description": "Position among the folder's children; the end by default.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0
+        },
+        "parentId": {
+          "description": "The folder to create it in.",
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "description": "An `http` or `https` URL for a bookmark; without it, a folder.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "parentId",
+        "title"
+      ]
+    },
+    "DeleteArgs": {
+      "description": "`bookmarks_delete` arguments, after the hub removes `target`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "recursive": {
+          "description": "Required to delete a folder that is not empty. Defaults to `false`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ]
+    },
     "DuplicateGroup": {
       "type": "object",
       "properties": {
@@ -979,6 +1034,56 @@
         }
       ]
     },
+    "MoveArgs": {
+      "description": "`bookmarks_move` arguments, after the hub removes `target`. Give at least\none of `parentId` and `index`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "index": {
+          "description": "Its position in the destination once moved, counting from 0; the end\nby default.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0
+        },
+        "parentId": {
+          "description": "The destination folder; the current one by default.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id"
+      ]
+    },
+    "MutationResult": {
+      "description": "What `bookmarks_create`, `bookmarks_update`, `bookmarks_move`, and\n`bookmarks_delete` changed.",
+      "type": "object",
+      "properties": {
+        "node": {
+          "description": "The node after the change; for a delete, as it was before.",
+          "$ref": "#/$defs/BookmarkNode"
+        },
+        "snapshotId": {
+          "description": "The snapshot saved before the change, to restore from. Creates do not\ntake one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "node"
+      ]
+    },
     "NodesResult": {
       "description": "Nodes from `bookmarks_get_tree`, `bookmarks_get_children`, and\n`bookmarks_get`.",
       "type": "object",
@@ -1300,6 +1405,26 @@
           "description": "A path matches more than one folder; the message lists their IDs.",
           "type": "string",
           "const": "ambiguous_path"
+        },
+        {
+          "description": "The node is a root, or inside a root the browser does not let\nextensions change, such as managed bookmarks.",
+          "type": "string",
+          "const": "read_only"
+        },
+        {
+          "description": "The folder has children and `recursive` was not set; the message\ngives `childCount`.",
+          "type": "string",
+          "const": "not_empty"
+        },
+        {
+          "description": "The hub could not save the snapshot taken before a change, so nothing\nchanged.",
+          "type": "string",
+          "const": "snapshot_failed"
+        },
+        {
+          "description": "The bookmarks a change would remove changed while its snapshot was\nsaved, so nothing changed; read them again and retry.",
+          "type": "string",
+          "const": "conflict"
         }
       ]
     },
@@ -1331,6 +1456,32 @@
         "10m",
         "30m",
         "1h"
+      ]
+    },
+    "UpdateArgs": {
+      "description": "`bookmarks_update` arguments, after the hub removes `target`. Give at\nleast one of `title` and `url`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "url": {
+          "description": "A new `http` or `https` URL; bookmarks only.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id"
       ]
     }
   }

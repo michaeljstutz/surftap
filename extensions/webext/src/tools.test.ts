@@ -155,7 +155,9 @@ describe('dispatch with prompts', () => {
               throw new InvalidArgs('bad input');
             }
           },
-          run: async (args) => {
+          run: async (args, context) => {
+            // Passes only if an approved call's recheck counts the approval.
+            await context.recheck();
             runs.push(args);
             return 'read it';
           },

@@ -203,6 +203,72 @@ pub struct SnapshotResult {
     pub bookmark_count: u32,
 }
 
+/// `bookmarks_create` arguments, after the hub removes `target`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct CreateArgs {
+    /// The folder to create it in.
+    pub parent_id: String,
+    pub title: String,
+    /// An `http` or `https` URL for a bookmark; without it, a folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Position among the folder's children; the end by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<u32>,
+}
+
+/// `bookmarks_update` arguments, after the hub removes `target`. Give at
+/// least one of `title` and `url`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UpdateArgs {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// A new `http` or `https` URL; bookmarks only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// `bookmarks_move` arguments, after the hub removes `target`. Give at least
+/// one of `parentId` and `index`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MoveArgs {
+    pub id: String,
+    /// The destination folder; the current one by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+    /// Its position in the destination once moved, counting from 0; the end
+    /// by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<u32>,
+}
+
+/// `bookmarks_delete` arguments, after the hub removes `target`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DeleteArgs {
+    pub id: String,
+    /// Required to delete a folder that is not empty. Defaults to `false`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recursive: Option<bool>,
+}
+
+/// What `bookmarks_create`, `bookmarks_update`, `bookmarks_move`, and
+/// `bookmarks_delete` changed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct MutationResult {
+    /// The node after the change; for a delete, as it was before.
+    pub node: BookmarkNode,
+    /// The snapshot saved before the change, to restore from. Creates do not
+    /// take one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_id: Option<String>,
+}
+
 /// `bookmarks_search` matches, in tree order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SearchResult {
@@ -278,4 +344,16 @@ pub enum ToolErrorCode {
     NotFound,
     /// A path matches more than one folder; the message lists their IDs.
     AmbiguousPath,
+    /// The node is a root, or inside a root the browser does not let
+    /// extensions change, such as managed bookmarks.
+    ReadOnly,
+    /// The folder has children and `recursive` was not set; the message
+    /// gives `childCount`.
+    NotEmpty,
+    /// The hub could not save the snapshot taken before a change, so nothing
+    /// changed.
+    SnapshotFailed,
+    /// The bookmarks a change would remove changed while its snapshot was
+    /// saved, so nothing changed; read them again and retry.
+    Conflict,
 }

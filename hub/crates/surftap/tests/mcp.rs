@@ -171,11 +171,15 @@ async fn list_targets_ranks_matches_and_records_token_use() {
     assert_eq!(
         names,
         [
+            "bookmarks_create",
+            "bookmarks_delete",
             "bookmarks_export_snapshot",
             "bookmarks_get",
             "bookmarks_get_children",
             "bookmarks_get_tree",
+            "bookmarks_move",
             "bookmarks_search",
+            "bookmarks_update",
             "surftap_await_approval",
             "surftap_get_capabilities",
             "surftap_list_targets"
@@ -1066,6 +1070,87 @@ async fn export_snapshot_saves_what_the_browser_sends() {
             .to_string()
             .contains("no snapshot snap_nope")
     );
+}
+
+#[tokio::test]
+async fn mutations_forward_and_snapshot_under_their_own_name() {
+    let hub = spawn_hub(&[]).await;
+    let token = create_token(&hub, "agent").await;
+    let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
+    let request = tool_call(
+        &hub,
+        &token,
+        "bookmarks_update",
+        json!({"target": extension_instance_id(), "id": "5", "title": "New"}),
+    );
+    let extension = async {
+        let call = recv(&mut socket).await;
+        assert_eq!(call["args"], json!({"id": "5", "title": "New"}));
+        let id = call["callId"].clone();
+        let data = json!({"nodes": [node("5", "/bar/T")]}).to_string();
+        send(
+            &mut socket,
+            json!({"type": "snapshot_part", "callId": id, "data": data, "last": true}),
+        )
+        .await;
+        let saved = recv(&mut socket).await;
+        assert_eq!(saved["type"], "snapshot_saved", "{saved}");
+        let snapshot_id = saved["snapshot"]["snapshotId"].clone();
+        send(
+            &mut socket,
+            json!({"type": "call_result", "callId": id, "result": {
+                "node": node("5", "/bar/New"), "snapshotId": snapshot_id
+            }}),
+        )
+        .await;
+        snapshot_id
+    };
+    let (body, snapshot_id) = tokio::join!(request, extension);
+    let result = &body["result"]["structuredContent"];
+    assert_eq!(result["node"]["path"], "/bar/New", "{body}");
+    assert_eq!(result["snapshotId"], snapshot_id);
+
+    let mut out = Vec::new();
+    surftap::client::list_snapshots(&admin_client(&hub), None, &mut out)
+        .await
+        .unwrap();
+    let listed = String::from_utf8(out).unwrap();
+    assert!(
+        listed.contains("bookmarks_update  0 folders, 1 bookmarks"),
+        "{listed}"
+    );
+}
+
+#[tokio::test]
+async fn mutations_report_browser_refusals_and_check_results() {
+    let created = browser_tool(
+        "bookmarks_create",
+        json!({"parentId": "1", "title": "T", "url": "https://example.com/", "index": 0}),
+        json!({"parentId": "1", "title": "T", "url": "https://example.com/", "index": 0}),
+        json!({"type": "call_result", "result": {"node": node("9", "/bar/T")}}),
+    )
+    .await;
+    let result = &created["result"]["structuredContent"];
+    assert_eq!(result["node"]["id"], "9", "{created}");
+    assert!(result.get("snapshotId").is_none());
+
+    let moved = browser_tool(
+        "bookmarks_move",
+        json!({"id": "5", "parentId": "2"}),
+        json!({"id": "5", "parentId": "2"}),
+        json!({"type": "call_result", "result": {"moved": true}}),
+    )
+    .await;
+    assert_eq!(moved["error"]["data"]["code"], "invalid_result", "{moved}");
+
+    let refused = browser_tool(
+        "bookmarks_delete",
+        json!({"id": "6"}),
+        json!({"id": "6"}),
+        json!({"type": "call_error", "code": "not_empty", "message": "/bar/Dev has childCount 2"}),
+    )
+    .await;
+    assert_eq!(refused["error"]["data"]["code"], "not_empty", "{refused}");
 }
 
 #[tokio::test]

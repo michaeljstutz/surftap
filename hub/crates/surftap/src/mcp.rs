@@ -18,8 +18,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use surftap_protocol::{
-    Access, Capabilities, ExportSnapshotArgs, GetArgs, GetChildrenArgs, GetTreeArgs, NodesResult,
-    SearchArgs, SearchResult, SnapshotResult,
+    Access, Capabilities, CreateArgs, DeleteArgs, ExportSnapshotArgs, GetArgs, GetChildrenArgs,
+    GetTreeArgs, MoveArgs, MutationResult, NodesResult, SearchArgs, SearchResult, SnapshotResult,
+    UpdateArgs,
 };
 
 use crate::approvals::Waited;
@@ -292,6 +293,54 @@ impl McpServer {
     }
 
     #[tool(
+        description = "Create a bookmark in the folder `parentId`, or a folder when `url` is omitted, at `index` (the end by default). URLs must be http or https. Address folders by ID only; read tools give IDs and root IDs come from surftap_get_capabilities. Needs the browser's write access: the user may have to approve the call in the browser, in which case it waits up to 45 seconds and may fail with approval_pending; then follow that error's instructions and call surftap_await_approval."
+    )]
+    async fn bookmarks_create(
+        &self,
+        Parameters(args): Parameters<ToolArgs<CreateArgs>>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<Json<Targeted<MutationResult>>, ErrorData> {
+        self.forward(&parts, "bookmarks_create", &args.target, &args.args)
+            .await
+    }
+
+    #[tool(
+        description = "Rename a bookmark or folder, or change a bookmark's http or https URL, by ID. Roots and managed bookmarks cannot be changed. The browser saves a snapshot of the whole tree on the hub first and returns its `snapshotId`; if the snapshot cannot be saved, nothing changes (code snapshot_failed). Needs the browser's write access, like bookmarks_create."
+    )]
+    async fn bookmarks_update(
+        &self,
+        Parameters(args): Parameters<ToolArgs<UpdateArgs>>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<Json<Targeted<MutationResult>>, ErrorData> {
+        self.forward(&parts, "bookmarks_update", &args.target, &args.args)
+            .await
+    }
+
+    #[tool(
+        description = "Move a bookmark or folder, by ID, into the folder `parentId` and/or to `index`, its position counting from 0 once moved (the end by default). A folder cannot move into itself or a folder inside it; roots and managed bookmarks cannot move. Snapshots first like bookmarks_update. Needs the browser's write access, like bookmarks_create."
+    )]
+    async fn bookmarks_move(
+        &self,
+        Parameters(args): Parameters<ToolArgs<MoveArgs>>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<Json<Targeted<MutationResult>>, ErrorData> {
+        self.forward(&parts, "bookmarks_move", &args.target, &args.args)
+            .await
+    }
+
+    #[tool(
+        description = "Delete a bookmark or folder by ID and return it as it was. A folder that is not empty needs `recursive: true` (otherwise code not_empty, with its childCount). Roots and managed bookmarks cannot be deleted. Snapshots first like bookmarks_update, so the user can recover what was deleted; if the folder changed while the snapshot was saved, nothing is deleted (code conflict) and you should read it again. Needs the browser's delete access, which the user grants separately from write access."
+    )]
+    async fn bookmarks_delete(
+        &self,
+        Parameters(args): Parameters<ToolArgs<DeleteArgs>>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<Json<Targeted<MutationResult>>, ErrorData> {
+        self.forward(&parts, "bookmarks_delete", &args.target, &args.args)
+            .await
+    }
+
+    #[tool(
         description = "List paired browsers. With `query`, returns ranked candidates and why each matched; it never picks one. If several match, ask the user which they mean. Bookmark tools need the exact `instanceId`."
     )]
     async fn surftap_list_targets(
@@ -455,6 +504,9 @@ fn checked_result(tool: &str, result: serde_json::Value) -> Result<serde_json::V
         }
         "bookmarks_search" => via::<SearchResult>(result),
         "bookmarks_export_snapshot" => via::<SnapshotResult>(result),
+        "bookmarks_create" | "bookmarks_update" | "bookmarks_move" | "bookmarks_delete" => {
+            via::<MutationResult>(result)
+        }
         _ => Err(format!("no result type for {tool}")),
     }
 }
