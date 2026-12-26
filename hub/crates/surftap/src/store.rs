@@ -1,15 +1,17 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use data_encoding::BASE64URL_NOPAD;
 use ed25519_dalek::{SigningKey, VerifyingKey};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use surftap_protocol::{hub_id, instance_id};
 
 const HUB_KEY_FILE: &str = "hub.key";
+const ADMIN_KEY_FILE: &str = "admin.key";
 const STATE_FILE: &str = "state.json";
+const STATE_TMP_FILE: &str = "state.json.tmp";
 
 /// `SURFTAP_DATA_DIR` (via the CLI), else `$XDG_DATA_HOME/surftap`, else
 /// `~/.local/share/surftap`.
@@ -37,25 +39,50 @@ pub fn resolve_data_dir(data_dir: &Path) -> io::Result<PathBuf> {
     Ok(resolved)
 }
 
+/// Resolves an existing data dir without creating it, for CLI commands that
+/// talk to a running hub. Applies the same ownership and mode checks.
+pub fn open_data_dir(data_dir: &Path) -> io::Result<PathBuf> {
+    let resolved = fs::canonicalize(data_dir)?;
+    check_private(&resolved, &fs::metadata(&resolved)?, 0o022)?;
+    Ok(resolved)
+}
+
 /// Loads the hub key from a resolved data dir, creating a new key (0600) on
 /// first start. A key other users could read is rejected rather than trusted.
 pub fn load_or_create_identity(data_dir: &Path) -> io::Result<HubIdentity> {
-    let path = data_dir.join(HUB_KEY_FILE);
-    let seed: [u8; 32] = match read_private(&path, 0o077) {
-        Ok(bytes) => bytes
-            .try_into()
-            .map_err(|_| invalid_data(format!("{} must be exactly 32 bytes", path.display())))?,
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            let mut seed = [0u8; 32];
-            getrandom::fill(&mut seed).map_err(io::Error::other)?;
-            write_private_file(&path, &seed)?;
-            seed
-        }
-        Err(err) => return Err(err),
-    };
+    let seed = load_or_create_key(&data_dir.join(HUB_KEY_FILE))?;
     let key = SigningKey::from_bytes(&seed);
     let hub_id = hub_id(&key.verifying_key().to_bytes());
     Ok(HubIdentity { key, hub_id })
+}
+
+/// The local admin key the CLI presents to the admin API, created on first
+/// start with the same rules as the hub key.
+pub fn load_or_create_admin_key(data_dir: &Path) -> io::Result<[u8; 32]> {
+    load_or_create_key(&data_dir.join(ADMIN_KEY_FILE))
+}
+
+/// Reads the admin key without creating it.
+pub fn read_admin_key(data_dir: &Path) -> io::Result<[u8; 32]> {
+    read_key(&data_dir.join(ADMIN_KEY_FILE))
+}
+
+fn load_or_create_key(path: &Path) -> io::Result<[u8; 32]> {
+    match read_key(path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            let mut key = [0u8; 32];
+            getrandom::fill(&mut key).map_err(io::Error::other)?;
+            write_private_file(path, &key)?;
+            Ok(key)
+        }
+        result => result,
+    }
+}
+
+fn read_key(path: &Path) -> io::Result<[u8; 32]> {
+    read_private(path, 0o077)?
+        .try_into()
+        .map_err(|_| invalid_data(format!("{} must be exactly 32 bytes", path.display())))
 }
 
 /// A browser extension that completed pairing.
@@ -76,14 +103,14 @@ impl PairedExtension {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct StateFile {
     #[serde(default)]
     extensions: Vec<ExtensionRecord>,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ExtensionRecord {
     instance_id: String,
@@ -110,6 +137,7 @@ pub fn load_paired_extensions(data_dir: &Path) -> io::Result<HashMap<String, Pai
         .map_err(|err| invalid_data(format!("{}: {err}", path.display())))?;
 
     let mut extensions = HashMap::new();
+    let mut slugs = HashSet::new();
     for record in state.extensions {
         let public_key = decode_public_key(&record.public_key).ok_or_else(|| {
             invalid_data(format!(
@@ -134,6 +162,13 @@ pub fn load_paired_extensions(data_dir: &Path) -> io::Result<HashMap<String, Pai
             display_name: record.display_name,
             aliases: record.aliases,
         };
+        if !slugs.insert(extension.slug()) {
+            return Err(invalid_data(format!(
+                "{}: duplicate target {}",
+                path.display(),
+                extension.slug()
+            )));
+        }
         if extensions
             .insert(extension.instance_id.clone(), extension)
             .is_some()
@@ -145,6 +180,47 @@ pub fn load_paired_extensions(data_dir: &Path) -> io::Result<HashMap<String, Pai
         }
     }
     Ok(extensions)
+}
+
+/// Replaces `state.json` atomically: writes a 0600 temp file, syncs it, and
+/// renames it over the old state, so a crash leaves either version intact.
+pub fn save_paired_extensions(
+    data_dir: &Path,
+    extensions: &HashMap<String, PairedExtension>,
+) -> io::Result<()> {
+    let mut records: Vec<ExtensionRecord> = extensions
+        .values()
+        .map(|e| ExtensionRecord {
+            instance_id: e.instance_id.clone(),
+            public_key: BASE64URL_NOPAD.encode(e.public_key.as_bytes()),
+            machine: e.machine.clone(),
+            browser: e.browser.clone(),
+            profile: e.profile.clone(),
+            display_name: e.display_name.clone(),
+            aliases: e.aliases.clone(),
+        })
+        .collect();
+    records.sort_by(|a, b| a.instance_id.cmp(&b.instance_id));
+    let mut json = serde_json::to_vec_pretty(&StateFile {
+        extensions: records,
+    })
+    .expect("state always serializes");
+    json.push(b'\n');
+
+    let tmp = data_dir.join(STATE_TMP_FILE);
+    match fs::remove_file(&tmp) {
+        Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+        _ => {}
+    }
+    write_private_file(&tmp, &json)?;
+    fs::rename(&tmp, data_dir.join(STATE_FILE))?;
+    // The new state is installed once the rename succeeds, so callers must
+    // treat it as saved; a failed directory sync only weakens durability.
+    #[cfg(unix)]
+    if let Err(err) = fs::File::open(data_dir).and_then(|dir| dir.sync_all()) {
+        tracing::warn!(%err, "state saved but the data dir could not be synced");
+    }
+    Ok(())
 }
 
 fn decode_public_key(text: &str) -> Option<VerifyingKey> {

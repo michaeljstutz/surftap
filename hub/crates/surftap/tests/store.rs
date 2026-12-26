@@ -9,6 +9,7 @@ fn load(dir: &std::path::Path) -> std::io::Result<Hub> {
     Hub::load(HubConfig {
         data_dir: dir.to_owned(),
         allowed_hosts: vec![],
+        public_url: "ws://127.0.0.1:47831/ws".to_owned(),
     })
 }
 
@@ -19,14 +20,16 @@ fn first_start_creates_private_key_and_reload_keeps_identity() {
 
     let first = load(&data_dir).unwrap();
     assert!(first.identity.hub_id.starts_with("hub_"));
-    assert!(first.extensions.is_empty());
+    assert!(first.extensions().is_empty());
     assert_eq!(fs::read(data_dir.join("hub.key")).unwrap().len(), 32);
+    assert_eq!(fs::read(data_dir.join("admin.key")).unwrap().len(), 32);
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode(&data_dir.join("hub.key")), 0o600);
+        assert_eq!(mode(&data_dir.join("admin.key")), 0o600);
         assert_eq!(mode(&data_dir), 0o700);
     }
 
@@ -47,7 +50,7 @@ fn loads_paired_extensions() {
     let dir = private_tempdir();
     write_paired_state(dir.path());
     let hub = load(dir.path()).unwrap();
-    let extension = &hub.extensions[&extension_instance_id()];
+    let extension = hub.extension(&extension_instance_id()).unwrap();
     assert_eq!(extension.slug(), "mac-mini/brave/main");
     assert_eq!(extension.display_name, "Mac Mini");
     assert_eq!(extension.aliases, ["mini"]);
@@ -94,6 +97,30 @@ fn rejects_duplicate_instances() {
 
     let err = load(dir.path()).err().expect("load must fail");
     assert!(err.to_string().contains("duplicate"), "{err}");
+}
+
+#[test]
+fn rejects_two_instances_with_one_target_key() {
+    let dir = private_tempdir();
+    write_paired_state(dir.path());
+    let path = dir.path().join("state.json");
+    let mut state: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let key = ed25519_dalek::SigningKey::from_bytes(&[9; 32]).verifying_key();
+    let mut record = state["extensions"][0].clone();
+    record["instanceId"] = surftap_protocol::instance_id(&key.to_bytes()).into();
+    record["publicKey"] = data_encoding::BASE64URL_NOPAD
+        .encode(&key.to_bytes())
+        .into();
+    state["extensions"].as_array_mut().unwrap().push(record);
+    fs::write(&path, state.to_string()).unwrap();
+
+    let err = load(dir.path()).err().expect("load must fail");
+    assert!(
+        err.to_string()
+            .contains("duplicate target mac-mini/brave/main"),
+        "{err}"
+    );
 }
 
 #[cfg(unix)]

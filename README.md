@@ -53,14 +53,31 @@ docker compose up --build
 
 The hub listens on port `47831` inside the container (published on host
 loopback only) and exposes `GET /healthz` for health checks. `/data` is a
-named volume holding the hub's identity key (`hub.key`) and paired-extension
-state; bookmark snapshots will live there too. Outside Docker the data dir
-defaults to `$XDG_DATA_HOME/surftap` or `~/.local/share/surftap`
-(`SURFTAP_DATA_DIR` overrides). The hub refuses to start unless the data dir,
-its state, and `hub.key` are owned by the user running it, nothing there is
-writable by others, and `hub.key` is unreadable by others. Requests must use
-a loopback `Host`; add other hostnames, such as a Tailscale name, with
-`SURFTAP_ALLOWED_HOSTS`.
+named volume holding the hub's identity key (`hub.key`), the local admin key
+(`admin.key`), and paired-extension state; bookmark snapshots will live there
+too. Outside Docker the data dir defaults to `$XDG_DATA_HOME/surftap` or
+`~/.local/share/surftap` (`SURFTAP_DATA_DIR` overrides). The hub refuses to
+start unless the data dir, its state, and both keys are owned by the user
+running it, nothing there is writable by others, and the keys are unreadable
+by others. Requests must use a loopback `Host`; add other hostnames, such as a
+Tailscale name, with `SURFTAP_ALLOWED_HOSTS`.
+
+## Pairing a browser
+
+Run the CLI on the hub's host, as the hub's user (in Docker,
+`docker compose exec surftap surftap pair`):
+
+```bash
+surftap pair                       # prints a pairing string, then asks you to confirm the code
+surftap targets                    # lists paired browsers and whether they are online
+surftap targets revoke <instanceId>
+```
+
+The CLI reads `admin.key` from the data dir and talks to the hub at
+`SURFTAP_HUB_URL` (default `http://127.0.0.1:47831`). Pairing strings contain
+the hub's WebSocket URL; when extensions connect through a TLS proxy or
+Tailscale, start the hub with `SURFTAP_PUBLIC_URL` (for example
+`wss://hub.example.ts.net/ws`).
 
 ## Documentation
 

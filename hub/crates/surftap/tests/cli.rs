@@ -23,8 +23,50 @@ fn serve_help_lists_bind_env() {
 }
 
 #[test]
+fn serve_rejects_a_non_websocket_public_url() {
+    let output = Command::new(BIN)
+        .args(["serve", "--public-url", "https://hub.example"])
+        .output()
+        .expect("spawn");
+    assert_eq!(output.status.code(), Some(2));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("ws:// or wss://"), "{stderr}");
+
+    for (url, expected) in [
+        ("ws://", "ws:// or wss://"),
+        ("wss://hub.example/ws#x", "fragment"),
+    ] {
+        let output = Command::new(BIN)
+            .args(["serve", "--public-url", url])
+            .output()
+            .expect("spawn");
+        assert_eq!(output.status.code(), Some(2), "{url}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(expected), "{url}: {stderr}");
+    }
+}
+
+#[test]
+fn admin_commands_explain_a_missing_data_dir() {
+    let root = tempfile::tempdir().expect("temp root");
+    for args in [&["pair"][..], &["targets"], &["targets", "revoke", "tgt_x"]] {
+        let output = Command::new(BIN)
+            .args(args)
+            .env("SURFTAP_DATA_DIR", root.path().join("missing"))
+            .output()
+            .expect("spawn");
+        assert_eq!(output.status.code(), Some(1), "{args:?}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("cannot open data dir"),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+#[test]
 fn unimplemented_commands_exit_2() {
-    for args in [&["mcp"][..], &["pair"], &["targets"], &["snapshots"]] {
+    for args in [&["mcp"][..], &["snapshots"]] {
         let output = Command::new(BIN).args(args).output().expect("spawn");
         assert_eq!(output.status.code(), Some(2), "{args:?}");
         assert!(output.stdout.is_empty(), "{args:?} wrote to stdout");

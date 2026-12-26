@@ -4,13 +4,16 @@ services:
       context: .
       dockerfile: Dockerfile
     ports:
-      # Loopback only until pairing, MCP tokens, and admin access exist (see
+      # Loopback only until MCP tokens and the admin UI exist (see
       # SECURITY.md). Remote exposure (TLS reverse proxy or Tailscale) also
-      # needs the hostname in SURFTAP_ALLOWED_HOSTS.
+      # needs the hostname in SURFTAP_ALLOWED_HOSTS and SURFTAP_PUBLIC_URL.
       - "127.0.0.1:47831:47831"
     environment:
       SURFTAP_BIND: "0.0.0.0:47831"
       SURFTAP_DATA_DIR: "/data"
+      # URL put in pairing strings; set it when extensions connect through a
+      # proxy, e.g. wss://hub.example.ts.net/ws.
+      # SURFTAP_PUBLIC_URL: "wss://hub.example.ts.net/ws"
     volumes:
       # Named volume: Docker seeds it from the image's /data, owned by the
       # non-root surftap user (uid 10001). A host bind mount would be root-owned.

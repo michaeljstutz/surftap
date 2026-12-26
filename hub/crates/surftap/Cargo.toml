@@ -17,6 +17,7 @@ clap = { version = "4", features = ["derive", "env"] }
 data-encoding = "2.11"
 ed25519-dalek = "3.0"
 getrandom = "0.4"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 serde.workspace = true
 serde_json.workspace = true
 surftap-protocol = { version = "0.0.0", path = "../surftap-protocol" }
@@ -26,7 +27,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 
 [dev-dependencies]
 futures-util = "0.3.34"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 tempfile = "3.27.0"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "net", "sync", "test-util"] }
 tokio-tungstenite = "0.30.0"
