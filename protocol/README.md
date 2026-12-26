@@ -65,12 +65,27 @@ extension to reconnect.
 ## Tool calls
 
 After `ready`, the hub sends `call` with a `callId`, the tool name, the
-calling MCP token's name, and the arguments. The extension answers with
+calling MCP token's name, its `callerId`, and the arguments. `callerId` is
+derived from the token and is never reused, unlike the name, which a new
+token may take after the old one is revoked. The extension answers with
 `call_result` (the tool's result) or `call_error` (a `ToolErrorCode` such as
 `unknown_tool`, `invalid_args`, `approval_required`, or `not_found`, plus a
 message) carrying the same `callId`.
 Calls may overlap, and answers may come in any order. `callId` counts up per
 connection and wraps at 2^32.
+
+A call that needs the user's approval is answered at once with
+`call_pending` (`callId`, the browser's `requestId`, and `expiresAt` as an
+RFC 3339 time), and its final `call_result` or `call_error` (such as `denied`,
+`expired`, or `paused`) follows later on the same `callId`. Calls with the
+same `requestId` share one approval. The hub gives each request its own
+`apr_` ID for MCP clients, holds the MCP call for up to 45 seconds, and then
+answers with `approval_pending`; the request ends when its connection closes.
+A browser with too many waiting requests answers `too_many_pending`.
+
+The extension also sends `status` after `ready` and whenever its gate changes:
+its `Access` report and how many requests wait for approval.
+`surftap_list_targets` shows the latest one for each connected browser.
 
 The tool name is a plain string rather than an enum, so an extension that
 handles `call` but predates a tool answers `unknown_tool` instead of rejecting

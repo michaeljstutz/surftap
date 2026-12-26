@@ -124,11 +124,21 @@ So far the hub offers `surftap_list_targets` (paired browsers, ranked by an
 optional query), `surftap_get_capabilities` (a browser's bookmark roots, the
 paths they map to, and its access settings), and the read tools
 `bookmarks_get_tree`, `bookmarks_get_children`, `bookmarks_get`, and
-`bookmarks_search`. Each browser gates reads itself: by default an agent's
-read fails with `approval_required` until you click Unlock in that browser's
-SurfTap popup, which opens a window of 1 minute to 1 hour. Pause all blocks
-every gated tool until it ends or you resume; `surftap_get_capabilities` still
-answers.
+`bookmarks_search`. Each browser gates reads itself. By default a read asks
+first: the browser shows a notification, the toolbar badge counts waiting
+requests, and the SurfTap popup shows a card per request with Deny, Approve
+once, and Approve + unlock (a window of 1 minute to 1 hour, for this
+capability or every gated one). You can also click Unlock ahead of time.
+The agent's call waits up to 45 seconds for your answer; after that it
+returns `approval_pending` with a `requestId`, and the agent calls
+`surftap_await_approval` to keep waiting and collect the result. A request
+expires after 10 minutes, and a browser holds at most 5 at once. Pause all
+denies waiting requests and blocks every gated tool until it ends or you
+resume; `surftap_get_capabilities` still answers.
+
+The hub runs MCP in stateless JSON mode, so it sends no progress
+notifications while a call waits, and an agent cannot cancel a waiting
+request; it expires or you deny it.
 
 ## Documentation
 
