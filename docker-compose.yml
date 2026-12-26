@@ -4,8 +4,7 @@ services:
       context: .
       dockerfile: Dockerfile
     ports:
-      # Loopback only until MCP tokens and the admin UI exist (see
-      # SECURITY.md). Remote exposure (TLS reverse proxy or Tailscale) also
+      # Loopback only until MCP tokens exist (see SECURITY.md). Remote exposure (TLS reverse proxy or Tailscale) also
       # needs the hostname in SURFTAP_ALLOWED_HOSTS and SURFTAP_PUBLIC_URL.
       - "127.0.0.1:47831:47831"
     environment:
