@@ -72,5 +72,54 @@
       }
     },
     "pendingApprovals": 1
+  },
+  "snapshotData": {
+    "note": "before cleanup",
+    "nodes": [
+      {
+        "id": "1",
+        "parentId": "0",
+        "index": 0,
+        "kind": "folder",
+        "title": "Bookmarks bar",
+        "path": "/bar",
+        "childCount": 1
+      },
+      {
+        "id": "10",
+        "parentId": "1",
+        "index": 0,
+        "kind": "bookmark",
+        "title": "Example",
+        "path": "/bar/Example",
+        "url": "https://example.com/"
+      }
+    ]
+  },
+  "snapshotPart": {
+    "type": "snapshot_part",
+    "callId": 7,
+    "data": "{\"note\":\"before cleanup\",\"nodes\":[{\"id\":\"1\",\"parentId\":\"0\",\"index\":0,\"kind\":\"folder\",\"title\":\"Bookmarks bar\",\"path\":\"/bar\",\"childCou",
+    "last": false
+  },
+  "snapshotPartLast": {
+    "type": "snapshot_part",
+    "callId": 7,
+    "data": "nt\":1},{\"id\":\"10\",\"parentId\":\"1\",\"index\":0,\"kind\":\"bookmark\",\"title\":\"Example\",\"path\":\"/bar/Example\",\"url\":\"https://example.com/\"}]}",
+    "last": true
+  },
+  "snapshotSaved": {
+    "type": "snapshot_saved",
+    "callId": 7,
+    "snapshot": {
+      "snapshotId": "snap_1798321775538_abcdefgh",
+      "folderCount": 1,
+      "bookmarkCount": 1
+    }
+  },
+  "snapshotFailed": {
+    "type": "snapshot_failed",
+    "callId": 7,
+    "message": "the snapshot is not valid JSON"
   }
 }

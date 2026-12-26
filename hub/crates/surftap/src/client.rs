@@ -1,5 +1,5 @@
 //! CLI side of the admin API: `surftap pair`, `surftap targets`,
-//! `surftap tokens`, and `surftap admin`.
+//! `surftap tokens`, `surftap snapshots`, and `surftap admin`.
 
 use std::io::{self, BufRead, Write};
 use std::path::Path;
@@ -9,6 +9,7 @@ use data_encoding::BASE64URL_NOPAD;
 use reqwest::{Method, StatusCode};
 
 use crate::admin::{LoginLink, PairingRequest, PairingStatus, StartedPairing, TargetSummary};
+use crate::snapshots::{SnapshotSummary, StoredSnapshot};
 use crate::store::{open_data_dir, read_admin_key};
 use crate::tokens::{CreatedToken, TokenSummary, valid_token_name};
 
@@ -322,6 +323,68 @@ pub async fn list_tokens(client: &AdminClient, out: &mut impl Write) -> Result<(
         )?;
     }
     Ok(())
+}
+
+pub async fn list_snapshots(
+    client: &AdminClient,
+    target: Option<&str>,
+    out: &mut impl Write,
+) -> Result<(), Error> {
+    let path = match target {
+        Some(target) => format!("/snapshots?target={}", url_component(target)),
+        None => "/snapshots".to_owned(),
+    };
+    let snapshots: Vec<SnapshotSummary> = client.json(Method::GET, &path).await?;
+    if snapshots.is_empty() {
+        writeln!(out, "No snapshots.")?;
+    }
+    for s in snapshots {
+        let note = s.note.map(|note| format!("  {note:?}")).unwrap_or_default();
+        writeln!(
+            out,
+            "{}  {}  {}  {}  {} folders, {} bookmarks{note}",
+            s.snapshot_id,
+            s.instance_id,
+            unix_time(s.taken_at / 1000),
+            s.tool,
+            s.folder_count,
+            s.bookmark_count,
+        )?;
+    }
+    Ok(())
+}
+
+/// Prints a snapshot's full JSON, nodes included.
+pub async fn show_snapshot(
+    client: &AdminClient,
+    id: &str,
+    out: &mut impl Write,
+) -> Result<(), Error> {
+    let response = client
+        .call(Method::GET, &format!("/snapshots/{}", url_component(id)))
+        .await?;
+    match response.status() {
+        StatusCode::OK => {
+            let snapshot: StoredSnapshot = response.json().await?;
+            serde_json::to_writer_pretty(&mut *out, &snapshot)?;
+            writeln!(out)?;
+            Ok(())
+        }
+        StatusCode::NOT_FOUND => Err(format!("no snapshot {id}").into()),
+        _ => Err(http_error(response).await),
+    }
+}
+
+/// Percent-encodes everything but unreserved characters.
+fn url_component(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 pub async fn revoke_token(

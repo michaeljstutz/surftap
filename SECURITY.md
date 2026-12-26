@@ -61,6 +61,14 @@ gated and returns only the top-level folders and access settings. No tool
 changes bookmarks yet. Do not expose the hub beyond loopback until the
 remaining controls below are implemented.
 
+Snapshots hold a browser's whole tree, titles and URLs included. The browser
+sends one only while running a call it has allowed: `bookmarks_export_snapshot`
+needs the `read` capability, and changes will send one after approval. The hub
+writes each as a gzipped file readable only by its user, under
+`snapshots/<instanceId>/` in the data dir, keeps the newest 50 per browser
+plus the first of each day for 14 days, and shows them only through the admin
+API and `surftap snapshots`.
+
 The hub refuses to start unless its data dir, both keys, and `state.json` are
 owned by the user running it and private (see the README). It trusts the
 directories above the data dir: anyone who can rename an ancestor can swap in

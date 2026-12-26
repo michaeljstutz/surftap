@@ -54,8 +54,8 @@ docker compose up --build
 The hub listens on port `47831` inside the container (published on host
 loopback only) and exposes `GET /healthz` for health checks. `/data` is a
 named volume holding the hub's identity key (`hub.key`), the local admin key
-(`admin.key`), paired-extension state, and MCP token hashes; bookmark
-snapshots will live there too. Outside Docker the data dir defaults to
+(`admin.key`), paired-extension state, MCP token hashes, and bookmark
+snapshots (`snapshots/`). Outside Docker the data dir defaults to
 `$XDG_DATA_HOME/surftap` or `~/.local/share/surftap` (`SURFTAP_DATA_DIR`
 overrides). Only one hub can serve from a data dir at a time. The hub refuses to
 start unless the data dir, its state, and both keys are owned by the user
@@ -123,8 +123,9 @@ claude mcp add --transport http surftap http://127.0.0.1:47831/mcp \
 So far the hub offers `surftap_list_targets` (paired browsers, ranked by an
 optional query), `surftap_get_capabilities` (a browser's bookmark roots, the
 paths they map to, and its access settings), and the read tools
-`bookmarks_get_tree`, `bookmarks_get_children`, `bookmarks_get`, and
-`bookmarks_search`. Each browser gates reads itself. By default a read asks
+`bookmarks_get_tree`, `bookmarks_get_children`, `bookmarks_get`,
+`bookmarks_search`, and `bookmarks_export_snapshot`. Each browser gates reads
+itself. By default a read asks
 first: the browser shows a notification, the toolbar badge counts waiting
 requests, and the SurfTap popup shows a card per request with Deny, Approve
 once, and Approve + unlock (a window of 1 minute to 1 hour, for this
@@ -139,6 +140,16 @@ resume; `surftap_get_capabilities` still answers.
 The hub runs MCP in stateless JSON mode, so it sends no progress
 notifications while a call waits, and an agent cannot cancel a waiting
 request; it expires or you deny it.
+
+`bookmarks_export_snapshot` saves the browser's whole tree on the hub, and
+changes to bookmarks will save one first. Each browser keeps its newest 50
+snapshots plus the first of each day for 14 days. List and view them with:
+
+```bash
+surftap snapshots                          # newest first, every browser
+surftap snapshots list --target <instanceId>
+surftap snapshots show <snapshotId>        # the full snapshot as JSON
+```
 
 ## Documentation
 

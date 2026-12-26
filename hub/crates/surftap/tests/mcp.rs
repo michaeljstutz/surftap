@@ -171,6 +171,7 @@ async fn list_targets_ranks_matches_and_records_token_use() {
     assert_eq!(
         names,
         [
+            "bookmarks_export_snapshot",
             "bookmarks_get",
             "bookmarks_get_children",
             "bookmarks_get_tree",
@@ -987,4 +988,190 @@ async fn list_targets_shows_the_reported_status() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     panic!("status never arrived");
+}
+
+#[tokio::test]
+async fn export_snapshot_saves_what_the_browser_sends() {
+    let hub = spawn_hub(&[]).await;
+    let token = create_token(&hub, "agent").await;
+    let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
+    let request = tool_call(
+        &hub,
+        &token,
+        "bookmarks_export_snapshot",
+        json!({"target": extension_instance_id(), "note": "before cleanup"}),
+    );
+    let extension = async {
+        let call = recv(&mut socket).await;
+        assert_eq!(call["args"], json!({"note": "before cleanup"}));
+        let id = call["callId"].clone();
+        let data = json!({"note": "before cleanup", "nodes": [
+            {"id": "1", "parentId": "0", "index": 0, "kind": "folder", "title": "Bar", "path": "/bar", "childCount": 1},
+            node("5", "/bar/T"),
+        ]})
+        .to_string();
+        let (first, rest) = data.split_at(10);
+        for (piece, last) in [(first, false), (rest, true)] {
+            send(
+                &mut socket,
+                json!({"type": "snapshot_part", "callId": id, "data": piece, "last": last}),
+            )
+            .await;
+        }
+        let saved = recv(&mut socket).await;
+        assert_eq!(saved["type"], "snapshot_saved", "{saved}");
+        assert_eq!(saved["callId"], id);
+        send(
+            &mut socket,
+            json!({"type": "call_result", "callId": id, "result": saved["snapshot"]}),
+        )
+        .await;
+        saved["snapshot"]["snapshotId"].as_str().unwrap().to_owned()
+    };
+    let (body, snapshot_id) = tokio::join!(request, extension);
+    let result = &body["result"]["structuredContent"];
+    assert_eq!(result["snapshotId"], snapshot_id.as_str(), "{body}");
+    assert_eq!(result["folderCount"], 1);
+    assert_eq!(result["bookmarkCount"], 1);
+
+    let client = admin_client(&hub);
+    let mut out = Vec::new();
+    surftap::client::list_snapshots(&client, Some(&extension_instance_id()), &mut out)
+        .await
+        .unwrap();
+    let listed = String::from_utf8(std::mem::take(&mut out)).unwrap();
+    assert!(listed.starts_with(&snapshot_id), "{listed}");
+    assert!(
+        listed.contains("bookmarks_export_snapshot  1 folders, 1 bookmarks  \"before cleanup\""),
+        "{listed}"
+    );
+    surftap::client::list_snapshots(&client, Some("tgt_other"), &mut out)
+        .await
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(std::mem::take(&mut out)).unwrap(),
+        "No snapshots.\n"
+    );
+
+    surftap::client::show_snapshot(&client, &snapshot_id, &mut out)
+        .await
+        .unwrap();
+    let shown: Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(shown["instanceId"], extension_instance_id());
+    assert_eq!(shown["nodes"][1]["path"], "/bar/T");
+    assert!(
+        surftap::client::show_snapshot(&client, "snap_nope", &mut Vec::new())
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("no snapshot snap_nope")
+    );
+}
+
+#[tokio::test]
+async fn an_oversized_snapshot_gets_one_answer_and_saves_nothing() {
+    let hub = spawn_hub(&[]).await;
+    let token = create_token(&hub, "agent").await;
+    let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
+    let request = tool_call(
+        &hub,
+        &token,
+        "bookmarks_export_snapshot",
+        json!({"target": extension_instance_id()}),
+    );
+    let extension = async {
+        let call = recv(&mut socket).await;
+        let id = call["callId"].clone();
+        // 300 pieces of 56 KiB pass the 16 MiB limit; a valid tail follows.
+        let piece = "x".repeat(56 << 10);
+        for _ in 0..300 {
+            send(
+                &mut socket,
+                json!({"type": "snapshot_part", "callId": id, "data": piece, "last": false}),
+            )
+            .await;
+        }
+        send(
+            &mut socket,
+            json!({"type": "snapshot_part", "callId": id, "data": "{\"nodes\": []}", "last": true}),
+        )
+        .await;
+        send(&mut socket, json!({"type": "ping"})).await;
+        let failed = recv(&mut socket).await;
+        assert_eq!(failed["type"], "snapshot_failed", "{failed}");
+        assert!(
+            failed["message"].as_str().unwrap().contains("larger"),
+            "{failed}"
+        );
+        assert_eq!(recv(&mut socket).await, json!({"type": "pong"}));
+        send(&mut socket, json!({"type": "call_error", "callId": id, "code": "internal", "message": "snapshot not saved"})).await;
+    };
+    let (body, ()) = tokio::join!(request, extension);
+    assert_eq!(body["error"]["data"]["code"], "internal", "{body}");
+    let listed = admin_request(&hub, Method::GET, "/snapshots", &[]).await;
+    assert_eq!(listed.json::<Value>().await.unwrap(), json!([]));
+}
+
+#[tokio::test]
+async fn snapshots_fail_for_calls_not_waiting_or_bad_data() {
+    let hub = spawn_hub(&[]).await;
+    let token = create_token(&hub, "agent").await;
+    let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
+    send(
+        &mut socket,
+        json!({"type": "snapshot_part", "callId": 99, "data": "{}", "last": true}),
+    )
+    .await;
+    let failed = recv(&mut socket).await;
+    assert_eq!(failed["type"], "snapshot_failed", "{failed}");
+    assert!(
+        failed["message"]
+            .as_str()
+            .unwrap()
+            .contains("no longer waiting")
+    );
+
+    let request = tool_call(
+        &hub,
+        &token,
+        "bookmarks_export_snapshot",
+        json!({"target": extension_instance_id()}),
+    );
+    let extension = async {
+        let call = recv(&mut socket).await;
+        let id = call["callId"].clone();
+        send(
+            &mut socket,
+            json!({"type": "snapshot_part", "callId": id, "data": "{\"nodes\": 1}", "last": true}),
+        )
+        .await;
+        let failed = recv(&mut socket).await;
+        assert_eq!(failed["type"], "snapshot_failed", "{failed}");
+        assert!(
+            failed["message"]
+                .as_str()
+                .unwrap()
+                .contains("invalid snapshot")
+        );
+        send(
+            &mut socket,
+            json!({"type": "snapshot_part", "callId": id, "data": "not json", "last": true}),
+        )
+        .await;
+        let failed = recv(&mut socket).await;
+        assert!(
+            failed["message"]
+                .as_str()
+                .unwrap()
+                .contains("not valid JSON"),
+            "{failed}"
+        );
+        send(&mut socket, json!({"type": "call_error", "callId": id, "code": "internal", "message": "snapshot not saved"})).await;
+    };
+    let (body, ()) = tokio::join!(request, extension);
+    assert_eq!(body["error"]["data"]["code"], "internal", "{body}");
+    let listed = admin_request(&hub, Method::GET, "/snapshots", &[]).await;
+    assert_eq!(listed.json::<Value>().await.unwrap(), json!([]));
+    let missing = admin_request(&hub, Method::GET, "/snapshots/snap_nope", &[]).await;
+    assert_eq!(missing.status(), 404);
 }

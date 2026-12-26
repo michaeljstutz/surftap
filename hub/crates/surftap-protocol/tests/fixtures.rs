@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::Value;
 use surftap_protocol::{
-    BookmarkKind, BookmarkNode, Capabilities, ExtensionMessage, HubMessage, RootRole,
+    BookmarkKind, BookmarkNode, Capabilities, ExtensionMessage, HubMessage, RootRole, SnapshotData,
     TargetIdentity, UnlockDuration, normalize_target_key,
 };
 
@@ -117,10 +117,29 @@ fn tool_call_messages_round_trip() {
     assert!(matches!(call, HubMessage::Call { call_id: 7, .. }));
     assert_eq!(serde_json::to_value(&call).unwrap(), raw["call"]);
 
-    for key in ["callResult", "callError", "callPending", "status"] {
+    for key in [
+        "callResult",
+        "callError",
+        "callPending",
+        "status",
+        "snapshotPart",
+        "snapshotPartLast",
+    ] {
         let message: ExtensionMessage = serde_json::from_value(raw[key].clone()).unwrap();
         assert_eq!(serde_json::to_value(&message).unwrap(), raw[key], "{key}");
     }
+
+    for key in ["snapshotSaved", "snapshotFailed"] {
+        let message: HubMessage = serde_json::from_value(raw[key].clone()).unwrap();
+        assert_eq!(serde_json::to_value(&message).unwrap(), raw[key], "{key}");
+    }
+
+    let data: SnapshotData = serde_json::from_value(raw["snapshotData"].clone()).unwrap();
+    assert_eq!(serde_json::to_value(&data).unwrap(), raw["snapshotData"]);
+    let joined = [&raw["snapshotPart"], &raw["snapshotPartLast"]]
+        .map(|part| part["data"].as_str().unwrap())
+        .concat();
+    assert_eq!(serde_json::from_str::<SnapshotData>(&joined).unwrap(), data);
 
     let result = &raw["callResult"]["result"];
     let capabilities: Capabilities = serde_json::from_value(result.clone()).unwrap();

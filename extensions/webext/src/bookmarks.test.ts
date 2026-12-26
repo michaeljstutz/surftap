@@ -173,6 +173,21 @@ describe('path resolution', () => {
   });
 });
 
+describe('flat', () => {
+  it('lists every node in tree order without children', () => {
+    const nodes = bookmarks.flat();
+    expect(nodes.length).toBeGreaterThan(3);
+    expect(nodes.every((node) => node.children === undefined)).toBe(true);
+    expect(nodes[0]!.parentId).toBe('0');
+    const ids = nodes.map((node) => node.id);
+    for (const node of nodes) {
+      if (node.parentId !== '0') {
+        expect(ids.indexOf(node.parentId!), node.id).toBeLessThan(ids.indexOf(node.id));
+      }
+    }
+  });
+});
+
 describe('getChildren', () => {
   it('lists direct children with counts but no grandchildren', () => {
     const { nodes } = bookmarks.getChildren({ path: '/other/a\\/b\\\\c' });

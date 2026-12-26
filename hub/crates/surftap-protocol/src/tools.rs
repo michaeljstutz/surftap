@@ -172,6 +172,37 @@ pub struct NodesResult {
     pub nodes: Vec<BookmarkNode>,
 }
 
+/// `bookmarks_export_snapshot` arguments, after the hub removes `target`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ExportSnapshotArgs {
+    /// Saved with the snapshot to say why it was taken; up to 200 characters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 200))]
+    pub note: Option<String>,
+}
+
+/// What the browser sends the hub to save, before a call changes anything or
+/// for `bookmarks_export_snapshot`: every node, flat and in tree order, each
+/// without `children`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotData {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 200))]
+    pub note: Option<String>,
+    pub nodes: Vec<BookmarkNode>,
+}
+
+/// A snapshot the hub saved; also the `bookmarks_export_snapshot` result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotResult {
+    pub snapshot_id: String,
+    pub folder_count: u32,
+    pub bookmark_count: u32,
+}
+
 /// `bookmarks_search` matches, in tree order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SearchResult {

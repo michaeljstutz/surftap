@@ -19,8 +19,9 @@ pub use pairing::{
 pub use schema::protocol_schema;
 pub use tools::{
     Access, BookmarkRoot, Capabilities, Capability, CapabilitySetting, CapabilitySettings,
-    DuplicateGroup, GetArgs, GetChildrenArgs, GetTreeArgs, NodesResult, Pause, PolicyConfig,
-    RootStorage, SearchArgs, SearchResult, ToolErrorCode, Unlock,
+    DuplicateGroup, ExportSnapshotArgs, GetArgs, GetChildrenArgs, GetTreeArgs, NodesResult, Pause,
+    PolicyConfig, RootStorage, SearchArgs, SearchResult, SnapshotData, SnapshotResult,
+    ToolErrorCode, Unlock,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

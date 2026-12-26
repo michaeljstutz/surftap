@@ -69,12 +69,30 @@ describe('tool-calls fixture', () => {
     expect(validate.HubMessage(fixture.call), JSON.stringify(validate.HubMessage.errors)).toBe(
       true,
     );
-    for (const key of ['callResult', 'callError', 'callPending', 'status']) {
+    for (const key of [
+      'callResult',
+      'callError',
+      'callPending',
+      'status',
+      'snapshotPart',
+      'snapshotPartLast',
+    ]) {
       expect(
         validate.ExtensionMessage(fixture[key]),
         JSON.stringify(validate.ExtensionMessage.errors),
       ).toBe(true);
     }
+    for (const key of ['snapshotSaved', 'snapshotFailed']) {
+      expect(validate.HubMessage(fixture[key]), JSON.stringify(validate.HubMessage.errors)).toBe(
+        true,
+      );
+    }
+    expect(
+      validate.SnapshotData(fixture.snapshotData),
+      JSON.stringify(validate.SnapshotData.errors),
+    ).toBe(true);
+    const parts = [fixture.snapshotPart, fixture.snapshotPartLast] as { data: string }[];
+    expect(JSON.parse(parts.map((part) => part.data).join(''))).toEqual(fixture.snapshotData);
     const { result } = fixture.callResult as { result: unknown };
     expect(validate.Capabilities(result), JSON.stringify(validate.Capabilities.errors)).toBe(true);
   });

@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Access, ToolErrorCode};
+use crate::{Access, SnapshotResult, ToolErrorCode};
 
 /// Version carried in `hello` and `hello_ack`. Additive optional fields do not
 /// bump it; breaking changes do.
@@ -79,6 +79,15 @@ pub enum ExtensionMessage {
         access: Access,
         pending_approvals: u32,
     },
+    /// Part of a snapshot for the hub to save while a call runs:
+    /// consecutive pieces of a `SnapshotData` JSON text. After the piece
+    /// with `last`, the hub answers `snapshot_saved` or `snapshot_failed`
+    /// for the same `callId`.
+    SnapshotPart {
+        call_id: u32,
+        data: String,
+        last: bool,
+    },
     /// Answers `call` when the tool could not run.
     CallError {
         call_id: u32,
@@ -145,6 +154,17 @@ pub enum HubMessage {
         caller: String,
         caller_id: String,
         args: serde_json::Value,
+    },
+    /// The snapshot sent for this call is saved.
+    SnapshotSaved {
+        call_id: u32,
+        snapshot: SnapshotResult,
+    },
+    /// The snapshot sent for this call could not be saved; a call that
+    /// changes bookmarks must not go ahead.
+    SnapshotFailed {
+        call_id: u32,
+        message: String,
     },
     Error {
         code: ErrorCode,
