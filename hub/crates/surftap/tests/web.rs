@@ -1,0 +1,750 @@
+mod common;
+
+use std::time::Duration;
+
+use common::{
+    TestExtension, TestHub, admin_client, admin_request, assert_closed, connect,
+    extension_instance_id, extension_key, handshake_as, pairing_secret, recv, send, spawn_hub,
+    spawn_hub_with,
+};
+use reqwest::{Method, StatusCode, header};
+use serde_json::{Value, json};
+use surftap::{Hub, HubConfig, LoginLink};
+
+/// A browser talking to the admin UI: same-origin by default, no redirects.
+struct Browser {
+    http: reqwest::Client,
+    base: String,
+    cookie: Option<String>,
+}
+
+impl Browser {
+    fn new(hub: &TestHub) -> Self {
+        Self {
+            http: reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .unwrap(),
+            base: format!("http://{}", hub.addr),
+            cookie: None,
+        }
+    }
+
+    async fn signed_in(hub: &TestHub) -> Self {
+        let mut browser = Self::new(hub);
+        let response = browser.redeem(&login_token(hub).await).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        browser.cookie = Some(session_cookie(&response));
+        browser
+    }
+
+    async fn redeem(&self, token: &str) -> reqwest::Response {
+        self.post("/admin/login", &[("token", token)]).await
+    }
+
+    async fn get(&self, path: &str) -> reqwest::Response {
+        self.request(Method::GET, path).send().await.unwrap()
+    }
+
+    async fn post(&self, path: &str, form: &[(&str, &str)]) -> reqwest::Response {
+        self.request(Method::POST, path)
+            .header(header::ORIGIN, &self.base)
+            .form(form)
+            .send()
+            .await
+            .unwrap()
+    }
+
+    fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
+        let request = self.http.request(method, format!("{}{path}", self.base));
+        match &self.cookie {
+            Some(cookie) => request.header(header::COOKIE, cookie),
+            None => request,
+        }
+    }
+
+    async fn page(&self, path: &str) -> String {
+        let response = self.get(path).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        response.text().await.unwrap()
+    }
+}
+
+async fn login_link(hub: &TestHub) -> LoginLink {
+    admin_request(hub, Method::POST, "/login-links", &[])
+        .await
+        .json()
+        .await
+        .unwrap()
+}
+
+async fn login_token(hub: &TestHub) -> String {
+    let link = login_link(hub).await;
+    link.url.rsplit_once('#').unwrap().1.to_owned()
+}
+
+fn session_cookie(response: &reqwest::Response) -> String {
+    let set_cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+    set_cookie.split(';').next().unwrap().to_owned()
+}
+
+fn location(response: &reqwest::Response) -> &str {
+    response.headers()[header::LOCATION].to_str().unwrap()
+}
+
+#[tokio::test]
+async fn login_links_sign_in_once() {
+    let hub = spawn_hub(&[]).await;
+    let link = login_link(&hub).await;
+    assert!(
+        link.url.starts_with("http://127.0.0.1:47831/admin/login#"),
+        "{}",
+        link.url
+    );
+    assert_eq!(link.expires_in_secs, surftap::LOGIN_LINK_TTL.as_secs());
+    let token = link.url.rsplit_once('#').unwrap().1;
+
+    let mut browser = Browser::new(&hub);
+    assert_eq!(browser.get("/admin").await.status(), 401);
+    let login_page = browser.page("/admin/login").await;
+    assert!(login_page.contains("data-login"), "{login_page}");
+
+    let response = browser.redeem(token).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let set_cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+    for attribute in [
+        "Path=/admin",
+        "HttpOnly",
+        "SameSite=Strict",
+        &format!("Max-Age={}", surftap::SESSION_TTL.as_secs()),
+    ] {
+        assert!(set_cookie.contains(attribute), "{set_cookie}");
+    }
+    assert!(!set_cookie.contains("Secure"), "{set_cookie}");
+    browser.cookie = Some(session_cookie(&response));
+
+    let dashboard = browser.get("/admin").await;
+    let csp = dashboard.headers()["content-security-policy"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(csp.contains("default-src 'none'") && csp.contains("script-src 'self'"));
+    // `no-referrer` would make browsers send `Origin: null` on form posts.
+    assert_eq!(dashboard.headers()["referrer-policy"], "same-origin");
+    let html = dashboard.text().await.unwrap();
+    assert!(
+        html.contains("Mac Mini") && html.contains("mac-mini/brave/main"),
+        "{html}"
+    );
+    assert!(!html.contains("class=\"warning\""), "{html}");
+
+    let again = Browser::new(&hub).redeem(token).await;
+    assert_eq!(again.status(), 401, "links are single use");
+}
+
+#[tokio::test]
+async fn tls_public_urls_get_secure_cookies() {
+    for public_url in ["wss://hub.example.ts.net/ws", "WSS://hub.example.ts.net/ws"] {
+        let hub = spawn_hub_with(&[], public_url).await;
+        let link = login_link(&hub).await;
+        assert!(
+            link.url
+                .starts_with("https://hub.example.ts.net/admin/login#")
+        );
+        let response = Browser::new(&hub)
+            .redeem(link.url.rsplit_once('#').unwrap().1)
+            .await;
+        let set_cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert!(
+            set_cookie.ends_with("; Secure"),
+            "{public_url}: {set_cookie}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn plain_http_warning_ignores_scheme_case() {
+    let hub = spawn_hub_with(&["hub.example"], "WS://hub.example/ws").await;
+    let html = Browser::signed_in(&hub)
+        .await
+        .request(Method::GET, "/admin")
+        .header(header::HOST, "hub.example")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(html.contains("plain HTTP"), "{html}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn login_links_and_sessions_expire() {
+    let hub = spawn_hub(&[]).await;
+    let token = login_token(&hub).await;
+    tokio::time::sleep(surftap::LOGIN_LINK_TTL + Duration::from_secs(1)).await;
+    assert_eq!(Browser::new(&hub).redeem(&token).await.status(), 401);
+
+    let browser = Browser::signed_in(&hub).await;
+    assert_eq!(browser.get("/admin").await.status(), 200);
+    tokio::time::sleep(surftap::SESSION_TTL + Duration::from_secs(1)).await;
+    assert_eq!(browser.get("/admin").await.status(), 401);
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_logins_are_rate_limited() {
+    let hub = spawn_hub(&[]).await;
+    let browser = Browser::new(&hub);
+    let token = login_token(&hub).await;
+    for _ in 0..5 {
+        assert_eq!(browser.redeem("AAAA").await.status(), 401);
+    }
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    for _ in 0..5 {
+        assert_eq!(browser.redeem("AAAA").await.status(), 401);
+    }
+    // The limit is per rolling minute, not per fixed window.
+    assert_eq!(browser.redeem(&token).await.status(), 429);
+    tokio::time::sleep(Duration::from_secs(29)).await;
+    assert_eq!(browser.redeem(&token).await.status(), 429);
+    // At 61 s the first five failures have expired but the next five still
+    // count, so five more reach the limit (a fixed window would have reset).
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    for _ in 0..5 {
+        assert_eq!(browser.redeem("AAAA").await.status(), 401);
+    }
+    assert_eq!(browser.redeem(&token).await.status(), 429);
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert_eq!(browser.redeem(&token).await.status(), 204);
+}
+
+#[tokio::test]
+async fn writes_must_be_same_origin() {
+    let hub = spawn_hub(&[]).await;
+    let browser = Browser::signed_in(&hub).await;
+    let path = format!("/admin/targets/{}/revoke", extension_instance_id());
+    for origin in [Some("http://evil.example"), Some("null"), None] {
+        let mut request = browser.request(Method::POST, &path);
+        if let Some(origin) = origin {
+            request = request.header(header::ORIGIN, origin);
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), 403, "{origin:?}");
+    }
+    assert!(hub.hub.extension(&extension_instance_id()).is_some());
+
+    let cross_site_login = Browser::new(&hub)
+        .request(Method::POST, "/admin/login")
+        .header(header::ORIGIN, "http://evil.example")
+        .form(&[("token", login_token(&hub).await)])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cross_site_login.status(), 403);
+}
+
+#[tokio::test]
+async fn admin_pages_apply_the_host_allowlist() {
+    let hub = spawn_hub(&["hub.example"]).await;
+    let browser = Browser::signed_in(&hub).await;
+    let response = browser
+        .request(Method::GET, "/admin")
+        .header(header::HOST, "evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 403);
+
+    // A non-loopback host over plain HTTP gets a warning.
+    let html = browser
+        .request(Method::GET, "/admin")
+        .header(header::HOST, "hub.example")
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(html.contains("plain HTTP"), "{html}");
+}
+
+#[tokio::test]
+async fn sign_out_and_logout_all() {
+    let hub = spawn_hub(&[]).await;
+    let browser = Browser::signed_in(&hub).await;
+    let response = browser.post("/admin/logout", &[]).await;
+    assert_eq!(response.status(), 303);
+    assert!(
+        response.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .contains("Max-Age=0")
+    );
+    assert_eq!(browser.get("/admin").await.status(), 401);
+
+    let first = Browser::signed_in(&hub).await;
+    let second = Browser::signed_in(&hub).await;
+    let mut out = Vec::new();
+    let url = surftap::client::admin_link(&admin_client(&hub), &mut out)
+        .await
+        .unwrap();
+    let printed = String::from_utf8(out).unwrap();
+    assert!(
+        printed.contains(&url) && !printed.contains("Warning"),
+        "{printed}"
+    );
+
+    let mut out = Vec::new();
+    surftap::client::logout_all(&admin_client(&hub), &mut out)
+        .await
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "Signed out all admin UI sessions.\n"
+    );
+    assert_eq!(first.get("/admin").await.status(), 401);
+    assert_eq!(second.get("/admin").await.status(), 401);
+    let unused = url.rsplit_once('#').unwrap().1;
+    assert_eq!(Browser::new(&hub).redeem(unused).await.status(), 401);
+}
+
+#[tokio::test]
+async fn the_cli_warns_about_plain_http_links_to_other_hosts() {
+    let hub = spawn_hub_with(&[], "ws://hub.example:47831/ws").await;
+    let mut out = Vec::new();
+    surftap::client::admin_link(&admin_client(&hub), &mut out)
+        .await
+        .unwrap();
+    let printed = String::from_utf8(out).unwrap();
+    assert!(
+        printed.contains("http://hub.example:47831/admin/login#"),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("Warning: this link uses plain HTTP"),
+        "{printed}"
+    );
+}
+
+#[tokio::test]
+async fn pairing_through_the_web_ui() {
+    let hub = spawn_hub(&[]).await;
+    let browser = Browser::signed_in(&hub).await;
+    let started = browser.post("/admin/pairing", &[]).await;
+    assert_eq!(started.status(), 303);
+    let pairing_page = location(&started).to_owned();
+    let session = pairing_page.rsplit_once('/').unwrap().1.to_owned();
+
+    let html = browser.page(&pairing_page).await;
+    assert!(html.contains("data-state=\"waiting\""), "{html}");
+    let pairing_string = html
+        .split("<code class=\"pairing-string\">")
+        .nth(1)
+        .and_then(|rest| rest.split_once("</code>"))
+        .unwrap()
+        .0
+        .to_owned();
+    assert!(pairing_string.starts_with("ws://127.0.0.1:47831/ws#"));
+
+    let mut ext = TestExtension::new(60);
+    ext.alias = Some("<script>x");
+    let mut socket = connect(&hub).await;
+    send(&mut socket, ext.pair_hello()).await;
+    let ack = recv(&mut socket).await;
+    let (confirm, code) = ext.confirm(&ack, &pairing_secret(&pairing_string));
+    send(&mut socket, confirm).await;
+
+    let status_path = format!("{pairing_page}/status");
+    let mut status = Value::Null;
+    for _ in 0..200 {
+        status = browser.get(&status_path).await.json().await.unwrap();
+        if status["state"] == "pending" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(status["state"], "pending", "{status}");
+    let html = browser.page(&pairing_page).await;
+    assert!(
+        html.contains(&format!("<p class=\"code\">{code}</p>")),
+        "{html}"
+    );
+    assert!(html.contains("&lt;script&gt;x"), "alias is escaped");
+    assert!(!html.contains("<script>x"), "{html}");
+
+    let approved = browser
+        .post(&format!("/admin/pairing/{session}/approve"), &[])
+        .await;
+    assert_eq!(approved.status(), 303);
+    assert_eq!(recv(&mut socket).await["type"], "pair_complete");
+    assert_closed(&mut socket).await;
+    let again = browser
+        .post(&format!("/admin/pairing/{session}/reject"), &[])
+        .await;
+    assert_eq!(again.status(), 409);
+    let html = browser.page(&pairing_page).await;
+    assert!(
+        html.contains("Paired <code>laptop/chrome/work</code>"),
+        "{html}"
+    );
+
+    let dashboard = browser.page("/admin").await;
+    assert!(dashboard.contains(&ext.instance_id()), "{dashboard}");
+}
+
+#[tokio::test]
+async fn targets_can_be_renamed_and_aliased() {
+    let hub = spawn_hub(&[]).await;
+    let browser = Browser::signed_in(&hub).await;
+    let path = format!("/admin/targets/{}", extension_instance_id());
+
+    let saved = browser
+        .post(
+            &path,
+            &[
+                ("display_name", " <img src=x> "),
+                ("aliases", "mini\r\n desk \r\n\r\n"),
+            ],
+        )
+        .await;
+    assert_eq!(saved.status(), 303);
+    let reloaded = Hub::load(HubConfig {
+        data_dir: hub.data_dir.path().to_owned(),
+        allowed_hosts: vec![],
+        public_url: "ws://127.0.0.1:1/ws".to_owned(),
+    })
+    .unwrap()
+    .extension(&extension_instance_id())
+    .unwrap();
+    assert_eq!(reloaded.display_name, "<img src=x>");
+    assert_eq!(reloaded.aliases, ["mini", "desk"]);
+    let html = browser.page("/admin").await;
+    assert!(
+        html.contains("&lt;img src=x&gt;") && !html.contains("<img"),
+        "{html}"
+    );
+
+    let too_many = (0..9)
+        .map(|i| format!("a{i}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for (display_name, aliases, reason) in [
+        ("", "", "display name"),
+        ("ok", "a/b", "alias"),
+        ("ok", "desk\nDESK", "listed twice"),
+        ("ok", "mac-mini/brave/main", "alias"),
+        ("ok", &too_many, "at most 8"),
+    ] {
+        let response = browser
+            .post(
+                &path,
+                &[("display_name", display_name), ("aliases", aliases)],
+            )
+            .await;
+        assert_eq!(response.status(), 400, "{display_name:?} {aliases:?}");
+        let body = response.text().await.unwrap();
+        assert!(body.contains(reason), "{body}");
+    }
+    assert_eq!(
+        hub.hub.extension(&extension_instance_id()).unwrap().aliases,
+        ["mini", "desk"]
+    );
+
+    let missing = browser
+        .post(
+            "/admin/targets/tgt_missing",
+            &[("display_name", "x"), ("aliases", "")],
+        )
+        .await;
+    assert_eq!(missing.status(), 404);
+}
+
+#[tokio::test]
+async fn aliases_cannot_name_another_target() {
+    let hub = spawn_hub(&[]).await;
+    let browser = Browser::signed_in(&hub).await;
+    let ext = TestExtension::new(61);
+    let started = admin_request(&hub, Method::POST, "/pairing", &[])
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let mut socket = connect(&hub).await;
+    send(&mut socket, ext.pair_hello()).await;
+    let ack = recv(&mut socket).await;
+    let secret = pairing_secret(started["pairingString"].as_str().unwrap());
+    send(&mut socket, ext.confirm(&ack, &secret).0).await;
+    let session = started["session"].as_u64().unwrap();
+    for _ in 0..200 {
+        let approve = admin_request(
+            &hub,
+            Method::POST,
+            &format!("/pairing/{session}/approve"),
+            &[],
+        )
+        .await;
+        if approve.status() == 204 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(
+        recv(&mut socket).await,
+        json!({ "type": "pair_complete", "targetKey": "laptop/chrome/work" })
+    );
+
+    let path = format!("/admin/targets/{}", ext.instance_id());
+    for alias in ["Mini", "m-i_n i"] {
+        let response = browser
+            .post(&path, &[("display_name", "Laptop"), ("aliases", alias)])
+            .await;
+        assert_eq!(response.status(), 400, "{alias}");
+        assert!(
+            response
+                .text()
+                .await
+                .unwrap()
+                .contains("already names mac-mini/brave/main")
+        );
+    }
+}
+
+#[tokio::test]
+async fn revoking_from_the_web_ui() {
+    let hub = spawn_hub(&[]).await;
+    let browser = Browser::signed_in(&hub).await;
+    let (mut socket, ready) = handshake_as(&hub, &extension_key()).await;
+    assert_eq!(ready["type"], "ready");
+    let path = format!("/admin/targets/{}/revoke", extension_instance_id());
+    let response = browser.post(&path, &[]).await;
+    assert_eq!(response.status(), 303);
+    assert_eq!(location(&response), "/admin");
+    assert_closed(&mut socket).await;
+    assert!(hub.hub.extension(&extension_instance_id()).is_none());
+    assert_eq!(browser.post(&path, &[]).await.status(), 404);
+    assert!(
+        browser
+            .page("/admin")
+            .await
+            .contains("No paired browsers yet.")
+    );
+}
+
+#[tokio::test]
+async fn the_dashboard_shows_presence_and_metadata() {
+    let hub = spawn_hub(&[]).await;
+    let browser = Browser::signed_in(&hub).await;
+    let html = browser.page("/admin").await;
+    assert!(
+        html.contains("offline, not seen since the hub started"),
+        "{html}"
+    );
+
+    let (socket, ready) = handshake_as(&hub, &extension_key()).await;
+    assert_eq!(ready["type"], "ready");
+    let html = browser.page("/admin").await;
+    assert!(html.contains("online, connected just now"), "{html}");
+    assert!(html.contains("<dt>Extension</dt><dd>0.0.0</dd>"), "{html}");
+
+    drop(socket);
+    for _ in 0..200 {
+        if !hub.hub.is_online(&extension_instance_id()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let html = browser.page("/admin").await;
+    assert!(html.contains("offline, last seen just now"), "{html}");
+}
+
+#[tokio::test]
+async fn static_assets_and_unknown_sessions() {
+    let hub = spawn_hub(&[]).await;
+    let browser = Browser::signed_in(&hub).await;
+    let script = Browser::new(&hub).get("/admin/static/admin.js").await;
+    assert_eq!(script.status(), 200);
+    assert!(
+        script.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/javascript")
+    );
+    let css = Browser::new(&hub).get("/admin/static/admin.css").await;
+    assert!(
+        css.headers()[header::CONTENT_TYPE]
+            .to_str()
+            .unwrap()
+            .starts_with("text/css")
+    );
+
+    let html = browser.page("/admin/pairing/12345").await;
+    assert!(
+        html.contains("A newer pairing session replaced this one."),
+        "{html}"
+    );
+    assert_eq!(
+        browser
+            .post("/admin/pairing/12345/approve", &[])
+            .await
+            .status(),
+        409
+    );
+    let mut forged = Browser::new(&hub);
+    forged.cookie = Some("surftap_admin=AAAA".to_owned());
+    assert_eq!(forged.get("/admin").await.status(), 401);
+}
+
+#[test]
+fn hub_refuses_a_non_websocket_public_url() {
+    let dir = common::private_tempdir();
+    let err = Hub::load(HubConfig {
+        data_dir: dir.path().to_owned(),
+        allowed_hosts: vec![],
+        public_url: "http://127.0.0.1/ws".to_owned(),
+    })
+    .err()
+    .expect("must fail");
+    assert!(err.to_string().contains("ws:// or wss://"), "{err}");
+}
+
+#[tokio::test]
+async fn aliases_with_commas_survive_a_rename() {
+    let hub = spawn_hub(&[]).await;
+    let browser = Browser::signed_in(&hub).await;
+    let path = format!("/admin/targets/{}", extension_instance_id());
+    let saved = browser
+        .post(
+            &path,
+            &[
+                ("display_name", "Mac Mini"),
+                ("aliases", "home,office\nmini"),
+            ],
+        )
+        .await;
+    assert_eq!(saved.status(), 303);
+    let html = browser.page("/admin").await;
+    let textarea = html
+        .split("<textarea name=\"aliases\" rows=\"3\">")
+        .nth(1)
+        .and_then(|rest| rest.split_once("</textarea>"))
+        .unwrap()
+        .0
+        .to_owned();
+    assert_eq!(textarea, "home,office\nmini");
+    let renamed = browser
+        .post(&path, &[("display_name", "Desk"), ("aliases", &textarea)])
+        .await;
+    assert_eq!(renamed.status(), 303);
+    let target = hub.hub.extension(&extension_instance_id()).unwrap();
+    assert_eq!(target.display_name, "Desk");
+    assert_eq!(target.aliases, ["home,office", "mini"]);
+}
+
+/// Pairs `ext` through the admin API, running `before_approve` while the
+/// request is pending, and returns the pending request as JSON.
+async fn pair_via_api(
+    hub: &TestHub,
+    ext: &TestExtension,
+    before_approve: impl AsyncFnOnce(),
+) -> Value {
+    let started: Value = admin_request(hub, Method::POST, "/pairing", &[])
+        .await
+        .json()
+        .await
+        .unwrap();
+    let session = started["session"].as_u64().unwrap();
+    let mut socket = connect(hub).await;
+    send(&mut socket, ext.pair_hello()).await;
+    let ack = recv(&mut socket).await;
+    let secret = pairing_secret(started["pairingString"].as_str().unwrap());
+    send(&mut socket, ext.confirm(&ack, &secret).0).await;
+    let mut status = Value::Null;
+    for _ in 0..200 {
+        status = admin_request(hub, Method::GET, &format!("/pairing/{session}"), &[])
+            .await
+            .json()
+            .await
+            .unwrap();
+        if status["state"] == "pending" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(status["state"], "pending", "{status}");
+    before_approve().await;
+    let approve = admin_request(
+        hub,
+        Method::POST,
+        &format!("/pairing/{session}/approve"),
+        &[],
+    )
+    .await;
+    assert_eq!(approve.status(), 204);
+    assert_eq!(recv(&mut socket).await["type"], "pair_complete");
+    status["request"].clone()
+}
+
+#[tokio::test]
+async fn pairing_aliases_cannot_name_another_target() {
+    let hub = spawn_hub(&[]).await;
+    let mut ext = TestExtension::new(62);
+    ext.alias = Some("Mini");
+    let request = pair_via_api(&hub, &ext, async || {}).await;
+    assert_eq!(request["aliasTakenBy"], "mac-mini/brave/main");
+    assert!(
+        hub.hub
+            .extension(&ext.instance_id())
+            .unwrap()
+            .aliases
+            .is_empty()
+    );
+
+    // An alias claimed through the web UI while the request is pending.
+    let browser = Browser::signed_in(&hub).await;
+    let mut ext = TestExtension::new(63);
+    (ext.machine, ext.alias) = ("desk", Some("office"));
+    let request = pair_via_api(&hub, &ext, async || {
+        let path = format!("/admin/targets/{}", extension_instance_id());
+        let saved = browser
+            .post(
+                &path,
+                &[("display_name", "Mac Mini"), ("aliases", "office")],
+            )
+            .await;
+        assert_eq!(saved.status(), 303);
+    })
+    .await;
+    assert_eq!(request["aliasTakenBy"], Value::Null);
+    assert!(
+        hub.hub
+            .extension(&ext.instance_id())
+            .unwrap()
+            .aliases
+            .is_empty()
+    );
+    assert_eq!(
+        hub.hub.extension(&extension_instance_id()).unwrap().aliases,
+        ["office"]
+    );
+}
+
+#[tokio::test]
+async fn failed_saves_leave_targets_unchanged() {
+    let hub = spawn_hub(&[]).await;
+    let browser = Browser::signed_in(&hub).await;
+    // A directory where the save's temp file goes cannot be removed as a
+    // stale file, even by root, so every save fails.
+    let blocker = hub.data_dir.path().join("state.json.tmp");
+    std::fs::create_dir(&blocker).unwrap();
+    std::fs::write(blocker.join("keep"), b"").unwrap();
+    let path = format!("/admin/targets/{}", extension_instance_id());
+    let renamed = browser
+        .post(&path, &[("display_name", "Renamed"), ("aliases", "")])
+        .await;
+    let revoked = browser.post(&format!("{path}/revoke"), &[]).await;
+    assert_eq!(renamed.status(), 500);
+    assert_eq!(revoked.status(), 500);
+    let target = hub.hub.extension(&extension_instance_id()).unwrap();
+    assert_eq!(target.display_name, "Mac Mini");
+    assert_eq!(target.aliases, ["mini"]);
+}

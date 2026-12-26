@@ -83,13 +83,17 @@ pub fn write_private(path: &Path, contents: &[u8]) {
 
 /// Starts a hub on an ephemeral port with one paired extension.
 pub async fn spawn_hub(allowed_hosts: &[&str]) -> TestHub {
+    spawn_hub_with(allowed_hosts, "ws://127.0.0.1:47831/ws").await
+}
+
+pub async fn spawn_hub_with(allowed_hosts: &[&str], public_url: &str) -> TestHub {
     let data_dir = private_tempdir();
     write_paired_state(data_dir.path());
     let hub = Arc::new(
         Hub::load(HubConfig {
             data_dir: data_dir.path().to_owned(),
             allowed_hosts: allowed_hosts.iter().map(|h| h.to_string()).collect(),
-            public_url: "ws://127.0.0.1:47831/ws".to_owned(),
+            public_url: public_url.to_owned(),
         })
         .unwrap(),
     );

@@ -1,0 +1,681 @@
+//! Admin web UI: server-rendered pages under `/admin`. A browser signs in
+//! with a one-time link from `surftap admin` and gets an in-memory session.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime};
+
+use axum::extract::{Form, Path, Request, State};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
+use axum::middleware::{self, Next};
+use axum::response::{Html, IntoResponse, Redirect, Response};
+use axum::routing::{get, post};
+use axum::{Extension, Json, Router};
+use data_encoding::BASE64URL_NOPAD;
+use serde::Deserialize;
+use tokio::time::Instant;
+
+use crate::admin::{LoginLink, PairingStatus};
+use crate::{Hub, PairedExtension, Presence, UpdateError, filter};
+
+/// How long a `surftap admin` link can be redeemed.
+pub const LOGIN_LINK_TTL: Duration = Duration::from_secs(120);
+/// How long a signed-in browser session lasts.
+pub const SESSION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+const LOGIN_FAILURE_LIMIT: usize = 10;
+const LOGIN_FAILURE_WINDOW: Duration = Duration::from_secs(60);
+const COOKIE: &str = "surftap_admin";
+const CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; \
+                   form-action 'self'; frame-ancestors 'none'; base-uri 'none'";
+
+type Token = [u8; 32];
+
+#[derive(Default)]
+pub(crate) struct Sessions {
+    login_links: HashMap<Token, Instant>,
+    sessions: HashMap<Token, Instant>,
+    /// Times of failed sign-ins within the last `LOGIN_FAILURE_WINDOW`.
+    failures: VecDeque<Instant>,
+}
+
+enum LoginError {
+    Invalid,
+    RateLimited,
+}
+
+#[derive(Clone, Copy)]
+struct Session(Token);
+
+fn random_token() -> Token {
+    let mut token = [0u8; 32];
+    getrandom::fill(&mut token).expect("OS random number generator unavailable");
+    token
+}
+
+fn decode_token(text: &str) -> Option<Token> {
+    BASE64URL_NOPAD
+        .decode(text.as_bytes())
+        .ok()?
+        .try_into()
+        .ok()
+}
+
+/// The `http(s)` URL for `path` on the host extensions reach at the
+/// `ws(s)` `public_url`.
+pub(crate) fn admin_url(public_url: &str, path: &str) -> Option<reqwest::Url> {
+    let mut url = reqwest::Url::parse(public_url).ok()?;
+    let scheme = match url.scheme() {
+        "ws" => "http",
+        "wss" => "https",
+        _ => return None,
+    };
+    url.host_str().filter(|host| !host.is_empty())?;
+    url.set_scheme(scheme).ok()?;
+    url.set_path(path);
+    url.set_query(None);
+    url.set_fragment(None);
+    Some(url)
+}
+
+impl Hub {
+    pub(crate) fn create_login_link(&self) -> LoginLink {
+        let token = random_token();
+        let now = Instant::now();
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.login_links.retain(|_, expires| *expires > now);
+        sessions.login_links.insert(token, now + LOGIN_LINK_TTL);
+        let mut url =
+            admin_url(&self.public_url, "/admin/login").expect("public URL checked in Hub::load");
+        // In the fragment so it never reaches logs, proxies, or `Referer`.
+        url.set_fragment(Some(&BASE64URL_NOPAD.encode(&token)));
+        LoginLink {
+            url: url.into(),
+            expires_in_secs: LOGIN_LINK_TTL.as_secs(),
+        }
+    }
+
+    /// Consumes a login link and opens a session. Failures are limited per
+    /// rolling minute across all clients; the links are 256-bit random.
+    fn redeem_login_link(&self, presented: &str) -> Result<Token, LoginError> {
+        let now = Instant::now();
+        let mut sessions = self.sessions.lock().unwrap();
+        while sessions
+            .failures
+            .front()
+            .is_some_and(|failed| now >= *failed + LOGIN_FAILURE_WINDOW)
+        {
+            sessions.failures.pop_front();
+        }
+        if sessions.failures.len() >= LOGIN_FAILURE_LIMIT {
+            return Err(LoginError::RateLimited);
+        }
+        let valid = decode_token(presented)
+            .and_then(|token| sessions.login_links.remove(&token))
+            .is_some_and(|expires| expires > now);
+        if !valid {
+            sessions.failures.push_back(now);
+            return Err(LoginError::Invalid);
+        }
+        let session = random_token();
+        sessions.sessions.retain(|_, expires| *expires > now);
+        sessions.sessions.insert(session, now + SESSION_TTL);
+        Ok(session)
+    }
+
+    fn session_valid(&self, token: &Token) -> bool {
+        let now = Instant::now();
+        let mut sessions = self.sessions.lock().unwrap();
+        match sessions.sessions.get(token) {
+            Some(expires) if *expires > now => true,
+            Some(_) => {
+                sessions.sessions.remove(token);
+                false
+            }
+            None => false,
+        }
+    }
+
+    fn end_session(&self, token: &Token) {
+        self.sessions.lock().unwrap().sessions.remove(token);
+    }
+
+    /// Signs out every browser and voids unused login links.
+    pub(crate) fn end_all_sessions(&self) {
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.sessions.clear();
+        sessions.login_links.clear();
+    }
+
+    fn session_cookie(&self, token: Option<&Token>) -> String {
+        let secure = if self.public_tls { "; Secure" } else { "" };
+        let (value, max_age) = match token {
+            Some(token) => (BASE64URL_NOPAD.encode(token), SESSION_TTL.as_secs()),
+            None => (String::new(), 0),
+        };
+        format!(
+            "{COOKIE}={value}; Path=/admin; HttpOnly; SameSite=Strict; Max-Age={max_age}{secure}"
+        )
+    }
+}
+
+pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
+    let signed_in = Router::new()
+        .route("/admin", get(dashboard))
+        .route("/admin/logout", post(logout))
+        .route("/admin/pairing", post(start_pairing))
+        .route("/admin/pairing/{session}", get(pairing_page))
+        .route("/admin/pairing/{session}/status", get(pairing_status))
+        .route("/admin/pairing/{session}/approve", post(approve))
+        .route("/admin/pairing/{session}/reject", post(reject))
+        .route("/admin/targets/{instance_id}", post(update_target))
+        .route("/admin/targets/{instance_id}/revoke", post(revoke))
+        .route_layer(middleware::from_fn_with_state(hub, require_session));
+    Router::new()
+        .route("/admin/login", get(login_page).post(login))
+        .route("/admin/static/admin.js", get(script))
+        .route("/admin/static/admin.css", get(stylesheet))
+        .merge(signed_in)
+        .route_layer(middleware::from_fn(browser_checks))
+}
+
+/// Refuses cross-origin writes and sets restrictive response headers.
+async fn browser_checks(request: Request, next: Next) -> Response {
+    let write = !matches!(*request.method(), Method::GET | Method::HEAD);
+    let mut response = if write && !same_origin(request.headers()) {
+        (StatusCode::FORBIDDEN, "cross-origin request refused").into_response()
+    } else {
+        next.run(request).await
+    };
+    let headers = response.headers_mut();
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CSP),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    headers.insert(
+        header::REFERRER_POLICY,
+        // Not `no-referrer`: that makes browsers send `Origin: null` on form
+        // posts, which the same-origin check refuses.
+        HeaderValue::from_static("same-origin"),
+    );
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+/// Browsers send `Origin` on every non-GET request; it must name this host.
+fn same_origin(headers: &HeaderMap) -> bool {
+    let (Some(origin), Some(host)) = (headers.get(header::ORIGIN), headers.get(header::HOST))
+    else {
+        return false;
+    };
+    let (Ok(origin), Ok(host)) = (origin.to_str(), host.to_str()) else {
+        return false;
+    };
+    origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))
+        .is_some_and(|authority| authority.eq_ignore_ascii_case(host))
+}
+
+async fn require_session(
+    State(hub): State<Arc<Hub>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
+    match cookie_token(request.headers()) {
+        Some(token) if hub.session_valid(&token) => {
+            request.extensions_mut().insert(Session(token));
+            next.run(request).await
+        }
+        _ => message(
+            StatusCode::UNAUTHORIZED,
+            "Sign in",
+            "<p>Not signed in. On the hub host, run <code>surftap admin</code> and open the link it prints.</p>",
+        ),
+    }
+}
+
+fn cookie_token(headers: &HeaderMap) -> Option<Token> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .find(|(name, _)| *name == COOKIE)
+        .and_then(|(_, value)| decode_token(value))
+}
+
+async fn login_page() -> Html<String> {
+    page(
+        "Sign in",
+        "<p id=\"login-status\" data-login>Signing in...</p>\
+         <noscript><p>Signing in needs JavaScript.</p></noscript>",
+    )
+}
+
+#[derive(Deserialize)]
+struct LoginForm {
+    token: String,
+}
+
+async fn login(State(hub): State<Arc<Hub>>, Form(form): Form<LoginForm>) -> Response {
+    match hub.redeem_login_link(&form.token) {
+        Ok(session) => (
+            StatusCode::NO_CONTENT,
+            [(header::SET_COOKIE, hub.session_cookie(Some(&session)))],
+        )
+            .into_response(),
+        Err(LoginError::RateLimited) => (
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many failed sign-in attempts; try again in a minute",
+        )
+            .into_response(),
+        Err(LoginError::Invalid) => (
+            StatusCode::UNAUTHORIZED,
+            "login link is invalid, expired, or already used",
+        )
+            .into_response(),
+    }
+}
+
+async fn logout(State(hub): State<Arc<Hub>>, Extension(session): Extension<Session>) -> Response {
+    hub.end_session(&session.0);
+    (
+        [(header::SET_COOKIE, hub.session_cookie(None))],
+        Redirect::to("/admin"),
+    )
+        .into_response()
+}
+
+async fn dashboard(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Html<String> {
+    let mut body = String::new();
+    let loopback = filter::host_name(&headers).is_some_and(|host| filter::is_loopback(&host));
+    if !hub.public_tls && !loopback {
+        body.push_str(
+            "<p class=\"warning\">This page is served over plain HTTP to a non-loopback host, \
+             so the session cookie can be read on the network. Serve the hub behind TLS and set \
+             <code>SURFTAP_PUBLIC_URL</code> to a <code>wss://</code> URL.</p>",
+        );
+    }
+    body.push_str(
+        "<form method=\"post\" action=\"/admin/pairing\"><button>Pair a browser</button></form>\
+         <h2>Paired browsers</h2>",
+    );
+    let targets = hub.extensions();
+    if targets.is_empty() {
+        body.push_str("<p>No paired browsers yet.</p>");
+    }
+    for target in &targets {
+        body.push_str(&target_section(target, &hub.presence(&target.instance_id)));
+    }
+    body.push_str(
+        "<form method=\"post\" action=\"/admin/logout\"><button class=\"secondary\">Sign out</button></form>",
+    );
+    page("SurfTap admin", &body)
+}
+
+fn target_section(target: &PairedExtension, presence: &Presence) -> String {
+    let id = esc(&target.instance_id);
+    let name = esc(&target.display_name);
+    let mut details = vec![
+        (
+            "Target key",
+            format!("<code>{}</code>", esc(&target.slug())),
+        ),
+        ("Instance", format!("<code>{id}</code>")),
+    ];
+    match presence {
+        Presence::Online { since, meta } => {
+            details.push(("Status", format!("online, connected {}", ago(*since))));
+            details.push(("Extension", esc(&meta.extension_version)));
+            let browser_version = meta.browser_version.as_deref().unwrap_or_default();
+            details.push((
+                "Browser",
+                esc(format!("{} {browser_version}", meta.browser).trim()),
+            ));
+            if let Some(os) = &meta.os {
+                details.push(("OS", esc(os)));
+            }
+        }
+        Presence::Offline {
+            last_seen: Some(seen),
+        } => details.push(("Status", format!("offline, last seen {}", ago(*seen)))),
+        Presence::Offline { last_seen: None } => details.push((
+            "Status",
+            "offline, not seen since the hub started".to_owned(),
+        )),
+    }
+    let details: String = details
+        .into_iter()
+        .map(|(term, value)| format!("<dt>{term}</dt><dd>{value}</dd>"))
+        .collect();
+    format!(
+        "<section class=\"target\"><h3>{name}</h3><dl>{details}</dl>\
+         <form method=\"post\" action=\"/admin/targets/{id}\" class=\"edit\">\
+         <label>Display name <input name=\"display_name\" value=\"{name}\" required maxlength=\"64\"></label>\
+         <label>Aliases (one per line) <textarea name=\"aliases\" rows=\"3\">{aliases}</textarea></label>\
+         <button>Save</button></form>\
+         <form method=\"post\" action=\"/admin/targets/{id}/revoke\" \
+         data-confirm=\"Revoke {name}? It must pair again to reconnect.\">\
+         <button class=\"danger\">Revoke</button></form></section>",
+        aliases = esc(&target.aliases.join("\n")),
+    )
+}
+
+/// Coarse relative time, e.g. `3 min ago`.
+fn ago(time: SystemTime) -> String {
+    let secs = SystemTime::now()
+        .duration_since(time)
+        .unwrap_or_default()
+        .as_secs();
+    match secs {
+        0..60 => "just now".to_owned(),
+        60..3600 => format!("{} min ago", secs / 60),
+        3600..86400 => format!("{} h ago", secs / 3600),
+        _ => format!("{} d ago", secs / 86400),
+    }
+}
+
+async fn start_pairing(State(hub): State<Arc<Hub>>) -> Redirect {
+    let started = hub.start_pairing();
+    Redirect::to(&format!("/admin/pairing/{}", started.session))
+}
+
+async fn pairing_page(State(hub): State<Arc<Hub>>, Path(session): Path<u64>) -> Html<String> {
+    let status = hub.pairing_status(session);
+    let state = serde_json::to_value(&status).expect("serializable")["state"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let mut body =
+        format!("<div id=\"pairing\" data-session=\"{session}\" data-state=\"{state}\">");
+    let mut finished = true;
+    match &status {
+        PairingStatus::Waiting { expires_in_secs } => {
+            finished = false;
+            match hub.pairing_string_for(session) {
+                Some(pairing_string) => body.push_str(&format!(
+                    "<p>Paste this into the SurfTap extension within {expires_in_secs} seconds:</p>\
+                     <p><code class=\"pairing-string\">{}</code></p><p>Waiting for the extension...</p>",
+                    esc(&pairing_string)
+                )),
+                None => body.push_str("<p>The pairing session ended.</p>"),
+            }
+        }
+        PairingStatus::Pending { request } => {
+            finished = false;
+            let mut details = vec![
+                ("Machine", esc(&request.machine)),
+                (
+                    "Browser",
+                    esc(format!(
+                        "{} {}",
+                        request.browser,
+                        request.browser_version.as_deref().unwrap_or_default()
+                    )
+                    .trim()),
+                ),
+                ("Profile", esc(&request.profile)),
+            ];
+            if let Some(alias) = &request.alias {
+                let note = request
+                    .alias_taken_by
+                    .as_ref()
+                    .map(|owner| format!(" (already names {}; it will not be added)", esc(owner)))
+                    .unwrap_or_default();
+                details.push(("Alias", format!("{}{note}", esc(alias))));
+            }
+            if let Some(os) = &request.os {
+                details.push(("OS", esc(os)));
+            }
+            details.push(("Extension", esc(&request.extension_version)));
+            let details: String = details
+                .into_iter()
+                .map(|(term, value)| format!("<dt>{term}</dt><dd>{value}</dd>"))
+                .collect();
+            body.push_str(&format!(
+                "<p>Pairing request from <code>{}</code></p><dl>{details}</dl>",
+                esc(&request.instance_id)
+            ));
+            if let Some(replaced) = &request.replaces {
+                body.push_str(&format!(
+                    "<p class=\"warning\">Approving revokes {} (<code>{}</code>).</p>",
+                    esc(&replaced.slug),
+                    esc(&replaced.instance_id)
+                ));
+            }
+            body.push_str(&format!(
+                "<p>Confirmation code</p><p class=\"code\">{code}</p>\
+                 <p>Approve only if the extension shows the same code.</p>\
+                 <form method=\"post\" action=\"/admin/pairing/{session}/approve\"><button>Approve</button></form>\
+                 <form method=\"post\" action=\"/admin/pairing/{session}/reject\"><button class=\"danger\">Reject</button></form>",
+                code = esc(&request.code)
+            ));
+        }
+        PairingStatus::Approved { target_key } => {
+            body.push_str(&format!("<p>Paired <code>{}</code>.</p>", esc(target_key)))
+        }
+        PairingStatus::Rejected => body.push_str("<p>Pairing rejected.</p>"),
+        PairingStatus::Expired => body.push_str("<p>The pairing session expired.</p>"),
+        PairingStatus::Burned => {
+            body.push_str("<p>Too many failed attempts; the pairing session was closed.</p>");
+        }
+        PairingStatus::Cancelled => body.push_str("<p>The extension cancelled pairing.</p>"),
+        PairingStatus::Failed => {
+            body.push_str("<p>The hub could not save the pairing. Check its logs.</p>");
+        }
+        PairingStatus::Superseded => {
+            body.push_str("<p>A newer pairing session replaced this one.</p>");
+        }
+    }
+    body.push_str("</div>");
+    if finished {
+        body.push_str(
+            "<form method=\"post\" action=\"/admin/pairing\"><button>Pair another browser</button></form>",
+        );
+    }
+    body.push_str("<p><a href=\"/admin\">Back to paired browsers</a></p>");
+    page("Pair a browser", &body)
+}
+
+async fn pairing_status(
+    State(hub): State<Arc<Hub>>,
+    Path(session): Path<u64>,
+) -> Json<PairingStatus> {
+    Json(hub.pairing_status(session))
+}
+
+async fn approve(State(hub): State<Arc<Hub>>, Path(session): Path<u64>) -> Response {
+    decide(&hub, session, true)
+}
+
+async fn reject(State(hub): State<Arc<Hub>>, Path(session): Path<u64>) -> Response {
+    decide(&hub, session, false)
+}
+
+fn decide(hub: &Hub, session: u64, approve: bool) -> Response {
+    if hub.decide_pairing(session, approve) {
+        Redirect::to(&format!("/admin/pairing/{session}")).into_response()
+    } else {
+        message(
+            StatusCode::CONFLICT,
+            "Pair a browser",
+            &format!(
+                "<p>This request is no longer waiting for a decision.</p>\
+                 <p><a href=\"/admin/pairing/{session}\">Back to the pairing session</a></p>"
+            ),
+        )
+    }
+}
+
+#[derive(Deserialize)]
+struct TargetForm {
+    display_name: String,
+    aliases: String,
+}
+
+async fn update_target(
+    State(hub): State<Arc<Hub>>,
+    Path(instance_id): Path<String>,
+    Form(form): Form<TargetForm>,
+) -> Response {
+    let aliases = form
+        .aliases
+        .lines()
+        .map(str::trim)
+        .filter(|alias| !alias.is_empty())
+        .map(str::to_owned)
+        .collect();
+    match hub.update_target(&instance_id, form.display_name.trim(), aliases) {
+        Ok(()) => Redirect::to("/admin").into_response(),
+        Err(UpdateError::NotFound) => not_found(),
+        Err(UpdateError::Invalid(reason)) => message(
+            StatusCode::BAD_REQUEST,
+            "Not saved",
+            &format!(
+                "<p>{}</p><p><a href=\"/admin\">Back to paired browsers</a></p>",
+                esc(&reason)
+            ),
+        ),
+        Err(UpdateError::Io(err)) => save_failed(&err),
+    }
+}
+
+async fn revoke(State(hub): State<Arc<Hub>>, Path(instance_id): Path<String>) -> Response {
+    match hub.revoke(&instance_id) {
+        Ok(true) => Redirect::to("/admin").into_response(),
+        Ok(false) => not_found(),
+        Err(err) => save_failed(&err),
+    }
+}
+
+fn not_found() -> Response {
+    message(
+        StatusCode::NOT_FOUND,
+        "Not found",
+        "<p>No such paired browser.</p><p><a href=\"/admin\">Back to paired browsers</a></p>",
+    )
+}
+
+fn save_failed(err: &std::io::Error) -> Response {
+    tracing::error!(%err, "could not save state");
+    message(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Not saved",
+        "<p>The hub could not save its state. Check its logs.</p>",
+    )
+}
+
+async fn script() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+        include_str!("web/admin.js"),
+    )
+}
+
+async fn stylesheet() -> impl IntoResponse {
+    (
+        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        include_str!("web/admin.css"),
+    )
+}
+
+fn message(status: StatusCode, title: &str, body: &str) -> Response {
+    (status, page(title, body)).into_response()
+}
+
+/// Wraps `body` (already escaped HTML) in the page layout.
+fn page(title: &str, body: &str) -> Html<String> {
+    Html(format!(
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
+         <title>{title} - SurfTap</title>\
+         <link rel=\"stylesheet\" href=\"/admin/static/admin.css\">\
+         <script src=\"/admin/static/admin.js\" defer></script></head>\
+         <body><main><h1>{title}</h1>{body}</main></body></html>",
+        title = esc(title)
+    ))
+}
+
+/// Escapes text for HTML element content and quoted attribute values.
+fn esc(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn esc_covers_markup_and_quotes() {
+        assert_eq!(
+            esc(r#"<a href="x" title='y'>&</a>"#),
+            "&lt;a href=&quot;x&quot; title=&#39;y&#39;&gt;&amp;&lt;/a&gt;"
+        );
+    }
+
+    #[test]
+    fn admin_url_maps_websocket_schemes() {
+        assert_eq!(
+            admin_url("wss://hub.example.ts.net/ws", "/admin/login")
+                .unwrap()
+                .as_str(),
+            "https://hub.example.ts.net/admin/login"
+        );
+        assert_eq!(
+            admin_url("ws://127.0.0.1:47831/ws?x=1", "/admin")
+                .unwrap()
+                .as_str(),
+            "http://127.0.0.1:47831/admin"
+        );
+        assert!(admin_url("http://127.0.0.1/ws", "/admin").is_none());
+        assert!(admin_url("not a url", "/admin").is_none());
+    }
+
+    #[test]
+    fn same_origin_compares_scheme_less_authority_with_host() {
+        let headers = |origin: &str, host: &str| {
+            let mut map = HeaderMap::new();
+            map.insert(header::ORIGIN, HeaderValue::from_str(origin).unwrap());
+            map.insert(header::HOST, HeaderValue::from_str(host).unwrap());
+            map
+        };
+        assert!(same_origin(&headers(
+            "http://127.0.0.1:47831",
+            "127.0.0.1:47831"
+        )));
+        assert!(same_origin(&headers("https://Hub.example", "hub.example")));
+        assert!(!same_origin(&headers("http://evil.example", "hub.example")));
+        assert!(!same_origin(&headers("null", "hub.example")));
+        assert!(!same_origin(&headers(
+            "http://hub.example:1",
+            "hub.example"
+        )));
+        assert!(!same_origin(&HeaderMap::new()));
+    }
+
+    #[test]
+    fn ago_is_coarse() {
+        let now = SystemTime::now();
+        assert_eq!(ago(now), "just now");
+        assert_eq!(ago(now - Duration::from_secs(150)), "2 min ago");
+        assert_eq!(ago(now - Duration::from_secs(7200)), "2 h ago");
+        assert_eq!(ago(now - Duration::from_secs(3 * 86400)), "3 d ago");
+    }
+}

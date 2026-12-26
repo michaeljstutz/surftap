@@ -1,0 +1,61 @@
+:root {
+  color-scheme: light dark;
+  font-family: system-ui, sans-serif;
+  line-height: 1.5;
+}
+main {
+  max-width: 48rem;
+  margin: 2rem auto;
+  padding: 0 1rem;
+}
+code {
+  overflow-wrap: anywhere;
+}
+dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+}
+dt {
+  font-weight: 600;
+}
+dd {
+  margin: 0;
+}
+form {
+  display: inline-block;
+  margin: 0.5rem 0.5rem 0.5rem 0;
+}
+form.edit {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: end;
+}
+label {
+  display: flex;
+  flex-direction: column;
+}
+button {
+  padding: 0.4rem 0.9rem;
+  cursor: pointer;
+}
+button.danger {
+  color: #b00020;
+}
+.target {
+  border-top: 1px solid #8884;
+  padding: 1rem 0;
+}
+.warning {
+  border-left: 4px solid #d08000;
+  padding: 0.5rem 1rem;
+}
+.code {
+  font-size: 2rem;
+  font-family: ui-monospace, monospace;
+  letter-spacing: 0.2em;
+}
+.pairing-string {
+  font-size: 1.1rem;
+}

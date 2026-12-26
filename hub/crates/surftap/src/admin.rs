@@ -37,6 +37,8 @@ pub struct PairingRequest {
     pub code: String,
     /// An older instance with the same slug that approval revokes.
     pub replaces: Option<Replaced>,
+    /// The target `alias` already names; approval pairs without the alias.
+    pub alias_taken_by: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +73,14 @@ pub enum PairingStatus {
     Failed,
 }
 
+/// A one-time link that signs a browser in to the admin web UI.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoginLink {
+    pub url: String,
+    pub expires_in_secs: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TargetSummary {
@@ -89,12 +99,14 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
         .route("/pairing/{session}/reject", post(reject))
         .route("/targets", get(targets))
         .route("/targets/{instance_id}", delete(revoke))
+        .route("/login-links", post(login_link))
+        .route("/sessions", delete(logout_all))
         .route_layer(middleware::from_fn_with_state(hub, require_admin))
 }
 
 /// The admin key is the CLI's credential, so only loopback peers may present
 /// it, and browsers (which always send `Origin` on these requests) are
-/// refused until the admin web UI adds its own session checks.
+/// refused; the web UI has its own session routes.
 async fn require_admin(State(hub): State<Arc<Hub>>, request: Request, next: Next) -> Response {
     let loopback = request
         .extensions()
@@ -153,6 +165,15 @@ fn decide(hub: &Hub, session: u64, approve: bool) -> StatusCode {
     } else {
         StatusCode::CONFLICT
     }
+}
+
+async fn login_link(State(hub): State<Arc<Hub>>) -> Json<LoginLink> {
+    Json(hub.create_login_link())
+}
+
+async fn logout_all(State(hub): State<Arc<Hub>>) -> StatusCode {
+    hub.end_all_sessions();
+    StatusCode::NO_CONTENT
 }
 
 async fn targets(State(hub): State<Arc<Hub>>) -> Json<Vec<TargetSummary>> {

@@ -18,9 +18,8 @@ pub async fn require_allowed_host(
     request: Request,
     next: Next,
 ) -> Response {
-    let allowed = host_name(request.headers()).is_some_and(|host| {
-        LOOPBACK_HOSTS.contains(&host.as_str()) || hub.allowed_hosts.contains(&host)
-    });
+    let allowed = host_name(request.headers())
+        .is_some_and(|host| is_loopback(&host) || hub.allowed_hosts.contains(&host));
     if allowed {
         next.run(request).await
     } else {
@@ -40,9 +39,13 @@ pub fn websocket_origin_allowed(headers: &HeaderMap) -> bool {
     }
 }
 
+pub(crate) fn is_loopback(host: &str) -> bool {
+    LOOPBACK_HOSTS.contains(&host)
+}
+
 /// Lowercased host from a single, well-formed `Host` header (hostname plus
 /// optional numeric port); IPv6 literals keep their brackets.
-fn host_name(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn host_name(headers: &HeaderMap) -> Option<String> {
     let mut values = headers.get_all(header::HOST).iter();
     let value = values.next()?;
     if values.next().is_some() {

@@ -102,6 +102,15 @@ impl Hub {
         }
     }
 
+    /// The pairing string while `session` is current and waiting.
+    pub(crate) fn pairing_string_for(&self, session: u64) -> Option<String> {
+        let mut pairing = self.pairing.lock().unwrap();
+        let session = pairing.session.as_mut().filter(|s| s.id == session)?;
+        session.expire_if_due();
+        matches!(session.state, State::Waiting)
+            .then(|| pairing_string(&self.public_url, &session.secret))
+    }
+
     /// Status of `session`, or `Superseded` once a newer session replaced it.
     pub(crate) fn pairing_status(&self, session: u64) -> PairingStatus {
         let mut pairing = self.pairing.lock().unwrap();
@@ -282,6 +291,10 @@ pub(crate) async fn pair(
         os: hello.meta.os.clone(),
         code: transcript.confirmation_code(&ext_nonce),
         replaces,
+        alias_taken_by: hello
+            .alias
+            .as_deref()
+            .and_then(|alias| hub.alias_owner(alias, &instance_id, &slug)),
     };
     let (decide, decision) = oneshot::channel();
     let mut pending = false;
@@ -423,7 +436,7 @@ fn parse_hello(message: ExtensionMessage) -> Result<Hello, HandshakeError> {
 
 /// Slug parts and aliases: non-empty, at most 64 characters, no `/` (the slug
 /// separator), no control characters, no surrounding whitespace.
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.chars().count() <= MAX_NAME_CHARS
         && name.trim() == name
@@ -432,7 +445,7 @@ fn valid_name(name: &str) -> bool {
 
 /// Self-reported metadata the operator sees: bounded, no control characters,
 /// so it cannot rewrite the approval prompt.
-fn valid_meta(value: &str) -> bool {
+pub(crate) fn valid_meta(value: &str) -> bool {
     !value.is_empty()
         && value.chars().count() <= MAX_NAME_CHARS
         && !value.chars().any(char::is_control)
