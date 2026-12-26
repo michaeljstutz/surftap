@@ -19,7 +19,7 @@ response within roughly a week.
 
 The hub serves an unauthenticated `GET /healthz` (service name and version),
 an extension WebSocket at `/ws`, an admin API at `/admin/api`, and an admin
-web UI under `/admin`. `/ws` applies the connection filtering, mutual Ed25519
+web UI under `/admin`, and Streamable HTTP MCP at `/mcp`. `/ws` applies the connection filtering, mutual Ed25519
 handshake, and pairing described below. The admin API serves the CLI: it
 accepts only loopback clients presenting the local admin key and refuses any
 request carrying an `Origin` header.
@@ -34,9 +34,13 @@ across all clients, and pages are sent with a strict Content Security Policy.
 Over plain HTTP the cookie can be read on the network; the UI and CLI warn
 when the hub is reached that way from a non-loopback host.
 
-MCP is not implemented yet, so a connected extension receives no tool calls.
-Do not expose the hub beyond loopback until the remaining controls below are
-implemented.
+Every `/mcp` request needs a named token (`stp_` plus 256 random bits) as a
+bearer credential, including from loopback. The hub keeps only each token's
+SHA-256 hash, in a file only its user can read, and logs calls with the token's
+name. Requests carrying an `Origin` header are refused, which keeps web pages
+out. The only tool so far, `surftap_list_targets`, answers from hub state;
+no tool call reaches a browser yet. Do not expose the hub beyond loopback
+until the remaining controls below are implemented.
 
 The hub refuses to start unless its data dir, both keys, and `state.json` are
 owned by the user running it and private (see the README). It trusts the

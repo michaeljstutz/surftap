@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::extract::{Form, Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
@@ -16,6 +16,7 @@ use serde::Deserialize;
 use tokio::time::Instant;
 
 use crate::admin::{LoginLink, PairingStatus};
+use crate::tokens::{TokenError, TokenSummary};
 use crate::{Hub, PairedExtension, Presence, UpdateError, filter};
 
 /// How long a `surftap admin` link can be redeemed.
@@ -169,6 +170,8 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
         .route("/admin/pairing/{session}/reject", post(reject))
         .route("/admin/targets/{instance_id}", post(update_target))
         .route("/admin/targets/{instance_id}/revoke", post(revoke))
+        .route("/admin/tokens", post(create_token))
+        .route("/admin/tokens/{name}/revoke", post(revoke_token))
         .route_layer(middleware::from_fn_with_state(hub, require_session));
     Router::new()
         .route("/admin/login", get(login_page).post(login))
@@ -313,6 +316,7 @@ async fn dashboard(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Html<Stri
     for target in &targets {
         body.push_str(&target_section(target, &hub.presence(&target.instance_id)));
     }
+    body.push_str(&tokens_section(&hub.tokens()));
     body.push_str(
         "<form method=\"post\" action=\"/admin/logout\"><button class=\"secondary\">Sign out</button></form>",
     );
@@ -365,6 +369,37 @@ fn target_section(target: &PairedExtension, presence: &Presence) -> String {
          <button class=\"danger\">Revoke</button></form></section>",
         aliases = esc(&target.aliases.join("\n")),
     )
+}
+
+fn tokens_section(tokens: &[TokenSummary]) -> String {
+    let mut html = String::from(
+        "<h2>MCP tokens</h2><p>Each agent gets its own token; its name appears in logs and approval prompts.</p>",
+    );
+    if tokens.is_empty() {
+        html.push_str("<p>No MCP tokens yet.</p>");
+    }
+    for token in tokens {
+        let name = esc(&token.name);
+        let at = |secs: u64| ago(UNIX_EPOCH + Duration::from_secs(secs));
+        let used = token.last_used_at.map_or_else(
+            || "never used".to_owned(),
+            |t| format!("last used {}", at(t)),
+        );
+        html.push_str(&format!(
+            "<section class=\"token\"><h3><code>{name}</code></h3><p>created {}, {used}</p>\
+             <form method=\"post\" action=\"/admin/tokens/{name}/revoke\" \
+             data-confirm=\"Revoke token {name}? Agents using it are refused from then on.\">\
+             <button class=\"danger\">Revoke</button></form></section>",
+            at(token.created_at)
+        ));
+    }
+    html.push_str(
+        "<form method=\"post\" action=\"/admin/tokens\" class=\"edit\">\
+         <label>New token name <input name=\"name\" required maxlength=\"64\" \
+         pattern=\"[A-Za-z0-9][A-Za-z0-9._\\-]*\" placeholder=\"claude-code\"></label>\
+         <button>Create token</button></form>",
+    );
+    html
 }
 
 /// Coarse relative time, e.g. `3 min ago`.
@@ -550,6 +585,50 @@ async fn revoke(State(hub): State<Arc<Hub>>, Path(instance_id): Path<String>) ->
     match hub.revoke(&instance_id) {
         Ok(true) => Redirect::to("/admin").into_response(),
         Ok(false) => not_found(),
+        Err(err) => save_failed(&err),
+    }
+}
+
+#[derive(Deserialize)]
+struct TokenForm {
+    name: String,
+}
+
+async fn create_token(State(hub): State<Arc<Hub>>, Form(form): Form<TokenForm>) -> Response {
+    let back = "<p><a href=\"/admin\">Back to the dashboard</a></p>";
+    match hub.create_token(form.name.trim()) {
+        Ok(created) => message(
+            StatusCode::CREATED,
+            "Token created",
+            &format!(
+                "<p>Copy the token for <code>{}</code> now. It is not shown again.</p>\
+                 <p><code class=\"secret\">{}</code></p>{back}",
+                esc(&created.name),
+                esc(&created.token)
+            ),
+        ),
+        Err(TokenError::Invalid(reason)) => message(
+            StatusCode::BAD_REQUEST,
+            "Not created",
+            &format!("<p>{}</p>{back}", esc(&reason)),
+        ),
+        Err(TokenError::Taken) => message(
+            StatusCode::CONFLICT,
+            "Not created",
+            &format!("<p>A token with that name already exists.</p>{back}"),
+        ),
+        Err(TokenError::Io(err)) => save_failed(&err),
+    }
+}
+
+async fn revoke_token(State(hub): State<Arc<Hub>>, Path(name): Path<String>) -> Response {
+    match hub.revoke_token(&name) {
+        Ok(true) => Redirect::to("/admin").into_response(),
+        Ok(false) => message(
+            StatusCode::NOT_FOUND,
+            "Not found",
+            "<p>No such token.</p><p><a href=\"/admin\">Back to the dashboard</a></p>",
+        ),
         Err(err) => save_failed(&err),
     }
 }

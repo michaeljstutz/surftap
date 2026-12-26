@@ -187,3 +187,64 @@ fn serve_prefers_xdg_data_home() {
         std::path::Path::new("xdg")
     )]));
 }
+
+#[test]
+fn a_second_hub_cannot_share_a_data_dir() {
+    use std::io::{BufRead, BufReader};
+    use std::process::Stdio;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let root = tempfile::tempdir().expect("temp root");
+    let data_dir = root.path().join("data");
+    let mut first = Command::new(BIN)
+        .args(["serve", "--bind", "127.0.0.1:0"])
+        .env("SURFTAP_DATA_DIR", &data_dir)
+        .env("RUST_LOG", "info")
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    let stderr = first.stderr.take().expect("stderr");
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+            if line.contains("surftap hub listening") {
+                let _ = tx.send(());
+            }
+        }
+    });
+    if rx.recv_timeout(Duration::from_secs(10)).is_err() {
+        let _ = first.kill();
+        panic!("first hub did not start");
+    }
+
+    let mut second = Command::new(BIN)
+        .args(["serve", "--bind", "127.0.0.1:0"])
+        .env("SURFTAP_DATA_DIR", &data_dir)
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn");
+    // If locking regressed, the second hub would serve forever.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let status = loop {
+        if let Some(status) = second.try_wait().expect("try_wait") {
+            break Some(status);
+        }
+        if std::time::Instant::now() >= deadline {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    for child in [&mut first, &mut second] {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    let status = status.expect("the second hub kept running");
+    assert!(!status.success());
+    let mut stderr = String::new();
+    std::io::Read::read_to_string(&mut second.stderr.take().unwrap(), &mut stderr).unwrap();
+    assert!(
+        stderr.contains("another hub is already serving from"),
+        "{stderr}"
+    );
+}

@@ -12,6 +12,9 @@ const HUB_KEY_FILE: &str = "hub.key";
 const ADMIN_KEY_FILE: &str = "admin.key";
 const STATE_FILE: &str = "state.json";
 const STATE_TMP_FILE: &str = "state.json.tmp";
+const TOKENS_FILE: &str = "tokens.json";
+const TOKENS_TMP_FILE: &str = "tokens.json.tmp";
+const LOCK_FILE: &str = "hub.lock";
 
 /// `SURFTAP_DATA_DIR` (via the CLI), else `$XDG_DATA_HOME/surftap`, else
 /// `~/.local/share/surftap`.
@@ -45,6 +48,34 @@ pub fn open_data_dir(data_dir: &Path) -> io::Result<PathBuf> {
     let resolved = fs::canonicalize(data_dir)?;
     check_private(&resolved, &fs::metadata(&resolved)?, 0o022)?;
     Ok(resolved)
+}
+
+/// Held for as long as a hub serves from a data dir.
+pub struct DataDirLock {
+    _file: fs::File,
+}
+
+/// Creates the data dir if needed and takes an exclusive lock on it, so a
+/// second hub cannot load the same state and overwrite this one's saves
+/// (which could, for example, bring back a revoked token).
+pub fn lock_data_dir(data_dir: &Path) -> io::Result<DataDirLock> {
+    let resolved = resolve_data_dir(data_dir)?;
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let file = options.open(resolved.join(LOCK_FILE))?;
+    match file.try_lock() {
+        Ok(()) => Ok(DataDirLock { _file: file }),
+        Err(fs::TryLockError::WouldBlock) => Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            format!("another hub is already serving from {}", resolved.display()),
+        )),
+        Err(fs::TryLockError::Error(err)) => Err(err),
+    }
 }
 
 /// Loads the hub key from a resolved data dir, creating a new key (0600) on
@@ -182,8 +213,7 @@ pub fn load_paired_extensions(data_dir: &Path) -> io::Result<HashMap<String, Pai
     Ok(extensions)
 }
 
-/// Replaces `state.json` atomically: writes a 0600 temp file, syncs it, and
-/// renames it over the old state, so a crash leaves either version intact.
+/// Replaces `state.json` atomically.
 pub fn save_paired_extensions(
     data_dir: &Path,
     extensions: &HashMap<String, PairedExtension>,
@@ -206,14 +236,107 @@ pub fn save_paired_extensions(
     })
     .expect("state always serializes");
     json.push(b'\n');
+    replace_file(data_dir, STATE_FILE, STATE_TMP_FILE, &json)
+}
 
-    let tmp = data_dir.join(STATE_TMP_FILE);
+/// An MCP token as stored: only the SHA-256 of the secret is kept.
+#[derive(Debug, Clone)]
+pub struct StoredToken {
+    pub name: String,
+    pub hash: [u8; 32],
+    /// Unix seconds.
+    pub created_at: u64,
+    /// Unix seconds.
+    pub last_used_at: Option<u64>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TokensFile {
+    #[serde(default)]
+    tokens: Vec<TokenRecord>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TokenRecord {
+    name: String,
+    hash: String,
+    created_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_used_at: Option<u64>,
+}
+
+/// Reads MCP tokens from `tokens.json`; a missing file means none exist.
+pub fn load_tokens(data_dir: &Path) -> io::Result<Vec<StoredToken>> {
+    let path = data_dir.join(TOKENS_FILE);
+    let raw = match read_private(&path, 0o077) {
+        Ok(raw) => raw,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(err),
+    };
+    let file: TokensFile = serde_json::from_slice(&raw)
+        .map_err(|err| invalid_data(format!("{}: {err}", path.display())))?;
+    let mut names = HashSet::new();
+    file.tokens
+        .into_iter()
+        .map(|record| {
+            let hash: [u8; 32] = BASE64URL_NOPAD
+                .decode(record.hash.as_bytes())
+                .ok()
+                .and_then(|bytes| bytes.try_into().ok())
+                .ok_or_else(|| {
+                    invalid_data(format!(
+                        "{}: invalid hash for {}",
+                        path.display(),
+                        record.name
+                    ))
+                })?;
+            if !names.insert(record.name.clone()) {
+                return Err(invalid_data(format!(
+                    "{}: duplicate token {}",
+                    path.display(),
+                    record.name
+                )));
+            }
+            Ok(StoredToken {
+                name: record.name,
+                hash,
+                created_at: record.created_at,
+                last_used_at: record.last_used_at,
+            })
+        })
+        .collect()
+}
+
+/// Replaces `tokens.json` atomically, sorted by name.
+pub fn save_tokens(data_dir: &Path, tokens: &[StoredToken]) -> io::Result<()> {
+    let mut records: Vec<TokenRecord> = tokens
+        .iter()
+        .map(|t| TokenRecord {
+            name: t.name.clone(),
+            hash: BASE64URL_NOPAD.encode(&t.hash),
+            created_at: t.created_at,
+            last_used_at: t.last_used_at,
+        })
+        .collect();
+    records.sort_by(|a, b| a.name.cmp(&b.name));
+    let mut json = serde_json::to_vec_pretty(&TokensFile { tokens: records })
+        .expect("tokens always serialize");
+    json.push(b'\n');
+    replace_file(data_dir, TOKENS_FILE, TOKENS_TMP_FILE, &json)
+}
+
+/// Replaces `name` atomically: writes a 0600 temp file, syncs it, and
+/// renames it over the old file, so a crash leaves either version intact.
+fn replace_file(data_dir: &Path, name: &str, tmp_name: &str, contents: &[u8]) -> io::Result<()> {
+    let tmp = data_dir.join(tmp_name);
     match fs::remove_file(&tmp) {
         Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
         _ => {}
     }
-    write_private_file(&tmp, &json)?;
-    fs::rename(&tmp, data_dir.join(STATE_FILE))?;
+    write_private_file(&tmp, contents)?;
+    fs::rename(&tmp, data_dir.join(name))?;
     // The new state is installed once the rename succeeds, so callers must
     // treat it as saved; a failed directory sync only weakens durability.
     #[cfg(unix)]
