@@ -272,6 +272,90 @@ describe('dispatch with prompts', () => {
   });
 });
 
+describe('dispatch for tools that need several capabilities', () => {
+  function setup(settings: Record<string, 'prompt' | 'always' | 'not_offered'>) {
+    const checks: unknown[] = [];
+    const unlocks: unknown[] = [];
+    const prompts = new Prompts(() => {});
+    const tools = new Map<string, Tool>([
+      [
+        'both',
+        {
+          capability: () => ['delete', 'write'],
+          run: async (_args, context) => {
+            await context.recheck();
+            return 'done';
+          },
+        },
+      ],
+    ]);
+    const dispatch = createDispatch(tools, {
+      prompts,
+      requireAccess: async (capability, approved) => {
+        checks.push(approved === undefined ? [capability] : [capability, approved]);
+        const setting = settings[capability];
+        if (setting === 'not_offered') {
+          throw new AccessDenied('not_offered', `no ${capability}`);
+        }
+        if (setting === 'prompt' && !approved) {
+          throw new AccessDenied('approval_required', 'ask');
+        }
+      },
+      unlock: async (duration, scope) => {
+        unlocks.push([duration, scope]);
+      },
+    });
+    const pending: { requestId: string }[] = [];
+    const run = () => dispatch(call('both'), (p) => pending.push(p));
+    return { checks, unlocks, prompts, pending, run };
+  }
+
+  it('asks once, naming every one, and checks every one again', async () => {
+    const { checks, prompts, pending, run } = setup({ write: 'prompt', delete: 'always' });
+    const reply = run();
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    expect(prompts.list()[0]!.capabilities).toEqual(['write', 'delete']);
+    prompts.decide(pending[0]!.requestId, { type: 'approve' });
+    expect(await reply).toMatchObject({ type: 'call_result', result: 'done' });
+    expect(checks).toEqual([
+      ['write'],
+      ['delete'],
+      ['write', true],
+      ['delete', true],
+      ['write', true],
+      ['delete', true],
+    ]);
+  });
+
+  it('unlocks every one it names unless the user includes the others', async () => {
+    const { unlocks, prompts, pending, run } = setup({ write: 'prompt', delete: 'prompt' });
+    const first = run();
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    prompts.decide(pending[0]!.requestId, { type: 'approve', unlock: '5m' });
+    await first;
+    const second = run();
+    await vi.waitFor(() => expect(pending).toHaveLength(2));
+    prompts.decide(pending[1]!.requestId, { type: 'approve', unlock: '1h', includeOthers: true });
+    await second;
+    expect(unlocks).toEqual([
+      ['5m', ['write', 'delete']],
+      ['1h', undefined],
+    ]);
+  });
+
+  it('does not ask when any of them refuses outright', async () => {
+    for (const settings of [
+      { write: 'not_offered', delete: 'prompt' },
+      { write: 'prompt', delete: 'not_offered' },
+    ] as const) {
+      const { prompts, pending, run } = setup(settings);
+      expect(await run()).toMatchObject({ code: 'not_offered' });
+      expect(pending).toEqual([]);
+      expect(prompts.list()).toEqual([]);
+    }
+  });
+});
+
 describe('bundled tools', () => {
   const tree = async () => [
     {

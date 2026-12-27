@@ -70,6 +70,20 @@ its target again and stops if it or anything in it changed during the
 upload; this narrows, but cannot close, the window in which another change
 could slip in before the browser deletes. Last, the browser checks the
 gate once more, since an unlock window can close while the snapshot uploads.
+
+A batch needs `write` for any create, update, or move and `delete` for any
+delete; each setting must allow it, and one approval covers both. A dry run
+needs only `read` and changes nothing. The browser checks every step against
+the tree as the earlier steps leave it before changing anything, so a batch
+that cannot run as a whole is refused outright. Unless it only creates, it
+then takes one snapshot for all of it and, as for a single delete, stops if
+anything a delete would remove changed during the upload, including items
+earlier steps move into a deleted folder. Before each delete it checks that
+the folder holds exactly what the plan expects, so a failed earlier step
+cannot make it remove items the plan meant to keep. It checks the gate right
+before each step's change, after any read the step makes, so a closing unlock window or Pause all stops a batch partway; the
+result lists what was applied and, when one was taken, the snapshot to
+restore from.
 Do not expose the hub beyond loopback until the remaining controls below are
 implemented.
 

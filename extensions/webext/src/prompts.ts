@@ -15,7 +15,9 @@ export interface PromptInfo {
   /** The MCP token's name. */
   caller: string;
   tool: string;
-  capability: Capability;
+  /** Everything the call needs, least to most sensitive; an unlock from
+   * the card covers these unless it includes the others too. */
+  capabilities: Capability[];
   /** One line per argument, shortened. */
   targets: string[];
   /** SHA-256 of the tool and its arguments, hex; empty until computed. */
@@ -116,7 +118,7 @@ export class Prompts {
    */
   request(
     call: ToolCall,
-    capability: Capability,
+    capabilities: Capability[],
     epoch: number,
     execute: (approval: Approval) => Promise<unknown>,
   ): Prompt {
@@ -170,7 +172,7 @@ export class Prompts {
         requestId,
         caller: call.caller,
         tool: call.tool,
-        capability,
+        capabilities,
         targets: describeTargets(call.args),
         digest: '',
         expiresAt: this.now() + PROMPT_TTL_MS,

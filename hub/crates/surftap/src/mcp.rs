@@ -18,9 +18,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use surftap_protocol::{
-    Access, Capabilities, CreateArgs, DeleteArgs, ExportSnapshotArgs, GetArgs, GetChildrenArgs,
-    GetTreeArgs, MoveArgs, MutationResult, NodesResult, SearchArgs, SearchResult, SnapshotResult,
-    UpdateArgs,
+    Access, BatchArgs, BatchResult, Capabilities, CreateArgs, DeleteArgs, ExportSnapshotArgs,
+    GetArgs, GetChildrenArgs, GetTreeArgs, MoveArgs, MutationResult, NodesResult, SearchArgs,
+    SearchResult, SnapshotResult, UpdateArgs,
 };
 
 use crate::approvals::Waited;
@@ -341,6 +341,18 @@ impl McpServer {
     }
 
     #[tool(
+        description = "Run up to 200 create, update, move, and delete operations in order, with one approval and one snapshot. Each operation takes the same fields as its single tool plus `op`; a create may declare `ref` (such as `$daily`) and later operations can use it as an `id` or `parentId`, for example to create a folder and fill it. Every operation is checked against the tree as the earlier ones leave it before anything changes, so a batch that cannot run changes nothing. `dryRun: true` returns the planned changes with paths and needs only read access. Otherwise it needs write access for creates, updates, and moves and delete access for deletes, and saves a snapshot first unless it only creates. With `stopOnError` (default true) it stops at the first failure; the result lists each operation's status, the IDs refs were given, and the `snapshotId` to restore from."
+    )]
+    async fn bookmarks_batch(
+        &self,
+        Parameters(args): Parameters<ToolArgs<BatchArgs>>,
+        Extension(parts): Extension<Parts>,
+    ) -> Result<Json<Targeted<BatchResult>>, ErrorData> {
+        self.forward(&parts, "bookmarks_batch", &args.target, &args.args)
+            .await
+    }
+
+    #[tool(
         description = "List paired browsers. With `query`, returns ranked candidates and why each matched; it never picks one. If several match, ask the user which they mean. Bookmark tools need the exact `instanceId`."
     )]
     async fn surftap_list_targets(
@@ -507,6 +519,7 @@ fn checked_result(tool: &str, result: serde_json::Value) -> Result<serde_json::V
         "bookmarks_create" | "bookmarks_update" | "bookmarks_move" | "bookmarks_delete" => {
             via::<MutationResult>(result)
         }
+        "bookmarks_batch" => via::<BatchResult>(result),
         _ => Err(format!("no result type for {tool}")),
     }
 }

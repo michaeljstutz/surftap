@@ -6,6 +6,7 @@ import { AccessDenied, describeAccess, loadAccess, requireAccess, unlock } from 
 import { Bookmarks, type TreeNode } from './bookmarks';
 import type { Dispatch, SaveSnapshot, ToolCall } from './connection';
 import { InvalidArgs, parse, ToolError, type Validator } from './errors';
+import { batchTool } from './batch';
 import { browserWrites, mutationTools, type BookmarkWrites } from './mutations';
 import type { Prompts } from './prompts';
 import type { Capabilities, Capability, UnlockDuration } from './protocol';
@@ -14,12 +15,17 @@ import { describeRoots } from './roots';
 
 export { InvalidArgs } from './errors';
 
+/** Least to most sensitive. */
+const CAPABILITY_ORDER: readonly Capability[] = ['read', 'write', 'delete'];
+
 /** Long enough for candidate lists; keeps an error inside one message. */
 const MAX_ERROR_CHARS = 2000;
 
 export interface Tool {
-  /** Checked against the browser's access settings before every run. */
-  capability?: Capability;
+  /** Checked against the browser's access settings before every run; a
+   * function gets the arguments, after `check` passes, and may name several
+   * capabilities, all of which must allow the call. */
+  capability?: Capability | ((args: unknown) => Capability | Capability[]);
   /** Throws `InvalidArgs` for bad arguments, before the gate can prompt. */
   check?(args: unknown): void;
   run(args: unknown, context: ToolContext): Promise<unknown>;
@@ -57,12 +63,11 @@ export function createDispatch(tools: ReadonlyMap<string, Tool>, deps: DispatchD
         message: `this extension has no tool ${call.tool}; update it`,
       };
     }
-    const run = async (approved = false) => {
+    const run = async (needs: Capability[], approved = false) => {
       const ended = deps.started?.(call);
-      const { capability } = tool;
       const recheck = async () => {
-        if (capability) {
-          await deps.requireAccess(capability, approved);
+        for (const need of needs) {
+          await deps.requireAccess(need, approved);
         }
       };
       try {
@@ -73,28 +78,43 @@ export function createDispatch(tools: ReadonlyMap<string, Tool>, deps: DispatchD
     };
     try {
       tool.check?.(call.args);
-      const { capability } = tool;
-      if (!capability) {
-        return { type: 'call_result', callId, result: await run() };
+      const declared =
+        typeof tool.capability === 'function' ? tool.capability(call.args) : tool.capability;
+      const needs = CAPABILITY_ORDER.filter((c) => [declared ?? []].flat().includes(c));
+      if (!needs.length) {
+        return { type: 'call_result', callId, result: await run(needs) };
       }
       const epoch = deps.prompts?.epoch();
-      try {
-        await deps.requireAccess(capability);
-      } catch (error) {
-        const { prompts } = deps;
-        if (!prompts || !(error instanceof AccessDenied) || error.code !== 'approval_required') {
-          throw error;
+      // Any refusal other than "ask the user" ends the call; the user is asked
+      // only once every capability would allow it with their approval.
+      let ask: AccessDenied | undefined;
+      for (const need of needs) {
+        try {
+          await deps.requireAccess(need);
+        } catch (error) {
+          if (
+            !deps.prompts ||
+            !(error instanceof AccessDenied) ||
+            error.code !== 'approval_required'
+          ) {
+            throw error;
+          }
+          ask ??= error;
         }
-        const prompt = prompts.request(
+      }
+      if (ask) {
+        const prompt = deps.prompts!.request(
           call,
-          capability,
+          needs,
           epoch!,
           async ({ unlock, includeOthers }) => {
             if (unlock) {
-              await deps.unlock?.(unlock, includeOthers ? undefined : [capability]);
+              await deps.unlock?.(unlock, includeOthers ? undefined : needs);
             }
-            await deps.requireAccess(capability, true);
-            return run(true);
+            for (const need of needs) {
+              await deps.requireAccess(need, true);
+            }
+            return run(needs, true);
           },
         );
         onPending({
@@ -103,7 +123,7 @@ export function createDispatch(tools: ReadonlyMap<string, Tool>, deps: DispatchD
         });
         return { type: 'call_result', callId, result: await prompt.outcome };
       }
-      return { type: 'call_result', callId, result: await run() };
+      return { type: 'call_result', callId, result: await run(needs) };
     } catch (error) {
       return {
         type: 'call_error',
@@ -178,6 +198,7 @@ export function bundledTools(
       },
     ],
     ...mutationTools(getTree, writes),
+    ['bookmarks_batch', batchTool(getTree, writes)],
   ]);
 }
 

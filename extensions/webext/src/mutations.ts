@@ -23,6 +23,8 @@ export interface BookmarkWrites {
   move: (id: string, destination: { parentId?: string; index?: number }) => Promise<TreeNode>;
   remove: (id: string) => Promise<void>;
   removeTree: (id: string) => Promise<void>;
+  /** A read, so a batch can check a folder just before deleting it. */
+  getSubTree: (id: string) => Promise<TreeNode[]>;
 }
 
 export const browserWrites: BookmarkWrites = {
@@ -31,6 +33,7 @@ export const browserWrites: BookmarkWrites = {
   move: (id, destination) => browser.bookmarks.move(id, destination),
   remove: (id) => browser.bookmarks.remove(id),
   removeTree: (id) => browser.bookmarks.removeTree(id),
+  getSubTree: (id) => browser.bookmarks.getSubTree(id),
 };
 
 function checkUrl(url: string): void {
@@ -54,7 +57,109 @@ function checkIndex(index: number | null | undefined, folder: BookmarkNode, take
   }
 }
 
-async function snapshot(bookmarks: Bookmarks, { saveSnapshot }: ToolContext): Promise<string> {
+/** The folder a create would add to, after the checks `bookmarks_create`
+ * makes. */
+export function checkCreate(
+  bookmarks: Bookmarks,
+  { parentId, url, index }: { parentId: string; url?: string | null; index?: number | null },
+): BookmarkNode {
+  if (url != null) {
+    checkUrl(url);
+  }
+  const destination = bookmarks.destination(parentId);
+  checkIndex(index, destination);
+  return destination;
+}
+
+/** The node an update would change, after the checks `bookmarks_update`
+ * makes. */
+export function checkUpdate(
+  bookmarks: Bookmarks,
+  { id, title, url }: { id: string; title?: string | null; url?: string | null },
+): BookmarkNode {
+  if (title == null && url == null) {
+    throw new InvalidArgs('give title, url, or both');
+  }
+  const node = bookmarks.changeable(id);
+  if (node.kind === 'separator') {
+    throw new InvalidArgs(`${node.path} is a separator, which has no title or URL`);
+  }
+  if (url != null) {
+    if (node.kind !== 'bookmark') {
+      throw new InvalidArgs(`${node.path} is a folder, which has no URL`);
+    }
+    checkUrl(url);
+  }
+  return node;
+}
+
+/** The node a move would change, its destination, and the `index` to give
+ * the browser, after the checks `bookmarks_move` makes. */
+export function checkMove(
+  bookmarks: Bookmarks,
+  { id, parentId, index }: { id: string; parentId?: string | null; index?: number | null },
+): { node: BookmarkNode; destination: BookmarkNode; browserIndex?: number } {
+  if (parentId == null && index == null) {
+    throw new InvalidArgs('give parentId, index, or both');
+  }
+  const node = bookmarks.changeable(id);
+  const destination = bookmarks.destination(parentId ?? node.parentId!);
+  if (bookmarks.within(destination.id, id)) {
+    throw new InvalidArgs(`cannot move ${node.path} into itself or a folder inside it`);
+  }
+  const within = destination.id === node.parentId;
+  checkIndex(index, destination, within ? 1 : 0);
+  if (index == null) {
+    return { node, destination };
+  }
+  // Chromium places the node before the child at `index` as it was before
+  // the move, so a later position in its own folder is one more.
+  const later = within && !bookmarks.firefox && index > node.index;
+  return { node, destination, browserIndex: later ? index + 1 : index };
+}
+
+/** The node a delete would remove, after the checks `bookmarks_delete`
+ * makes. */
+export function checkDelete(
+  bookmarks: Bookmarks,
+  { id, recursive }: { id: string; recursive?: boolean | null },
+): BookmarkNode {
+  const node = bookmarks.changeable(id);
+  const children = node.childCount ?? 0;
+  if (children && !recursive) {
+    throw new ToolError(
+      'not_empty',
+      `childCount ${children}: pass recursive: true to delete ${node.path} and everything in it`,
+    );
+  }
+  return node;
+}
+
+/** Fails with `conflict` unless every node in `ids` reads the same in
+ * `before` and `now`; a folder that gained or lost a child has a new
+ * `childCount`, so that counts as changed. */
+export function checkUnchanged(before: Bookmarks, now: Bookmarks, ids: string[]): void {
+  for (const id of ids) {
+    const was = before.node(id);
+    let is: BookmarkNode | undefined;
+    try {
+      is = now.node(id);
+    } catch {
+      // Gone since: changed too.
+    }
+    if (JSON.stringify(is) !== JSON.stringify(was)) {
+      throw new ToolError(
+        'conflict',
+        `${was.path} changed while the snapshot was saved; nothing was deleted, so read it again and retry`,
+      );
+    }
+  }
+}
+
+export async function snapshot(
+  bookmarks: Bookmarks,
+  { saveSnapshot }: ToolContext,
+): Promise<string> {
   try {
     return (await saveSnapshot({ nodes: bookmarks.flat() })).snapshotId;
   } catch (error) {
@@ -100,11 +205,8 @@ export function mutationTools(
         check: (args) => parse(validate.CreateArgs, args),
         run: async (args, context) => {
           const { parentId, title, url, index } = parse(validate.CreateArgs, args);
-          if (url != null) {
-            checkUrl(url);
-          }
           const bookmarks = await read();
-          checkIndex(index, bookmarks.destination(parentId));
+          checkCreate(bookmarks, { parentId, url, index });
           await context.recheck();
           const created = await writes.create({
             parentId,
@@ -123,20 +225,8 @@ export function mutationTools(
         check: (args) => parse(validate.UpdateArgs, args),
         run: async (args, context) => {
           const { id, title, url } = parse(validate.UpdateArgs, args);
-          if (title == null && url == null) {
-            throw new InvalidArgs('give title, url, or both');
-          }
           const bookmarks = await read();
-          const node = bookmarks.changeable(id);
-          if (node.kind === 'separator') {
-            throw new InvalidArgs(`${node.path} is a separator, which has no title or URL`);
-          }
-          if (url != null) {
-            if (node.kind !== 'bookmark') {
-              throw new InvalidArgs(`${node.path} is a folder, which has no URL`);
-            }
-            checkUrl(url);
-          }
+          checkUpdate(bookmarks, { id, title, url });
           const snapshotId = await snapshot(bookmarks, context);
           await context.recheck();
           const updated = await writes.update(id, {
@@ -154,21 +244,8 @@ export function mutationTools(
         check: (args) => parse(validate.MoveArgs, args),
         run: async (args, context) => {
           const { id, parentId, index } = parse(validate.MoveArgs, args);
-          if (parentId == null && index == null) {
-            throw new InvalidArgs('give parentId, index, or both');
-          }
           const bookmarks = await read();
-          const node = bookmarks.changeable(id);
-          const destination = bookmarks.destination(parentId ?? node.parentId!);
-          if (bookmarks.within(destination.id, id)) {
-            throw new InvalidArgs(`cannot move ${node.path} into itself or a folder inside it`);
-          }
-          const within = destination.id === node.parentId;
-          checkIndex(index, destination, within ? 1 : 0);
-          // Chromium places the node before the child at `index` as it was
-          // before the move, so a later position in its own folder is one more.
-          const browserIndex =
-            index != null && within && !bookmarks.firefox && index > node.index ? index + 1 : index;
+          const { browserIndex } = checkMove(bookmarks, { id, parentId, index });
           const snapshotId = await snapshot(bookmarks, context);
           await context.recheck();
           const moved = await writes.move(id, {
@@ -187,26 +264,13 @@ export function mutationTools(
         run: async (args, context): Promise<MutationResult> => {
           const { id, recursive } = parse(validate.DeleteArgs, args);
           const bookmarks = await read();
-          const node = bookmarks.changeable(id);
-          const children = node.childCount ?? 0;
-          if (children && !recursive) {
-            throw new ToolError(
-              'not_empty',
-              `childCount ${children}: pass recursive: true to delete ${node.path} and everything in it`,
-            );
-          }
+          const node = checkDelete(bookmarks, { id, recursive });
           const snapshotId = await snapshot(bookmarks, context);
           // A change made while the snapshot uploaded is not in it, so
           // deleting it could not be undone.
-          const subtree = JSON.stringify(bookmarks.subtree(id));
-          if (JSON.stringify((await read()).subtree(id)) !== subtree) {
-            throw new ToolError(
-              'conflict',
-              `${node.path} changed while its snapshot was saved; nothing was deleted, so read it again and retry`,
-            );
-          }
+          checkUnchanged(bookmarks, await read(), bookmarks.ids(id));
           await context.recheck();
-          await (children ? writes.removeTree(id) : writes.remove(id));
+          await (node.childCount ? writes.removeTree(id) : writes.remove(id));
           return { node, snapshotId };
         },
       },

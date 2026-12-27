@@ -171,6 +171,7 @@ async fn list_targets_ranks_matches_and_records_token_use() {
     assert_eq!(
         names,
         [
+            "bookmarks_batch",
             "bookmarks_create",
             "bookmarks_delete",
             "bookmarks_export_snapshot",
@@ -1151,6 +1152,50 @@ async fn mutations_report_browser_refusals_and_check_results() {
     )
     .await;
     assert_eq!(refused["error"]["data"]["code"], "not_empty", "{refused}");
+}
+
+#[tokio::test]
+async fn batches_forward_operations_and_check_results() {
+    let operations = json!([
+        {"op": "create", "ref": "$daily", "parentId": "2", "title": "Daily"},
+        {"op": "move", "id": "5", "parentId": "$daily"}
+    ]);
+    let applied = browser_tool(
+        "bookmarks_batch",
+        json!({"operations": operations, "dryRun": false}),
+        json!({"operations": operations, "dryRun": false}),
+        json!({"type": "call_result", "result": {
+            "operations": [
+                {"index": 0, "op": "create", "status": "applied", "ref": "$daily", "node": node("9", "/other/Daily")},
+                {"index": 1, "op": "move", "status": "failed", "error": {"code": "internal", "message": "no"}}
+            ],
+            "complete": false,
+            "snapshotId": "snap_1"
+        }}),
+    )
+    .await;
+    let result = &applied["result"]["structuredContent"];
+    assert_eq!(result["operations"][0]["ref"], "$daily", "{applied}");
+    assert_eq!(result["operations"][1]["error"]["message"], "no");
+    assert_eq!(result["complete"], false);
+
+    // Refused by the hub before any browser sees it.
+    let hub = spawn_hub(&[]).await;
+    let token = create_token(&hub, "agent").await;
+    let unknown_op = tool_call(
+        &hub,
+        &token,
+        "bookmarks_batch",
+        json!({"target": extension_instance_id(), "operations": [{"op": "rename", "id": "5"}]}),
+    )
+    .await;
+    assert_eq!(unknown_op["result"]["isError"], true, "{unknown_op}");
+    assert!(
+        unknown_op["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("unknown variant `rename`")
+    );
 }
 
 #[tokio::test]

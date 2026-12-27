@@ -1,0 +1,418 @@
+// `bookmarks_batch`: plans every operation against a copy of the tree with
+// the same checks as the single tools, so a batch that cannot run as a whole
+// changes nothing. Then it saves one snapshot (unless it only creates),
+// checks access before each step, and applies the steps in order, mapping
+// each create's `ref` to the ID the browser gives it.
+import { Bookmarks, type TreeNode } from './bookmarks';
+import { InvalidArgs, parse, ToolError } from './errors';
+import {
+  checkCreate,
+  checkDelete,
+  checkMove,
+  checkUnchanged,
+  checkUpdate,
+  snapshot,
+  type BookmarkWrites,
+} from './mutations';
+import type {
+  BatchArgs,
+  BatchOp,
+  BatchOutcome,
+  BatchResult,
+  BookmarkNode,
+  Capability,
+} from './protocol';
+import { validate } from './protocol';
+import type { Tool } from './tools';
+
+export const MAX_BATCH = 200;
+
+/** One operation as planned: what to ask the browser, and the node it leaves. */
+interface Step {
+  op: BatchOp;
+  /** The node after the step, or before a delete, with planned IDs. */
+  node: BookmarkNode;
+  /** For a create: the planned ID later steps use. */
+  planned?: string;
+  browserIndex?: number;
+  /** For a delete: the planned IDs of everything inside the node then. */
+  inside?: string[];
+}
+
+function checkSize(args: unknown): void {
+  const operations = (args as { operations?: unknown } | null)?.operations;
+  if (Array.isArray(operations) && operations.length > MAX_BATCH) {
+    throw new ToolError(
+      'batch_too_large',
+      `${operations.length} operations; a batch holds at most ${MAX_BATCH}`,
+    );
+  }
+}
+
+/** Every capability the batch uses: the browser settings are independent,
+ * so a batch that deletes and writes needs both. */
+function capabilities(args: unknown): Capability[] {
+  const { operations, dryRun } = parse(validate.BatchArgs, args);
+  if (dryRun) {
+    return ['read'];
+  }
+  const needs: Capability[] = [];
+  if (operations.some((op) => op.op !== 'delete')) {
+    needs.push('write');
+  }
+  if (operations.some((op) => op.op === 'delete')) {
+    needs.push('delete');
+  }
+  return needs;
+}
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function failure(error: unknown) {
+  return {
+    code: error instanceof ToolError ? error.code : ('internal' as const),
+    message: message(error),
+  };
+}
+
+/** Plans `operations` against a copy of `tree`, throwing for the first one
+ * that could not run. */
+function plan(tree: TreeNode[], operations: BatchOp[]): Step[] {
+  const bookmarks = new Bookmarks(structuredClone(tree));
+  const refs = new Set<string>();
+  const known = (id: string) => {
+    if (id.startsWith('$') && !refs.has(id)) {
+      throw new InvalidArgs(`${id} is not the ref of an earlier create`);
+    }
+    return id;
+  };
+
+  return operations.map((op, i): Step => {
+    try {
+      switch (op.op) {
+        case 'create': {
+          checkCreate(bookmarks, { ...op, parentId: known(op.parentId) });
+          if (op.ref != null && refs.has(op.ref)) {
+            throw new InvalidArgs(`ref ${op.ref} is used twice`);
+          }
+          // Not a browser ID or a valid ref, so it cannot clash with either.
+          const planned = op.ref ?? `$#${i}`;
+          if (op.ref != null) {
+            refs.add(op.ref);
+          }
+          const node: TreeNode = {
+            id: planned,
+            title: op.title,
+            ...(op.url != null ? { url: op.url } : { children: [] }),
+          };
+          bookmarks.plannedCreate(op.parentId, node, op.index);
+          return { op, planned, node: bookmarks.node(planned) };
+        }
+        case 'update': {
+          checkUpdate(bookmarks, { ...op, id: known(op.id) });
+          bookmarks.plannedUpdate(op.id, {
+            ...(op.title != null && { title: op.title }),
+            ...(op.url != null && { url: op.url }),
+          });
+          return { op, node: bookmarks.node(op.id) };
+        }
+        case 'move': {
+          const { destination, browserIndex } = checkMove(bookmarks, {
+            ...op,
+            id: known(op.id),
+            ...(op.parentId != null && { parentId: known(op.parentId) }),
+          });
+          bookmarks.plannedMove(op.id, destination.id, op.index);
+          return { op, browserIndex, node: bookmarks.node(op.id) };
+        }
+        case 'delete': {
+          const node = checkDelete(bookmarks, { ...op, id: known(op.id) });
+          const inside = bookmarks.ids(op.id).slice(1);
+          bookmarks.plannedRemove(op.id);
+          return { op, node, inside };
+        }
+      }
+    } catch (error) {
+      const code = error instanceof ToolError ? error.code : 'internal';
+      throw new ToolError(code, `operations[${i}] (${op.op}): ${message(error)}`);
+    }
+  });
+}
+
+/** Every ID in a browser subtree below its top node. */
+function insideOf(node: TreeNode): string[] {
+  return (node.children ?? []).flatMap((child) => [child.id, ...insideOf(child)]);
+}
+
+export function batchTool(getTree: () => Promise<TreeNode[]>, writes: BookmarkWrites): Tool {
+  return {
+    capability: capabilities,
+    check: (args) => {
+      checkSize(args);
+      parse(validate.BatchArgs, args);
+    },
+    run: async (args, context): Promise<BatchResult> => {
+      checkSize(args);
+      const { operations, dryRun, stopOnError = true }: BatchArgs = parse(validate.BatchArgs, args);
+      const tree = await getTree();
+      const steps = plan(tree, operations);
+      if (dryRun) {
+        return {
+          operations: steps.map((step, index) => outcome(step, index, 'planned', step.node)),
+          complete: true,
+        };
+      }
+
+      const before = new Bookmarks(tree);
+      let snapshotId: string | undefined;
+      if (operations.some((op) => op.op !== 'create')) {
+        snapshotId = await snapshot(before, context);
+        // A change made while the snapshot uploaded is not in it, so
+        // deleting it could not be undone. That covers everything a delete
+        // would remove, including what earlier steps move into it.
+        const removed = steps.flatMap((step) =>
+          step.op.op === 'delete'
+            ? [step.op.id, ...step.inside!].filter((id) => !id.startsWith('$'))
+            : [],
+        );
+        checkUnchanged(before, new Bookmarks(await getTree()), removed);
+      }
+
+      const ids = new Map<string, string>();
+      const real = (id: string) => {
+        if (!id.startsWith('$')) {
+          return id;
+        }
+        const found = ids.get(id);
+        if (found == null) {
+          throw new ToolError('not_found', `${id} was not created`);
+        }
+        return found;
+      };
+      /** For describing results only, where an unmapped ID must not throw. */
+      const shown = (id: string) => ids.get(id) ?? id;
+      const describe = (node: BookmarkNode): BookmarkNode => ({
+        ...node,
+        id: shown(node.id),
+        parentId: node.parentId == null ? null : shown(node.parentId),
+      });
+
+      const results: BatchOutcome[] = [];
+      // After a failure the plan no longer matches the browser, so later
+      // steps work from a reading taken then, kept up to date as they apply.
+      let diverged = false;
+      let live: Bookmarks | undefined;
+      const diverge = async () => {
+        if (!diverged) {
+          diverged = true;
+          live = await getTree().then(
+            (now) => new Bookmarks(now),
+            () => undefined,
+          );
+        }
+      };
+      const track = (change: (reading: Bookmarks) => void) => {
+        try {
+          if (live) {
+            change(live);
+          }
+        } catch {
+          live = undefined;
+        }
+      };
+      const current = (id: string) => {
+        try {
+          return live?.node(id);
+        } catch {
+          return undefined;
+        }
+      };
+
+      for (const [index, step] of steps.entries()) {
+        const fail = (error: unknown) =>
+          results.push(outcome(step, index, 'failed', undefined, failure(error)));
+        let prepared: Prepared;
+        try {
+          prepared = await prepare(step, writes, real, ids, diverged, before.firefox);
+        } catch (error) {
+          fail(error);
+          await diverge();
+          if (stopOnError) {
+            break;
+          }
+          continue;
+        }
+        // Checked after any read the step makes and right before its change.
+        try {
+          await context.recheck();
+        } catch (error) {
+          // Access ended; nothing after this may run.
+          fail(error);
+          break;
+        }
+        const was = step.op.op === 'delete' ? current(prepared.id) : undefined;
+        let returned: TreeNode | undefined;
+        try {
+          returned = await write(step, writes, real, ids, prepared);
+        } catch (error) {
+          fail(error);
+          await diverge();
+          if (stopOnError) {
+            break;
+          }
+          continue;
+        }
+        const id = returned?.id ?? prepared.id;
+        switch (step.op.op) {
+          case 'create': {
+            const node: TreeNode = {
+              id,
+              title: returned!.title,
+              ...(returned!.url !== undefined ? { url: returned!.url } : { children: [] }),
+            };
+            track((reading) => reading.plannedCreate(returned!.parentId!, node, returned!.index));
+            break;
+          }
+          case 'update':
+            track((reading) => reading.plannedUpdate(id, changes(step.op as UpdateOp)));
+            break;
+          case 'move':
+            track((reading) => reading.plannedMove(id, returned!.parentId!, returned!.index));
+            break;
+          case 'delete':
+            track((reading) => reading.plannedRemove(id));
+        }
+        const node = diverged
+          ? ((step.op.op === 'delete' ? was : current(id)) ?? describe(step.node))
+          : describe(step.node);
+        results.push(outcome(step, index, 'applied', node));
+      }
+
+      const complete =
+        results.length === steps.length && results.every((r) => r.status === 'applied');
+      return snapshotId == null
+        ? { operations: results, complete }
+        : { operations: results, complete, snapshotId };
+    },
+  };
+}
+
+type UpdateOp = Extract<BatchOp, { op: 'update' }>;
+
+function changes(op: UpdateOp): { title?: string; url?: string } {
+  return {
+    ...(op.title != null && { title: op.title }),
+    ...(op.url != null && { url: op.url }),
+  };
+}
+
+/** What a step will ask the browser, worked out right before it runs. */
+interface Prepared {
+  /** The browser ID it changes; for a create, its parent. */
+  id: string;
+  browserIndex?: number;
+  /** For a delete: whether the folder has anything in it. */
+  tree?: boolean;
+}
+
+async function prepare(
+  step: Step,
+  writes: BookmarkWrites,
+  real: (id: string) => string,
+  ids: Map<string, string>,
+  /** An earlier step failed, so the plan's positions may be wrong. */
+  diverged: boolean,
+  firefox: boolean,
+): Promise<Prepared> {
+  const { op } = step;
+  switch (op.op) {
+    case 'create':
+      return { id: real(op.parentId) };
+    case 'update':
+      return { id: real(op.id) };
+    case 'move': {
+      const id = real(op.id);
+      const parentId = op.parentId == null ? undefined : real(op.parentId);
+      if (!diverged || op.index == null) {
+        return { id, browserIndex: step.browserIndex };
+      }
+      // The planned Chromium index assumed every earlier step applied, so
+      // ask the browser where the node is now; if it cannot say, fail.
+      const [node] = await writes.getSubTree(id);
+      const within = (parentId ?? node!.parentId) === node!.parentId;
+      const later = within && !firefox && op.index > node!.index!;
+      return { id, browserIndex: later ? op.index + 1 : op.index };
+    }
+    case 'delete': {
+      const id = real(op.id);
+      // Earlier steps may have failed, so check the browser holds exactly
+      // what the plan expects to remove.
+      const [actual] = await writes.getSubTree(id);
+      const expected = new Set(
+        step.inside!.map((each) => (each.startsWith('$') ? ids.get(each) : each)),
+      );
+      const found = insideOf(actual!);
+      if (found.length !== expected.size || found.some((each) => !expected.has(each))) {
+        throw new ToolError(
+          'conflict',
+          `${step.node.path} does not hold what the batch planned to delete, so it was not deleted`,
+        );
+      }
+      return { id, tree: found.length > 0 };
+    }
+  }
+}
+
+async function write(
+  step: Step,
+  writes: BookmarkWrites,
+  real: (id: string) => string,
+  ids: Map<string, string>,
+  prepared: Prepared,
+): Promise<TreeNode | undefined> {
+  const { op } = step;
+  switch (op.op) {
+    case 'create': {
+      const created = await writes.create({
+        parentId: prepared.id,
+        title: op.title,
+        ...(op.url != null && { url: op.url }),
+        ...(op.index != null && { index: op.index }),
+      });
+      ids.set(step.planned!, created.id);
+      return created;
+    }
+    case 'update':
+      return writes.update(prepared.id, changes(op));
+    case 'move':
+      return writes.move(prepared.id, {
+        ...(op.parentId != null && { parentId: real(op.parentId) }),
+        ...(prepared.browserIndex != null && { index: prepared.browserIndex }),
+      });
+    case 'delete':
+      await (prepared.tree ? writes.removeTree(prepared.id) : writes.remove(prepared.id));
+      return undefined;
+  }
+}
+
+function outcome(
+  step: Step,
+  index: number,
+  status: BatchOutcome['status'],
+  node?: BookmarkNode,
+  error?: BatchOutcome['error'],
+): BatchOutcome {
+  const result: BatchOutcome = { index, op: step.op.op, status };
+  if (step.op.op === 'create' && step.op.ref != null) {
+    result.ref = step.op.ref;
+  }
+  if (node) {
+    result.node = node;
+  }
+  if (error) {
+    result.error = error;
+  }
+  return result;
+}

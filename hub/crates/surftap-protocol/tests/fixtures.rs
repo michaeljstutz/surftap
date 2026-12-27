@@ -1,8 +1,9 @@
 use serde::Deserialize;
 use serde_json::Value;
 use surftap_protocol::{
-    BookmarkKind, BookmarkNode, Capabilities, ExtensionMessage, HubMessage, MutationResult,
-    RootRole, SnapshotData, TargetIdentity, UnlockDuration, normalize_target_key,
+    BatchArgs, BatchOp, BatchResult, BookmarkKind, BookmarkNode, Capabilities, ExtensionMessage,
+    HubMessage, MutationResult, RootRole, SnapshotData, TargetIdentity, UnlockDuration,
+    normalize_target_key,
 };
 
 const TARGET_ROUTING: &str = include_str!("../../../../protocol/fixtures/target-routing.json");
@@ -126,6 +127,7 @@ fn tool_call_messages_round_trip() {
         "snapshotPartLast",
         "mutationResult",
         "notEmpty",
+        "batchResult",
     ] {
         let message: ExtensionMessage = serde_json::from_value(raw[key].clone()).unwrap();
         assert_eq!(serde_json::to_value(&message).unwrap(), raw[key], "{key}");
@@ -140,6 +142,16 @@ fn tool_call_messages_round_trip() {
     let changed: MutationResult = serde_json::from_value(mutation.clone()).unwrap();
     assert_eq!(changed.node.path, "/bar/Example docs");
     assert_eq!(&serde_json::to_value(&changed).unwrap(), mutation);
+
+    let batch: BatchArgs = serde_json::from_value(raw["batchArgs"].clone()).unwrap();
+    assert!(
+        matches!(&batch.operations[0], BatchOp::Create { reference: Some(r), .. } if r == "$daily")
+    );
+    assert_eq!(serde_json::to_value(&batch).unwrap(), raw["batchArgs"]);
+    let outcome = &raw["batchResult"]["result"];
+    let done: BatchResult = serde_json::from_value(outcome.clone()).unwrap();
+    assert!(!done.complete);
+    assert_eq!(&serde_json::to_value(&done).unwrap(), outcome);
 
     let data: SnapshotData = serde_json::from_value(raw["snapshotData"].clone()).unwrap();
     assert_eq!(serde_json::to_value(&data).unwrap(), raw["snapshotData"]);

@@ -29,7 +29,7 @@ function setup() {
   const prompts = new Prompts((list) => changes.push(list));
   const runs: unknown[] = [];
   const request = (c: ToolCall, epoch = prompts.epoch()) =>
-    prompts.request(c, 'read', epoch, async (approval) => {
+    prompts.request(c, ['read'], epoch, async (approval) => {
       runs.push(approval);
       return 'done';
     });
@@ -74,7 +74,7 @@ describe('Prompts', () => {
     expect(prompt.info).toMatchObject({
       caller: 'agent',
       tool: 'bookmarks_get',
-      capability: 'read',
+      capabilities: ['read'],
       targets: ['ids: ["5"]'],
       digest: '',
     });
@@ -122,9 +122,9 @@ describe('Prompts', () => {
       () => now,
     );
     const run = async () => 'done';
-    const first = prompts.request(call({}), 'read', prompts.epoch(), run);
+    const first = prompts.request(call({}), ['read'], prompts.epoch(), run);
     now += PROMPT_TTL_MS;
-    const second = prompts.request(call({}), 'read', prompts.epoch(), run);
+    const second = prompts.request(call({}), ['read'], prompts.epoch(), run);
     expect(second).not.toBe(first);
     await expect(first.outcome).rejects.toMatchObject({ code: 'expired' });
     now += PROMPT_TTL_MS;
@@ -141,10 +141,10 @@ describe('Prompts', () => {
     );
     const run = async () => 'done';
     const old = Array.from({ length: MAX_PROMPTS }, (_, i) =>
-      prompts.request(call({ i }), 'read', prompts.epoch(), run),
+      prompts.request(call({ i }), ['read'], prompts.epoch(), run),
     );
     now += PROMPT_TTL_MS;
-    expect(prompts.request(call({ i: 'new' }), 'read', prompts.epoch(), run)).toBeDefined();
+    expect(prompts.request(call({ i: 'new' }), ['read'], prompts.epoch(), run)).toBeDefined();
     expect(prompts.list()).toHaveLength(1);
     for (const prompt of old) {
       await expect(prompt.outcome).rejects.toMatchObject({ code: 'expired' });

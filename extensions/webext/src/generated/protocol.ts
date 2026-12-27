@@ -10,12 +10,68 @@ export type CapabilitySetting = "not_offered" | "prompt" | "silent" | "always";
  * document. Bookmark tools need `read`, `write`, or `delete`.
  */
 export type Capability = "read" | "write" | "delete";
+/**
+ * One step of `bookmarks_batch`. Any `id` or `parentId` may name an earlier
+ * create's `ref` instead of a browser ID.
+ */
+export type BatchOp =
+  | {
+      index?: number | null;
+      op: "create";
+      parentId: string;
+      /**
+       * A name such as `$daily` for later operations to use as an ID.
+       */
+      ref?: string | null;
+      title: string;
+      url?: string | null;
+    }
+  | {
+      id: string;
+      op: "update";
+      title?: string | null;
+      url?: string | null;
+    }
+  | {
+      id: string;
+      index?: number | null;
+      op: "move";
+      parentId?: string | null;
+    }
+  | {
+      id: string;
+      op: "delete";
+      recursive?: boolean | null;
+    };
+/**
+ * Why an extension could not complete a call.
+ */
+export type ToolErrorCode =
+  | "invalid_args"
+  | "unknown_tool"
+  | "internal"
+  | "not_offered"
+  | "paused"
+  | "locked"
+  | "approval_required"
+  | "denied"
+  | "expired"
+  | "too_many_pending"
+  | "not_found"
+  | "ambiguous_path"
+  | "read_only"
+  | "not_empty"
+  | "snapshot_failed"
+  | "conflict"
+  | "batch_too_large";
+export type BatchOpKind = "create" | "update" | "move" | "delete";
 export type BookmarkKind = "bookmark" | "folder" | "separator";
 export type RootRole = ("bar" | "other" | "menu" | "mobile") | "managed";
 /**
  * Whether a root syncs with the browser account or stays on this device.
  */
 export type RootStorage = "account" | "local";
+export type BatchStatus = ("applied" | "failed") | "planned";
 export type ErrorCode =
   | ("unsupported_version" | "repair_needed" | "auth_failed" | "invalid_message" | "timeout")
   | "pairing_unavailable"
@@ -94,26 +150,6 @@ export type ExtensionMessage =
       message: string;
       type: "call_error";
     };
-/**
- * Why an extension could not complete a call.
- */
-export type ToolErrorCode =
-  | "invalid_args"
-  | "unknown_tool"
-  | "internal"
-  | "not_offered"
-  | "paused"
-  | "locked"
-  | "approval_required"
-  | "denied"
-  | "expired"
-  | "too_many_pending"
-  | "not_found"
-  | "ambiguous_path"
-  | "read_only"
-  | "not_empty"
-  | "snapshot_failed"
-  | "conflict";
 /**
  * Messages the hub sends. The extension rejects unknown fields.
  */
@@ -203,6 +239,46 @@ export interface Unlock {
   expiresAt: string;
 }
 /**
+ * `bookmarks_batch` arguments, after the hub removes `target`.
+ */
+export interface BatchArgs {
+  /**
+   * Check the operations and return the planned changes with paths,
+   * changing nothing. Needs only read access.
+   */
+  dryRun?: boolean | null;
+  /**
+   * Run in order, at most 200.
+   *
+   * @minItems 1
+   * @maxItems 200
+   */
+  operations: [BatchOp, ...BatchOp[]];
+  /**
+   * Stop at the first operation that fails; `true` by default.
+   */
+  stopOnError?: boolean | null;
+}
+export interface BatchError {
+  code: ToolErrorCode;
+  message: string;
+}
+export interface BatchOutcome {
+  error?: BatchError | null;
+  index: number;
+  /**
+   * The node after the operation; for a delete, as it was before. In a
+   * dry run, a node not yet created has its `ref` or a placeholder as ID.
+   */
+  node?: BookmarkNode | null;
+  op: BatchOpKind;
+  /**
+   * The create's `ref`, if it declared one.
+   */
+  ref?: string | null;
+  status: BatchStatus;
+}
+/**
  * A bookmark, folder, or separator as tools return it. Like every
  * extension message, unknown fields are tolerated.
  */
@@ -219,6 +295,25 @@ export interface BookmarkNode {
   storage?: RootStorage | null;
   title: string;
   url?: string | null;
+}
+/**
+ * What `bookmarks_batch` did or, in a dry run, would do.
+ */
+export interface BatchResult {
+  /**
+   * Every operation was applied or, in a dry run, would be.
+   */
+  complete: boolean;
+  /**
+   * One per operation attempted, in order; after a failure with
+   * `stopOnError`, the rest are absent.
+   */
+  operations: BatchOutcome[];
+  /**
+   * The snapshot saved before the batch, to restore from. Dry runs and
+   * batches of only creates do not take one.
+   */
+  snapshotId?: string | null;
 }
 /**
  * A top-level bookmark folder, such as the bookmarks bar.

@@ -143,5 +143,72 @@
     "callId": 7,
     "code": "not_empty",
     "message": "/bar/Dev has childCount 2; pass recursive: true to delete it and everything in it"
+  },
+  "batchArgs": {
+    "operations": [
+      {
+        "op": "create",
+        "ref": "$daily",
+        "parentId": "1",
+        "title": "Daily"
+      },
+      {
+        "op": "create",
+        "parentId": "$daily",
+        "title": "Example",
+        "url": "https://example.com/",
+        "index": 0
+      },
+      {
+        "op": "update",
+        "id": "10",
+        "title": "Example docs"
+      },
+      {
+        "op": "move",
+        "id": "11",
+        "parentId": "$daily"
+      },
+      {
+        "op": "delete",
+        "id": "12",
+        "recursive": true
+      }
+    ],
+    "stopOnError": false
+  },
+  "batchResult": {
+    "type": "call_result",
+    "callId": 7,
+    "result": {
+      "operations": [
+        {
+          "index": 0,
+          "op": "create",
+          "status": "applied",
+          "ref": "$daily",
+          "node": {
+            "id": "20",
+            "parentId": "1",
+            "index": 2,
+            "kind": "folder",
+            "title": "Daily",
+            "path": "/bar/Daily",
+            "childCount": 0
+          }
+        },
+        {
+          "index": 1,
+          "op": "create",
+          "status": "failed",
+          "error": {
+            "code": "internal",
+            "message": "the browser refused the URL"
+          }
+        }
+      ],
+      "complete": false,
+      "snapshotId": "snap_1798321775538_abcdefgh"
+    }
   }
 }
