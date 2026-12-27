@@ -11,6 +11,7 @@ import type {
   GetChildrenArgs,
   GetTreeArgs,
   NodesResult,
+  PolicyConfig,
   SearchArgs,
   SearchResult,
 } from './protocol';
@@ -25,7 +26,8 @@ export interface TreeNode extends RootNode {
   /** Firefox only. */
   type?: string;
   children?: TreeNode[];
-  /** Set by `protect` on a folder the user protected. */
+  /** Set by `protect` on a folder the user protected, and by `applyPolicy`
+   * on a top-level folder the user hid. */
   protected?: true;
 }
 
@@ -57,6 +59,36 @@ export function protect(tree: TreeNode[], ids: readonly string[]): TreeNode[] {
         ...root,
         ...(root.children && { children: root.children.map(walk) }),
       })),
+    }),
+  }));
+}
+
+/**
+ * The tree as the user's policy shows it to agents: protected folders
+ * reduced to stand-ins, and each top-level folder carrying the user's
+ * override, a hidden one emptied and marked `protected` like them.
+ */
+export function applyPolicy(
+  tree: TreeNode[],
+  { protectedFolders = [], rootOverrides = [] }: Partial<PolicyConfig>,
+): TreeNode[] {
+  const protectedTree = protect(tree, protectedFolders);
+  if (!rootOverrides.length) {
+    return protectedTree;
+  }
+  const overrides = new Map(rootOverrides.map((each) => [each.id, each]));
+  return protectedTree.map((top) => ({
+    ...top,
+    ...(top.children && {
+      children: top.children.map((root) => {
+        const override = overrides.get(root.id);
+        if (!override) {
+          return root;
+        }
+        return override.hidden
+          ? { ...root, override, children: [], protected: true as const }
+          : { ...root, override };
+      }),
     }),
   }));
 }
@@ -187,7 +219,7 @@ export class Bookmarks {
     const start =
       args.folderId != null || args.path != null
         ? [this.folder(args.folderId, args.path)]
-        : this.ordered.filter((entry) => entry.root);
+        : this.ordered.filter((entry) => entry.root && !entry.node.protected);
     return { nodes: start.map((entry) => this.toNode(entry, shape)) };
   }
 
@@ -427,7 +459,7 @@ export class Bookmarks {
   private resolve(path: string): Entry {
     const [rootName, ...rest] = parsePath(path);
     const rootPath = `/${escapeTitle(rootName!)}`;
-    const roots = this.ordered.filter((entry) => entry.root);
+    const roots = this.ordered.filter((entry) => entry.root && !entry.node.protected);
     const root = roots.find((entry) => entry.path === rootPath);
     if (!root) {
       const qualified = roots.filter((entry) => entry.path.startsWith(`${rootPath}.`));
@@ -490,6 +522,9 @@ export class Bookmarks {
     }
     if (root?.storage) {
       result.storage = root.storage;
+    }
+    if (root?.readOnly) {
+      result.readOnly = true;
     }
     if (node.dateAdded !== undefined) {
       result.dateAdded = new Date(node.dateAdded).toISOString();

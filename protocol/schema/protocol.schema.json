@@ -379,6 +379,10 @@
           "description": "Only in snapshots: a folder the user protected, standing in for it\nwith an empty title and nothing inside.",
           "type": "boolean"
         },
+        "readOnly": {
+          "description": "Only on top-level folders: the browser refuses changes in it, as the\nroots report says.",
+          "type": "boolean"
+        },
         "role": {
           "anyOf": [
             {
@@ -427,6 +431,10 @@
             "string",
             "null"
           ]
+        },
+        "hidden": {
+          "description": "Hidden by the user: agents see nothing in it.",
+          "type": "boolean"
         },
         "id": {
           "description": "Browser-native ID.",
@@ -1415,6 +1423,14 @@
           },
           "maxItems": 100
         },
+        "rootOverrides": {
+          "description": "Changes the user made to how top-level folders are detected.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RootOverride"
+          },
+          "maxItems": 50
+        },
         "version": {
           "type": "integer",
           "format": "uint32",
@@ -1426,6 +1442,39 @@
       "required": [
         "version",
         "capabilities"
+      ]
+    },
+    "RootOverride": {
+      "description": "The user's change to one top-level folder. An override can take\nwriting away but only gives it by giving a role: managed bookmarks and\nfolders the browser marks unmodifiable stay read-only.",
+      "type": "object",
+      "properties": {
+        "hidden": {
+          "description": "Agents see nothing in it, as with a protected folder.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "Browser-native ID of the top-level folder.",
+          "type": "string",
+          "minLength": 1
+        },
+        "readOnly": {
+          "type": "boolean"
+        },
+        "role": {
+          "description": "Used in place of the detected role.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RootRole"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "id"
       ]
     },
     "RootRole": {

@@ -7,6 +7,8 @@ import {
   resume,
   setCapability,
   setFolderProtected,
+  setRootOverride,
+  resetRootOverrides,
   unlock,
 } from '../src/access';
 import { badgeFor, nextChange } from '../src/badge';
@@ -139,7 +141,9 @@ export default defineBackground(() => {
       case 'resume':
         return resume().then(refresh);
       case 'set-capability':
-      case 'protect-folder': {
+      case 'protect-folder':
+      case 'set-root-override':
+      case 'reset-root-overrides': {
         // Settings change only from the settings page. Answered through
         // sendResponse: Chrome versions this supports ignore a returned
         // promise.
@@ -150,7 +154,11 @@ export default defineBackground(() => {
         const saved =
           message.type === 'set-capability'
             ? setCapability(message.capability, message.setting)
-            : setFolderProtected(message.id, message.protected);
+            : message.type === 'protect-folder'
+              ? setFolderProtected(message.id, message.protected)
+              : message.type === 'set-root-override'
+                ? setRootOverride(message.id, message.override)
+                : resetRootOverrides();
         saved.then(
           () => {
             sendResponse(true);

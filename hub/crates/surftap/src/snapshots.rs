@@ -303,6 +303,7 @@ mod tests {
             child_count: None,
             children: Some(Vec::new()),
             protected: false,
+            read_only: false,
         }
     }
 

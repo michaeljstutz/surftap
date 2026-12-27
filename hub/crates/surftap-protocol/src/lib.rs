@@ -21,8 +21,9 @@ pub use tools::{
     Access, BatchArgs, BatchError, BatchOp, BatchOpKind, BatchOutcome, BatchResult, BatchStatus,
     BookmarkRoot, Capabilities, Capability, CapabilitySetting, CapabilitySettings, CreateArgs,
     DeleteArgs, DuplicateGroup, ExportSnapshotArgs, GetArgs, GetChildrenArgs, GetTreeArgs,
-    MAX_BATCH_OPERATIONS, MoveArgs, MutationResult, NodesResult, Pause, PolicyConfig, RootStorage,
-    SearchArgs, SearchResult, SnapshotData, SnapshotResult, ToolErrorCode, Unlock, UpdateArgs,
+    MAX_BATCH_OPERATIONS, MoveArgs, MutationResult, NodesResult, Pause, PolicyConfig, RootOverride,
+    RootStorage, SearchArgs, SearchResult, SnapshotData, SnapshotResult, ToolErrorCode, Unlock,
+    UpdateArgs,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -71,6 +72,10 @@ pub struct BookmarkNode {
     /// with an empty title and nothing inside.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub protected: bool,
+    /// Only on top-level folders: the browser refuses changes in it, as the
+    /// roots report says.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

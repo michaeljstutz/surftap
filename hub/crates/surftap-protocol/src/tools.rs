@@ -66,6 +66,29 @@ pub struct PolicyConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 100))]
     pub protected_folders: Vec<String>,
+    /// Changes the user made to how top-level folders are detected.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 50))]
+    pub root_overrides: Vec<RootOverride>,
+}
+
+/// The user's change to one top-level folder. An override can take
+/// writing away but only gives it by giving a role: managed bookmarks and
+/// folders the browser marks unmodifiable stay read-only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RootOverride {
+    /// Browser-native ID of the top-level folder.
+    #[schemars(length(min = 1))]
+    pub id: String,
+    /// Used in place of the detected role.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<RootRole>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
+    /// Agents see nothing in it, as with a protected folder.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 /// The browser's access settings and any open unlock window or pause.
@@ -432,6 +455,9 @@ pub struct BookmarkRoot {
     /// Chromium's `syncing`, as reported.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub syncing: Option<bool>,
+    /// Hidden by the user: agents see nothing in it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hidden: bool,
 }
 
 /// Whether a root syncs with the browser account or stays on this device.

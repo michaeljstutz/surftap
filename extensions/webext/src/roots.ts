@@ -1,4 +1,4 @@
-import type { BookmarkRoot, RootRole } from './protocol';
+import type { BookmarkRoot, RootOverride, RootRole } from './protocol';
 
 /** The fields of a bookmark tree node that root detection reads. */
 export interface RootNode {
@@ -8,6 +8,8 @@ export interface RootNode {
   syncing?: boolean;
   unmodifiable?: string;
   children?: RootNode[];
+  /** The user's override for a top-level folder, set by `applyPolicy`. */
+  override?: RootOverride;
 }
 
 // Chromium marks roots with `folderType` (never rely on IDs or titles there);
@@ -29,7 +31,9 @@ const FIREFOX_ROLES: Record<string, RootRole> = {
  * Maps the children of the browser's top-level node to paths. One folder per
  * role gets `/<role>`; account and local folders of one role become
  * `/<role>.account` and `/<role>.local`. Roots with no known role are listed
- * read-only as `/x-<id>`.
+ * read-only as `/x-<id>`. A user's override replaces the detected role and
+ * can make a root read-only or hidden, but never writable without a role or
+ * past the browser's own limits.
  */
 export function describeRoots(tree: RootNode[]): {
   roots: BookmarkRoot[];
@@ -38,24 +42,44 @@ export function describeRoots(tree: RootNode[]): {
   const warnings: string[] = [];
   const nodes = tree[0]?.children ?? [];
   const described = nodes.map((node) => {
-    const role = node.folderType
+    const { override } = node;
+    const detected = node.folderType
       ? Object.hasOwn(CHROMIUM_ROLES, node.folderType)
         ? CHROMIUM_ROLES[node.folderType]
         : undefined
       : Object.hasOwn(FIREFOX_ROLES, node.id)
         ? FIREFOX_ROLES[node.id]
         : undefined;
+    const role = override?.role ?? detected;
     const root: BookmarkRoot = {
       id: node.id,
       title: node.title,
       path: '',
-      readOnly: role === undefined || role === 'managed' || node.unmodifiable !== undefined,
+      readOnly:
+        role === undefined ||
+        role === 'managed' ||
+        detected === 'managed' ||
+        node.unmodifiable !== undefined ||
+        override?.readOnly === true,
     };
     if (role) {
       root.role = role;
     }
     if (node.folderType !== undefined) {
       root.folderType = node.folderType;
+    }
+    if (override?.hidden) {
+      root.hidden = true;
+    }
+    if (override) {
+      const changes = [
+        ...(override.role ? [`role ${override.role}`] : []),
+        ...(override.readOnly ? ['read-only'] : []),
+        ...(override.hidden ? ['hidden'] : []),
+      ];
+      warnings.push(
+        `root ${JSON.stringify(node.title)} (${node.id}) is overridden: ${changes.join(', ') || 'no changes'}`,
+      );
     }
     if (typeof node.syncing === 'boolean') {
       root.syncing = node.syncing;
