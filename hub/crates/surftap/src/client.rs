@@ -8,7 +8,9 @@ use std::time::Duration;
 use data_encoding::BASE64URL_NOPAD;
 use reqwest::{Method, StatusCode};
 
-use crate::admin::{LoginLink, PairingRequest, PairingStatus, StartedPairing, TargetSummary};
+use crate::admin::{
+    LoginLink, PairingRequest, PairingStatus, StartedPairing, TargetSummary, TargetUpdate,
+};
 use crate::diff::{self, SnapshotDiff};
 use crate::restore::RestorePlan;
 use crate::snapshots::{SnapshotSummary, StoredSnapshot};
@@ -49,14 +51,34 @@ impl AdminClient {
     }
 
     async fn call(&self, method: Method, path: &str) -> Result<reqwest::Response, Error> {
-        let response = self
-            .http
-            .request(method, format!("{}{path}", self.base))
-            .header(reqwest::header::AUTHORIZATION, &self.bearer)
+        self.send(
+            self.http
+                .request(method, format!("{}{path}", self.base))
+                .header(reqwest::header::AUTHORIZATION, &self.bearer),
+        )
+        .await
+    }
+
+    async fn call_json(
+        &self,
+        method: Method,
+        path: &str,
+        body: &impl serde::Serialize,
+    ) -> Result<reqwest::Response, Error> {
+        self.send(
+            self.http
+                .request(method, format!("{}{path}", self.base))
+                .header(reqwest::header::AUTHORIZATION, &self.bearer)
+                .json(body),
+        )
+        .await
+    }
+
+    async fn send(&self, request: reqwest::RequestBuilder) -> Result<reqwest::Response, Error> {
+        request
             .send()
             .await
-            .map_err(|err| format!("cannot reach the hub at {}: {err}", self.base))?;
-        Ok(response)
+            .map_err(|err| format!("cannot reach the hub at {}: {err}", self.base).into())
     }
 
     async fn json<T: serde::de::DeserializeOwned>(
@@ -209,13 +231,20 @@ pub async fn list_targets(client: &AdminClient, out: &mut impl Write) -> Result<
         writeln!(out, "No paired targets. Run `surftap pair` to add one.")?;
     }
     for target in targets {
-        writeln!(
+        write!(
             out,
             "{}  {:<7}  {}",
             target.instance_id,
             if target.online { "online" } else { "offline" },
             target.slug
         )?;
+        if target.display_name != target.slug {
+            write!(out, "  name: {}", target.display_name)?;
+        }
+        if !target.aliases.is_empty() {
+            write!(out, "  aliases: {}", target.aliases.join(", "))?;
+        }
+        writeln!(out)?;
     }
     Ok(())
 }
@@ -225,13 +254,7 @@ pub async fn revoke_target(
     instance_id: &str,
     out: &mut impl Write,
 ) -> Result<(), Error> {
-    if instance_id.is_empty()
-        || !instance_id
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-    {
-        return Err(format!("not an instance ID: {instance_id}").into());
-    }
+    check_instance_id(instance_id)?;
     let response = client
         .call(Method::DELETE, &format!("/targets/{instance_id}"))
         .await?;
@@ -243,6 +266,73 @@ pub async fn revoke_target(
         StatusCode::NOT_FOUND => Err(format!("no paired target {instance_id}").into()),
         _ => Err(http_error(response).await),
     }
+}
+
+/// Sets the name a target is shown under.
+pub async fn rename_target(
+    client: &AdminClient,
+    instance_id: &str,
+    display_name: &str,
+    out: &mut impl Write,
+) -> Result<(), Error> {
+    let update = TargetUpdate {
+        display_name: Some(display_name.to_owned()),
+        aliases: None,
+    };
+    update_target(client, instance_id, &update).await?;
+    writeln!(out, "Renamed {instance_id} to {display_name}.")?;
+    Ok(())
+}
+
+/// Replaces a target's aliases; no aliases clears them.
+pub async fn set_aliases(
+    client: &AdminClient,
+    instance_id: &str,
+    aliases: &[String],
+    out: &mut impl Write,
+) -> Result<(), Error> {
+    let update = TargetUpdate {
+        display_name: None,
+        aliases: Some(aliases.to_vec()),
+    };
+    update_target(client, instance_id, &update).await?;
+    if aliases.is_empty() {
+        writeln!(out, "Cleared the aliases of {instance_id}.")?;
+    } else {
+        writeln!(out, "Aliases of {instance_id}: {}.", aliases.join(", "))?;
+    }
+    Ok(())
+}
+
+async fn update_target(
+    client: &AdminClient,
+    instance_id: &str,
+    update: &TargetUpdate,
+) -> Result<(), Error> {
+    check_instance_id(instance_id)?;
+    let response = client
+        .call_json(Method::PATCH, &format!("/targets/{instance_id}"), update)
+        .await?;
+    match response.status() {
+        StatusCode::NO_CONTENT => Ok(()),
+        StatusCode::NOT_FOUND => Err(format!("no paired target {instance_id}").into()),
+        StatusCode::BAD_REQUEST => {
+            let reason = response.text().await.unwrap_or_default();
+            Err(shown(&reason).into())
+        }
+        _ => Err(http_error(response).await),
+    }
+}
+
+fn check_instance_id(instance_id: &str) -> Result<(), Error> {
+    if instance_id.is_empty()
+        || !instance_id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+    {
+        return Err(format!("not an instance ID: {}", shown(instance_id)).into());
+    }
+    Ok(())
 }
 
 /// Prints a one-time link that signs a browser in to the admin web UI.

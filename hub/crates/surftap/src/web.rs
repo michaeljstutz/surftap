@@ -585,7 +585,7 @@ async fn update_target(
         .filter(|alias| !alias.is_empty())
         .map(str::to_owned)
         .collect();
-    match hub.update_target(&instance_id, form.display_name.trim(), aliases) {
+    match hub.update_target(&instance_id, Some(form.display_name.trim()), Some(aliases)) {
         Ok(()) => Redirect::to("/admin").into_response(),
         Err(UpdateError::NotFound) => not_found(),
         Err(UpdateError::Invalid(reason)) => message(

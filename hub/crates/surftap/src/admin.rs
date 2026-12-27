@@ -15,7 +15,7 @@ use crate::diff::{self, SnapshotDiff};
 use crate::restore::{self, RestorePlan};
 use crate::snapshots::{self, SnapshotSummary, StoredSnapshot};
 use crate::tokens::{CreatedToken, TokenError, TokenSummary};
-use crate::{CallError, CallOutcome, Hub, netscape};
+use crate::{CallError, CallOutcome, Hub, UpdateError, netscape};
 use surftap_protocol::{BatchResult, MAX_BATCH_OPERATIONS, SnapshotResult};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -104,7 +104,10 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
         .route("/pairing/{session}/approve", post(approve))
         .route("/pairing/{session}/reject", post(reject))
         .route("/targets", get(targets))
-        .route("/targets/{instance_id}", delete(revoke))
+        .route(
+            "/targets/{instance_id}",
+            delete(revoke).patch(update_target),
+        )
         .route("/login-links", post(login_link))
         .route("/sessions", delete(logout_all))
         .route("/tokens", get(tokens))
@@ -212,6 +215,32 @@ async fn revoke(State(hub): State<Arc<Hub>>, Path(instance_id): Path<String>) ->
         Ok(false) => (StatusCode::NOT_FOUND, "no such target").into_response(),
         Err(err) => {
             tracing::error!(%err, "could not save state after revoke");
+            (StatusCode::INTERNAL_SERVER_ERROR, "could not save state").into_response()
+        }
+    }
+}
+
+/// A change to a target's names; an absent field keeps its current value.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TargetUpdate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub aliases: Option<Vec<String>>,
+}
+
+async fn update_target(
+    State(hub): State<Arc<Hub>>,
+    Path(instance_id): Path<String>,
+    Json(update): Json<TargetUpdate>,
+) -> Response {
+    match hub.update_target(&instance_id, update.display_name.as_deref(), update.aliases) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(UpdateError::NotFound) => (StatusCode::NOT_FOUND, "no such target").into_response(),
+        Err(UpdateError::Invalid(reason)) => (StatusCode::BAD_REQUEST, reason).into_response(),
+        Err(UpdateError::Io(err)) => {
+            tracing::error!(%err, "could not save state after a target update");
             (StatusCode::INTERNAL_SERVER_ERROR, "could not save state").into_response()
         }
     }

@@ -2,7 +2,7 @@ mod common;
 
 use common::{
     admin_client, admin_request, assert_closed, auth, extension_instance_id, extension_key,
-    handshake_as, hello_as, spawn_hub,
+    handshake_as, hello_as, private_tempdir, spawn_hub, write_private,
 };
 use reqwest::Method;
 use surftap::{Hub, HubConfig, TargetSummary};
@@ -156,6 +156,196 @@ async fn cli_lists_and_revokes_targets() {
             .contains("No paired targets"),
         "empty listing"
     );
+}
+
+#[tokio::test]
+async fn cli_renames_and_aliases_targets() {
+    let hub = spawn_hub(&[]).await;
+    let client = admin_client(&hub);
+    let id = extension_instance_id();
+    let listing = |client| async move {
+        let mut out = Vec::new();
+        surftap::client::list_targets(client, &mut out)
+            .await
+            .unwrap();
+        String::from_utf8(out).unwrap()
+    };
+    assert!(
+        listing(&client)
+            .await
+            .ends_with("mac-mini/brave/main  name: Mac Mini  aliases: mini\n")
+    );
+
+    let mut out = Vec::new();
+    surftap::client::rename_target(&client, &id, "Studio", &mut out)
+        .await
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        format!("Renamed {id} to Studio.\n")
+    );
+    assert!(
+        listing(&client)
+            .await
+            .contains("name: Studio  aliases: mini")
+    );
+
+    let aliases = ["desk".to_owned(), "Work Mac".to_owned()];
+    let mut out = Vec::new();
+    surftap::client::set_aliases(&client, &id, &aliases, &mut out)
+        .await
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        format!("Aliases of {id}: desk, Work Mac.\n")
+    );
+    assert!(
+        listing(&client)
+            .await
+            .contains("name: Studio  aliases: desk, Work Mac")
+    );
+
+    let reloaded = Hub::load(HubConfig {
+        data_dir: hub.data_dir.path().to_owned(),
+        allowed_hosts: vec![],
+        public_url: "ws://127.0.0.1:1/ws".to_owned(),
+    })
+    .unwrap();
+    let saved = &reloaded.extensions()[0];
+    assert_eq!(saved.display_name, "Studio");
+    assert_eq!(saved.aliases, aliases);
+
+    let twice = ["desk".to_owned(), "DESK".to_owned()];
+    let err = surftap::client::set_aliases(&client, &id, &twice, &mut Vec::new())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("is listed twice"), "{err}");
+    let err = surftap::client::rename_target(&client, &id, " Studio", &mut Vec::new())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().starts_with("display name must be"), "{err}");
+    assert!(
+        listing(&client)
+            .await
+            .contains("name: Studio  aliases: desk, Work Mac"),
+        "a refused change keeps the old names"
+    );
+
+    let mut out = Vec::new();
+    surftap::client::set_aliases(&client, &id, &[], &mut out)
+        .await
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        format!("Cleared the aliases of {id}.\n")
+    );
+    assert!(listing(&client).await.ends_with("  name: Studio\n"));
+
+    let err = surftap::client::rename_target(&client, "tgt_missing", "X", &mut Vec::new())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("no paired target"), "{err}");
+    let err = surftap::client::set_aliases(&client, "../tokens", &[], &mut Vec::new())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("not an instance ID"), "{err}");
+}
+
+#[tokio::test]
+async fn concurrent_renames_and_alias_changes_both_apply() {
+    let hub = spawn_hub(&[]).await;
+    let client = admin_client(&hub);
+    let id = extension_instance_id();
+    for round in 0..20 {
+        let name = format!("Name {round}");
+        let aliases = [format!("alias-{round}")];
+        let (mut out1, mut out2) = (Vec::new(), Vec::new());
+        let (renamed, aliased) = tokio::join!(
+            surftap::client::rename_target(&client, &id, &name, &mut out1),
+            surftap::client::set_aliases(&client, &id, &aliases, &mut out2),
+        );
+        renamed.unwrap();
+        aliased.unwrap();
+        let saved = &hub.hub.extensions()[0];
+        assert_eq!(
+            (&saved.display_name, &saved.aliases[..]),
+            (&name, &aliases[..])
+        );
+    }
+}
+
+#[test]
+fn alias_changes_keep_a_long_default_display_name() {
+    let data_dir = private_tempdir();
+    let part = "x".repeat(64);
+    let slug = format!("{part}/{part}/{part}");
+    let state = serde_json::json!({
+        "extensions": [{
+            "instanceId": extension_instance_id(),
+            "publicKey": data_encoding::BASE64URL_NOPAD
+                .encode(&extension_key().verifying_key().to_bytes()),
+            "machine": part,
+            "browser": part,
+            "profile": part,
+            "displayName": slug,
+            "aliases": [],
+        }]
+    });
+    write_private(
+        &data_dir.path().join("state.json"),
+        state.to_string().as_bytes(),
+    );
+    let hub = Hub::load(HubConfig {
+        data_dir: data_dir.path().to_owned(),
+        allowed_hosts: vec![],
+        public_url: "ws://127.0.0.1:1/ws".to_owned(),
+    })
+    .unwrap();
+    let id = extension_instance_id();
+    hub.update_target(&id, None, Some(vec!["desk".to_owned()]))
+        .unwrap();
+    hub.update_target(&id, None, Some(vec![])).unwrap();
+    let saved = &hub.extensions()[0];
+    assert_eq!(saved.display_name, slug);
+    assert!(saved.aliases.is_empty());
+}
+
+#[tokio::test]
+async fn cli_escapes_a_bad_instance_id() {
+    let hub = spawn_hub(&[]).await;
+    let err = surftap::client::rename_target(
+        &admin_client(&hub),
+        "tgt\x1b[31m\nforged",
+        "X",
+        &mut Vec::new(),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(!err.contains('\x1b') && !err.contains('\n'), "{err:?}");
+    assert!(
+        err.contains("not an instance ID: tgt\\u{1b}[31m\\nforged"),
+        "{err:?}"
+    );
+}
+
+#[tokio::test]
+async fn target_updates_refuse_unknown_fields() {
+    let hub = spawn_hub(&[]).await;
+    let key = std::fs::read(hub.data_dir.path().join("admin.key")).unwrap();
+    let response = reqwest::Client::new()
+        .patch(format!(
+            "http://{}/admin/api/targets/{}",
+            hub.addr,
+            extension_instance_id()
+        ))
+        .bearer_auth(data_encoding::BASE64URL_NOPAD.encode(&key))
+        .json(&serde_json::json!({"displayName": "X", "slug": "evil"}))
+        .send()
+        .await
+        .unwrap();
+    assert!(response.status().is_client_error(), "{}", response.status());
+    assert_eq!(hub.hub.extensions()[0].display_name, "Mac Mini");
 }
 
 #[tokio::test]

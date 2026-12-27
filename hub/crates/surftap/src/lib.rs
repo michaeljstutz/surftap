@@ -29,7 +29,9 @@ mod tokens;
 mod web;
 mod ws;
 
-pub use admin::{LoginLink, PairingRequest, PairingStatus, StartedPairing, TargetSummary};
+pub use admin::{
+    LoginLink, PairingRequest, PairingStatus, StartedPairing, TargetSummary, TargetUpdate,
+};
 pub use pairing::{APPROVAL_TIMEOUT, MAX_PAIRING_FAILURES, PAIRING_TTL};
 pub use store::{
     DataDirLock, HubIdentity, PairedExtension, default_data_dir, lock_data_dir, open_data_dir,
@@ -228,22 +230,25 @@ impl Hub {
         }
     }
 
-    /// Sets a target's display name and aliases. Aliases must be slug-safe,
-    /// unique, and must not name another target (compared normalized).
+    /// Sets a target's display name, aliases, or both; `None` keeps the
+    /// current value. Aliases must be slug-safe, unique, and must not name
+    /// another target (compared normalized).
     pub fn update_target(
         &self,
         instance_id: &str,
-        display_name: &str,
-        aliases: Vec<String>,
+        display_name: Option<&str>,
+        aliases: Option<Vec<String>>,
     ) -> Result<(), UpdateError> {
         let invalid = |message: String| Err(UpdateError::Invalid(message));
-        if !pairing::valid_meta(display_name) || display_name.trim() != display_name {
+        if let Some(name) = display_name
+            && (!pairing::valid_meta(name) || name.trim() != name)
+        {
             return invalid(
                 "display name must be 1-64 characters, without control characters or surrounding spaces"
                     .to_owned(),
             );
         }
-        if aliases.len() > MAX_ALIASES {
+        if aliases.as_ref().is_some_and(|a| a.len() > MAX_ALIASES) {
             return invalid(format!("at most {MAX_ALIASES} aliases"));
         }
         let mut extensions = self.extensions.lock().unwrap();
@@ -252,7 +257,7 @@ impl Hub {
         }
         let taken = taken_names(&extensions, instance_id);
         let mut seen = std::collections::HashSet::new();
-        for alias in &aliases {
+        for alias in aliases.iter().flatten() {
             if !pairing::valid_name(alias) {
                 return invalid(format!(
                     "alias {alias:?} must be 1-64 characters, without `/`, control characters, or surrounding spaces"
@@ -268,8 +273,12 @@ impl Hub {
         }
         let mut updated = extensions.clone();
         let target = updated.get_mut(instance_id).expect("checked above");
-        target.display_name = display_name.to_owned();
-        target.aliases = aliases;
+        if let Some(name) = display_name {
+            target.display_name = name.to_owned();
+        }
+        if let Some(aliases) = aliases {
+            target.aliases = aliases;
+        }
         store::save_paired_extensions(&self.data_dir, &updated).map_err(UpdateError::Io)?;
         *extensions = updated;
         Ok(())
