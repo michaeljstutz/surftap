@@ -138,6 +138,16 @@ the file itself carries a policy that blocks scripts, so a `javascript:`
 bookmark in it does not run if the file is opened in a browser (importing
 keeps it as a bookmark).
 
+The hub also records each call to a browser in `activity.jsonl` in the data
+dir, a file readable only by its user: the time, the token's name, the
+browser, the tool, the outcome, the hub's approval request ID for a call that
+waited, and a batch's operation count and dry-run flag. It never
+records arguments or results, so titles, URLs, search words, and anything in
+a protected folder stay out of it. Saving the record is best effort: if the
+file cannot be written, the call still runs and the hub logs a warning. A
+record file that is not private stops the hub from starting, like its other
+state.
+
 The hub refuses to start unless its data dir, both keys, and `state.json` are
 owned by the user running it and private (see the README). It trusts the
 directories above the data dir: anyone who can rename an ancestor can swap in
