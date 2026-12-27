@@ -4,7 +4,7 @@
 //! connection closes).
 
 use std::collections::HashMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use data_encoding::BASE32_NOPAD;
@@ -12,6 +12,7 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use crate::CallError;
+use crate::activity::Activity;
 
 /// How long one MCP call waits for a decision before answering
 /// `approval_pending`; under the ~60 seconds many clients and proxies allow.
@@ -67,9 +68,17 @@ pub(crate) struct RequestInfo {
 #[derive(Default)]
 pub(crate) struct Approvals {
     requests: Mutex<HashMap<String, Request>>,
+    activity: Arc<Activity>,
 }
 
 impl Approvals {
+    pub fn new(activity: Arc<Activity>) -> Self {
+        Self {
+            requests: Mutex::default(),
+            activity,
+        }
+    }
+
     /// Records a pending call and returns the hub's request ID, and whether
     /// it is new. A retry the browser folded into an existing prompt gets
     /// that prompt's ID.
@@ -130,8 +139,14 @@ impl Approvals {
             Ok(value) => serde_json::to_vec(value).map_or(0, |json| json.len()),
             Err(err) => format!("{err:?}").len(),
         };
+        let recorded = match &result {
+            Ok(_) => Ok(serde_json::Value::Null),
+            Err(err) => Err(err.clone()),
+        };
         request.outcome.send_replace(Some(result));
         evict(&mut requests, id);
+        drop(requests);
+        self.activity.record_decision(id, &recorded);
     }
 
     /// Drops expired requests; runs on a timer as well as on `open`, so an

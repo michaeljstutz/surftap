@@ -77,6 +77,14 @@ enum Command {
         #[command(subcommand)]
         action: Option<AdminAction>,
     },
+    /// Show recent calls agents and the admin made to browsers.
+    Activity {
+        #[command(flatten)]
+        admin: AdminArgs,
+        /// How many calls to show, newest first.
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+    },
     /// List, show, export, compare, or restore bookmark snapshots.
     Snapshots {
         #[command(flatten)]
@@ -296,6 +304,10 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 }
                 Some(AdminAction::LogoutAll) => client::logout_all(&client, &mut out).await?,
             }
+        }
+        Command::Activity { admin, limit } => {
+            let client = admin.client()?;
+            client::list_activity(&client, limit, &mut std::io::stdout()).await?;
         }
         Command::Snapshots { admin, action } => {
             let client = admin.client()?;

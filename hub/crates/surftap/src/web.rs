@@ -172,6 +172,7 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
         .route("/admin/pairing/{session}/reject", post(reject))
         .route("/admin/targets/{instance_id}", post(update_target))
         .route("/admin/targets/{instance_id}/revoke", post(revoke))
+        .route("/admin/activity", get(activity))
         .route("/admin/tokens", post(create_token))
         .route("/admin/tokens/{name}/revoke", post(revoke_token))
         .route("/admin/snapshots", get(snapshots::list))
@@ -336,6 +337,9 @@ async fn dashboard(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Html<Stri
     }
     body.push_str(&tokens_section(&hub.tokens()));
     body.push_str(
+        "<h2>Activity</h2><p><a href=\"/admin/activity\">Recent calls to browsers</a></p>",
+    );
+    body.push_str(
         "<form method=\"post\" action=\"/admin/logout\"><button class=\"secondary\">Sign out</button></form>",
     );
     page("SurfTap admin", &body)
@@ -422,6 +426,41 @@ fn tokens_section(tokens: &[TokenSummary]) -> String {
 }
 
 /// Coarse relative time, e.g. `3 min ago`.
+/// Calls the activity page lists.
+const ACTIVITY_SHOWN: usize = 200;
+
+async fn activity(State(hub): State<Arc<Hub>>) -> Html<String> {
+    let entries = hub.activity(ACTIVITY_SHOWN);
+    let mut body = String::from(
+        "<p>Calls agents and the admin made to browsers, newest first. Only who, which \
+         tool, when, and how it ended are kept: no titles, URLs, or search words.</p>",
+    );
+    if entries.is_empty() {
+        body.push_str("<p>No calls to browsers recorded yet.</p>");
+    } else {
+        body.push_str(
+            "<table><thead><tr><th>When</th><th>By</th><th>Browser</th><th>Tool</th>\
+             <th>Outcome</th><th>Details</th></tr></thead><tbody>",
+        );
+        let now = crate::activity::now_ms();
+        for entry in &entries {
+            body.push_str(&format!(
+                "<tr><td>{}</td><td>{}</td><td><code>{}</code></td><td><code>{}</code></td>\
+                 <td>{}</td><td>{}</td></tr>",
+                esc(&crate::client::unix_time(entry.at / 1000)),
+                esc(&entry.caller),
+                esc(&entry.target),
+                esc(&entry.tool),
+                esc(entry.status(now)),
+                esc(&entry.details()),
+            ));
+        }
+        body.push_str("</tbody></table>");
+    }
+    body.push_str("<p><a href=\"/admin\">Back to the dashboard</a></p>");
+    page("Activity", &body)
+}
+
 fn ago(time: SystemTime) -> String {
     let secs = SystemTime::now()
         .duration_since(time)

@@ -8,6 +8,7 @@ use std::time::Duration;
 use data_encoding::BASE64URL_NOPAD;
 use reqwest::{Method, StatusCode};
 
+use crate::activity::ActivityEntry;
 use crate::admin::{
     LoginLink, PairingRequest, PairingStatus, StartedPairing, TargetSummary, TargetUpdate,
 };
@@ -331,6 +332,38 @@ fn check_instance_id(instance_id: &str) -> Result<(), Error> {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
     {
         return Err(format!("not an instance ID: {}", shown(instance_id)).into());
+    }
+    Ok(())
+}
+
+/// Prints the most recent `limit` calls to browsers, newest first.
+pub async fn list_activity(
+    client: &AdminClient,
+    limit: usize,
+    out: &mut impl Write,
+) -> Result<(), Error> {
+    let entries: Vec<ActivityEntry> = client
+        .json(Method::GET, &format!("/activity?limit={limit}"))
+        .await?;
+    if entries.is_empty() {
+        writeln!(out, "No calls to browsers recorded yet.")?;
+    }
+    let now = crate::activity::now_ms();
+    for entry in entries {
+        write!(
+            out,
+            "{}  {:<10}  {}  {}  {}",
+            unix_time(entry.at / 1000),
+            shown(entry.status(now)),
+            shown(&entry.caller),
+            shown(&entry.target),
+            shown(&entry.tool)
+        )?;
+        let details = entry.details();
+        if !details.is_empty() {
+            write!(out, "  ({details})")?;
+        }
+        writeln!(out)?;
     }
     Ok(())
 }
