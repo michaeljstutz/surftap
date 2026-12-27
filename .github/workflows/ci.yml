@@ -95,12 +95,21 @@ jobs:
       - name: Run extension checks
         run: mise run webext:ci
 
-  docker:
-    name: docker build
-    # PR-only amd64 smoke build: proves the Dockerfile still builds without
-    # QEMU. Multi-arch builds arrive with the release/nightly publishing jobs.
+  docker-platform:
+    name: docker build (${{ matrix.platform }})
+    # PR-only smoke builds on native runners (no QEMU); nothing is pushed.
     if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+            cache: amd64
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+            cache: arm64
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -110,12 +119,26 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
 
-      - name: Build image (amd64, no push)
+      - name: Build image (no push)
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
           context: .
-          platforms: linux/amd64
+          platforms: ${{ matrix.platform }}
           push: false
           tags: surftap:ci
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=docker-${{ matrix.cache }}
+          cache-to: type=gha,mode=max,scope=docker-${{ matrix.cache }}
+
+  docker:
+    # Keeps the required "docker build" check: passes only when every
+    # platform built.
+    name: docker build
+    if: github.event_name == 'pull_request' && always()
+    needs: docker-platform
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check platform builds
+        env:
+          RESULT: ${{ needs.docker-platform.result }}
+        run: test "$RESULT" = success
