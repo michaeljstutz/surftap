@@ -126,13 +126,16 @@ paths they map to, and its access settings), the read tools
 `bookmarks_get_tree`, `bookmarks_get_children`, `bookmarks_get`,
 `bookmarks_search`, and `bookmarks_export_snapshot`, and the changes
 `bookmarks_create`, `bookmarks_update`, `bookmarks_move` (all `write`), and
-`bookmarks_delete` (`delete`). Changes address bookmarks and folders by ID,
+`bookmarks_delete` (`delete`), and `bookmarks_batch`, which runs up to 200 of
+those in order under one approval; a create in a batch can name its new
+folder with a `ref` such as `$daily` for later steps to use, and `dryRun`
+previews the changes with only read access. Changes address bookmarks and folders by ID,
 never by path, and cannot touch the top-level folders or managed bookmarks.
 Each browser gates every tool except the first two itself. By default a call
 asks first: the browser shows a notification, the toolbar badge counts waiting
 requests, and the SurfTap popup shows a card per request with Deny, Approve
-once, and Approve + unlock (a window of 1 minute to 1 hour, for this
-capability or every gated one). You can also click Unlock ahead of time.
+once, and Approve + unlock (a window of 1 minute to 1 hour, for the
+capabilities the card names, or every gated one). You can also click Unlock ahead of time.
 The agent's call waits up to 45 seconds for your answer; after that it
 returns `approval_pending` with a `requestId`, and the agent calls
 `surftap_await_approval` to keep waiting and collect the result. A request
@@ -145,8 +148,8 @@ notifications while a call waits, and an agent cannot cancel a waiting
 request; it expires or you deny it.
 
 `bookmarks_export_snapshot` saves the browser's whole tree on the hub, and
-`bookmarks_update`, `bookmarks_move`, and `bookmarks_delete` save one before
-changing anything; if the hub cannot save it, nothing changes. Each browser keeps its newest 50
+`bookmarks_update`, `bookmarks_move`, `bookmarks_delete`, and any batch that
+does more than create save one before changing anything; if the hub cannot save it, nothing changes. Each browser keeps its newest 50
 snapshots plus the first of each day for 14 days. List and view them with:
 
 ```bash
