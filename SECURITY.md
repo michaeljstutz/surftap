@@ -21,8 +21,8 @@ response within roughly a week.
 The hub serves an unauthenticated `GET /healthz` (service name and version),
 an extension WebSocket at `/ws`, an admin API at `/admin/api`, and an admin
 web UI under `/admin`, and Streamable HTTP MCP at `/mcp`. The admin API serves the CLI: it
-accepts only loopback clients presenting the local admin key and refuses any
-request carrying an `Origin` header.
+accepts only loopback clients, addressing it by a loopback `Host`, presenting
+the local admin key, and refuses any request carrying an `Origin` header.
 
 The hub binds to `127.0.0.1` by default (`SURFTAP_BIND` changes it). On every
 bind address it checks `Host` against loopback names and
@@ -188,7 +188,9 @@ session cookies to the network. Add the hub's hostname to
 pairing strings and admin sign-in links use it. The proxy must pass the
 original `Host` (with any non-default port) and `Origin` through unchanged,
 since admin UI writes must carry an `Origin` matching `Host`, and must allow
-WebSocket upgrades on `/ws`. The admin API checks the connecting address: if
-the proxy connects to the hub from loopback, requests through it pass that
-check and only the admin key guards the API, so do not proxy `/admin/api`.
-The admin web UI does not need it.
+WebSocket upgrades on `/ws`. The admin API refuses requests carrying the
+public hostname, but `Host` is chosen by the client: a proxy that forwards
+any `Host`, such as Tailscale Serve, leaves the admin key as the API's only
+guard. Keep `admin.key` private; the CLI stays on the hub's machine, and the
+admin web UI does not use the API. See [Remote hubs](./docs/remote-hub.md)
+for setup.

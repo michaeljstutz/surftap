@@ -53,6 +53,26 @@ async fn admin_api_applies_the_host_allowlist() {
 }
 
 #[tokio::test]
+async fn admin_api_refuses_allowed_non_loopback_hosts() {
+    // A reverse proxy on the hub's machine connects from loopback and passes
+    // on the public hostname, which the allowlist accepts for other routes.
+    let hub = spawn_hub(&["hub.example.ts.net", "127.0.0.2"]).await;
+    let response = admin_request(
+        &hub,
+        Method::GET,
+        "/targets",
+        &[("host", "hub.example.ts.net")],
+    )
+    .await;
+    assert_eq!(response.status(), 403);
+    assert_eq!(response.text().await.unwrap(), "admin API is loopback only");
+    for host in ["localhost:47831", "[::1]:47831", "127.0.0.2:47831"] {
+        let ok = admin_request(&hub, Method::GET, "/targets", &[("host", host)]).await;
+        assert_eq!(ok.status(), 200, "{host}");
+    }
+}
+
+#[tokio::test]
 async fn targets_show_online_state_and_revoke_disconnects() {
     let hub = spawn_hub(&[]).await;
     let (mut socket, ready) = handshake_as(&hub, &extension_key()).await;

@@ -1,4 +1,4 @@
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 use axum::extract::{ConnectInfo, Path, Query, Request, State};
@@ -16,7 +16,7 @@ use crate::diff::{self, SnapshotDiff};
 use crate::restore::{self, RestorePlan};
 use crate::snapshots::{self, SnapshotSummary, StoredSnapshot};
 use crate::tokens::{CreatedToken, TokenError, TokenSummary};
-use crate::{CallError, CallOutcome, Hub, UpdateError, netscape};
+use crate::{CallError, CallOutcome, Hub, UpdateError, filter, netscape};
 use surftap_protocol::{BatchResult, MAX_BATCH_OPERATIONS, SnapshotResult};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,12 +126,16 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
 
 /// The admin key is the CLI's credential, so only loopback peers may present
 /// it, and browsers (which always send `Origin` on these requests) are
-/// refused; the web UI has its own session routes.
+/// refused; the web UI has its own session routes. The `Host` must be
+/// loopback too, as the CLI requires of its URL, so a reverse proxy on this
+/// machine that connects from loopback but passes on the public hostname
+/// cannot reach the API.
 async fn require_admin(State(hub): State<Arc<Hub>>, request: Request, next: Next) -> Response {
     let loopback = request
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
-        .is_some_and(|ConnectInfo(addr)| addr.ip().is_loopback());
+        .is_some_and(|ConnectInfo(addr)| addr.ip().is_loopback())
+        && filter::host_name(request.headers()).is_some_and(|host| loopback_host(&host));
     if !loopback {
         return (StatusCode::FORBIDDEN, "admin API is loopback only").into_response();
     }
@@ -148,6 +152,16 @@ async fn require_admin(State(hub): State<Arc<Hub>>, request: Request, next: Next
         return (StatusCode::UNAUTHORIZED, "admin key required").into_response();
     }
     next.run(request).await
+}
+
+/// `localhost` or any loopback IP, matching the CLI's own check.
+fn loopback_host(host: &str) -> bool {
+    host == "localhost"
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Compares without an early exit on the first differing byte.

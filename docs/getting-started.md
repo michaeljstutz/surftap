@@ -1,0 +1,86 @@
+# Getting started
+
+This guide runs a hub on one machine, pairs a Chromium browser (Brave,
+Chrome, or another, version 137 or later) on the same machine, and connects
+an agent. To reach the hub from other machines afterwards, see
+[Remote hubs](./remote-hub.md).
+
+## 1. Install the hub
+
+Pick one:
+
+- **Release binary.** Download the `surftap-v<version>-<target>.tar.gz` for
+  your platform (Linux or macOS, x86_64 or arm64) and `SHA256SUMS` from the
+  GitHub release, check it, and put `surftap` on your `PATH`:
+
+  ```bash
+  sha256sum --check --ignore-missing SHA256SUMS   # macOS: shasum -a 256 -c --ignore-missing SHA256SUMS
+  tar -xzf surftap-v*-*.tar.gz surftap
+  mkdir -p ~/.local/bin && install -m 755 surftap ~/.local/bin/
+  ```
+
+  Make sure `~/.local/bin` is on your `PATH`.
+
+- **Docker image.** `ghcr.io/michaeljstutz/surftap` for `linux/amd64` and
+  `linux/arm64`. Use the repository's `docker-compose.yml`, replacing its
+  `build:` block with `image: ghcr.io/michaeljstutz/surftap:latest` (or
+  `:nightly`). See [Docker](../README.md#docker-multi-machine-hub).
+
+- **From source.** With the repository checked out, run `mise trust` and
+  `mise install`, then `cd hub && cargo install --locked --path crates/surftap`.
+
+## 2. Start the hub
+
+```bash
+surftap serve
+```
+
+or `docker compose up -d`. The hub listens on `127.0.0.1:47831` and keeps
+its keys and state in its data dir (see [Configuration](./configuration.md)).
+Keep it running; the steps below talk to it. With Docker, run each
+`surftap` command below as `docker compose exec surftap surftap ...`.
+
+## 3. Install the extension
+
+Unzip the release's `chrome` zip, or build it from source with
+`mise run webext:install` and then `mise run webext:build`, which writes
+`extensions/webext/.output/chrome-mv3`.
+Open `brave://extensions` or `chrome://extensions`, turn on Developer mode,
+choose Load unpacked, and select the unzipped folder. Pin the SurfTap
+toolbar button.
+
+## 4. Pair the browser
+
+```bash
+surftap pair
+```
+
+Copy the pairing string it prints into the SurfTap popup, with a machine and
+profile name (and an optional alias), and submit. Check that the popup and
+the terminal show the same 6-digit code, then confirm in the terminal. The
+popup then shows the browser as Online. More in
+[Pairing a browser](../README.md#pairing-a-browser).
+
+## 5. Connect an agent
+
+Create a token for the agent and give it to the agent's MCP settings, for
+example in Claude Code:
+
+```bash
+surftap tokens create claude-code
+claude mcp add --transport http surftap http://127.0.0.1:47831/mcp \
+  --header "Authorization: Bearer stp_..."
+```
+
+Agents that only speak stdio can use `surftap mcp` instead; see
+[Connecting an agent](./agents.md).
+
+## 6. Try it
+
+Ask the agent to list your browsers, then to search your bookmarks. The
+search needs `read` access, so the browser shows a notification and the
+popup a card: approve it once, or approve and unlock for a while. See
+[Approvals and browser settings](./approvals.md) for what each choice
+allows, and `surftap activity` for a record of the calls.
+
+If something does not connect, see [Troubleshooting](./troubleshooting.md).

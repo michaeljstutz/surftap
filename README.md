@@ -101,6 +101,8 @@ Tailscale, start the hub with `SURFTAP_PUBLIC_URL` (for example
 
 ## Using surftap
 
+- [Getting started](./docs/getting-started.md): install the hub and
+  extension, pair a browser, and connect an agent
 - [Connecting an agent](./docs/agents.md): MCP tokens, HTTP and stdio
   connections, and the tools the hub offers
 - [Approvals and browser settings](./docs/approvals.md): approval cards,
@@ -109,6 +111,11 @@ Tailscale, start the hub with `SURFTAP_PUBLIC_URL` (for example
   diff, and restore
 - [Admin web UI and activity](./docs/admin.md): signing in, managing browsers
   and tokens, and the record of calls to browsers
+- [Remote hubs](./docs/remote-hub.md): reach a hub from other machines over
+  TLS with Tailscale Serve or a reverse proxy
+- [Configuration](./docs/configuration.md): flags, environment variables,
+  logging, and the data dir
+- [Troubleshooting](./docs/troubleshooting.md): common errors and what to do
 
 ## Releases
 
