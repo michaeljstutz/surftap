@@ -124,6 +124,24 @@ claude mcp add --transport http surftap http://127.0.0.1:47831/mcp \
   --header "Authorization: Bearer stp_..."
 ```
 
+An agent that only speaks MCP over stdio can run `surftap mcp` instead,
+which relays each message to the hub. It reads the token from
+`SURFTAP_TOKEN`, or from a file passed as `--token-file` (which wins), and
+the hub from `--hub` or `SURFTAP_HUB_URL` (default
+`http://127.0.0.1:47831`):
+
+```bash
+install -m 600 /dev/null ~/.config/surftap-token   # then paste the token into it
+claude mcp add surftap -- surftap mcp --token-file ~/.config/surftap-token
+```
+
+A token file keeps the token out of shell history and process lists. The
+bridge writes only MCP messages to stdout and relays up to 32 requests at
+once, so a call waiting for your approval holds up nothing else. When the
+hub refuses the token, cannot be reached, or does not answer within its
+longest call time plus 30 seconds, the bridge answers that request with a
+JSON-RPC error saying so. It stops if it can no longer write to stdout.
+
 So far the hub offers `surftap_list_targets` (paired browsers, ranked by an
 optional query), `surftap_get_capabilities` (a browser's bookmark roots, the
 paths they map to, and its access settings), the read tools
