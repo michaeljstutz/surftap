@@ -162,6 +162,7 @@ surftap snapshots list --target <instanceId>
 surftap snapshots show <snapshotId>        # the full snapshot as JSON
 surftap snapshots export <snapshotId> > bookmarks.html
 surftap snapshots diff <from> [<to>]       # removed, added, moved, changed
+surftap snapshots restore <snapshotId> [--yes]
 ```
 
 `export` writes the HTML bookmark file every major browser imports
@@ -170,6 +171,27 @@ snapshots must be of the same browser; without `<to>` it compares with that
 browser's bookmarks now, which the hub asks the browser for as
 `SurfTap admin`. That request needs `read` access like any other, so the
 browser may ask you to approve it.
+
+`restore` puts a browser's bookmarks back as they were in a snapshot: it
+recreates deleted items, moves items back to their folders, and reverts
+renames and URL changes. It never deletes; items added since the snapshot
+stay. Recreated items go at the end of their folder (a recreated folder keeps
+its order inside), and order within a folder is not restored. Separators
+and items in managed bookmarks or other read-only folders are skipped and
+listed, as are deleted bookmarks whose URL is not `http` or `https` and old
+URLs of that kind; such a bookmark that still exists can be moved back and
+renamed. The hub compares the snapshot with the browser's
+bookmarks now (asking the browser as for `diff`), prints the plan, and once
+you answer `y` (or pass `--yes`) sends it as one batch from `SurfTap admin`
+that you approve in the browser; the browser asks every time, even in an
+unlock window. Unless the restore only recreates items, the batch saves a
+snapshot first. Restoring that snapshot reverts the restore's moves and
+edits, but leaves the items it recreated, since a restore never deletes. A
+plan is good for 10 minutes and applies once. Plan again after changing
+bookmarks in the browser: an older plan can overwrite a rename or URL change
+made in between, recreate an item you already recreated by hand, or stop
+partway through when a step no longer applies. The command lists what was
+applied and exits with an error when the restore did not finish.
 
 ## Documentation
 

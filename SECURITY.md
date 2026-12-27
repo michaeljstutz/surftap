@@ -138,8 +138,13 @@ These are design requirements, not shipped behavior:
 - **Agent and admin credentials:** MCP clients use named, individually
   revocable tokens stored as hashes. The admin interface is unlocked only by a
   CLI command run on the hub host. Admin credentials cannot call MCP tools or
-  approve requests; the one browser call the admin can start is the snapshot
-  request above, which the browser gates like any read.
+  approve requests. The browser calls the admin can start are the snapshot
+  request above, which the browser gates like any read, and a restore. A
+  restore runs only a plan the hub worked out from its stored snapshots,
+  never operations the admin supplies; it reaches the browser as one
+  `bookmarks_batch` that the browser gates like any other and always asks
+  the user to approve, even in an unlock window. It never deletes, and saves
+  a snapshot first unless it only recreates items.
 - **Remote / Docker hubs:** TLS terminates externally (reverse proxy or
   Tailscale) so extensions connect over `wss://` and MCP clients over
   `https://`.
