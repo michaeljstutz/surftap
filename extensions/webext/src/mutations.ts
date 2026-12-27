@@ -49,9 +49,15 @@ function checkUrl(url: string): void {
 }
 
 /** `index` as a final position in `folder`, which holds `taken` of the
- * nodes being placed already. */
-function checkIndex(index: number | null | undefined, folder: BookmarkNode, taken = 0): void {
-  const last = (folder.childCount ?? 0) - taken;
+ * nodes being placed already. Positions count protected folders, which
+ * `childCount` leaves out. */
+function checkIndex(
+  bookmarks: Bookmarks,
+  index: number | null | undefined,
+  folder: BookmarkNode,
+  taken = 0,
+): void {
+  const last = bookmarks.positions(folder.id) - taken;
   if (index != null && index > last) {
     throw new InvalidArgs(`index ${index} is past the end of ${folder.path} (last index ${last})`);
   }
@@ -67,7 +73,7 @@ export function checkCreate(
     checkUrl(url);
   }
   const destination = bookmarks.destination(parentId);
-  checkIndex(index, destination);
+  checkIndex(bookmarks, index, destination);
   return destination;
 }
 
@@ -108,7 +114,7 @@ export function checkMove(
     throw new InvalidArgs(`cannot move ${node.path} into itself or a folder inside it`);
   }
   const within = destination.id === node.parentId;
-  checkIndex(index, destination, within ? 1 : 0);
+  checkIndex(bookmarks, index, destination, within ? 1 : 0);
   if (index == null) {
     return { node, destination };
   }
@@ -125,6 +131,12 @@ export function checkDelete(
   { id, recursive }: { id: string; recursive?: boolean | null },
 ): BookmarkNode {
   const node = bookmarks.changeable(id);
+  if (bookmarks.holdsProtected(id)) {
+    throw new ToolError(
+      'read_only',
+      `${node.path} holds a folder the user protected, so it cannot be deleted`,
+    );
+  }
   const children = node.childCount ?? 0;
   if (children && !recursive) {
     throw new ToolError(
@@ -148,9 +160,11 @@ export function checkUnchanged(before: Bookmarks, now: Bookmarks, ids: string[])
       // Gone since: changed too.
     }
     if (JSON.stringify(is) !== JSON.stringify(was)) {
+      // Its old path may run through a folder the user just protected, so
+      // name it as it reads now, or by ID once it is gone from view.
       throw new ToolError(
         'conflict',
-        `${was.path} changed while the snapshot was saved; nothing was deleted, so read it again and retry`,
+        `${is ? is.path : `ID ${id}`} changed while the snapshot was saved; nothing was deleted, so read it again and retry`,
       );
     }
   }
@@ -228,12 +242,15 @@ export function mutationTools(
           const bookmarks = await read();
           checkUpdate(bookmarks, { id, title, url });
           const snapshotId = await snapshot(bookmarks, context);
+          // The user may have protected it while the snapshot uploaded.
+          const now = await read();
+          checkUpdate(now, { id, title, url });
           await context.recheck();
           const updated = await writes.update(id, {
             ...(title != null && { title }),
             ...(url != null && { url }),
           });
-          return result(bookmarks, updated, snapshotId);
+          return result(now, updated, snapshotId);
         },
       },
     ],
@@ -245,14 +262,18 @@ export function mutationTools(
         run: async (args, context) => {
           const { id, parentId, index } = parse(validate.MoveArgs, args);
           const bookmarks = await read();
-          const { browserIndex } = checkMove(bookmarks, { id, parentId, index });
+          checkMove(bookmarks, { id, parentId, index });
           const snapshotId = await snapshot(bookmarks, context);
+          // The user may have protected either folder while the snapshot
+          // uploaded.
+          const now = await read();
+          const { browserIndex } = checkMove(now, { id, parentId, index });
           await context.recheck();
           const moved = await writes.move(id, {
             ...(parentId != null && { parentId }),
             ...(browserIndex != null && { index: browserIndex }),
           });
-          return result(bookmarks, moved, snapshotId);
+          return result(now, moved, snapshotId);
         },
       },
     ],
@@ -268,7 +289,11 @@ export function mutationTools(
           const snapshotId = await snapshot(bookmarks, context);
           // A change made while the snapshot uploaded is not in it, so
           // deleting it could not be undone.
-          checkUnchanged(bookmarks, await read(), bookmarks.ids(id));
+          const now = await read();
+          // Protection may have changed too, and a protected folder moved in
+          // keeps every `childCount` the same.
+          checkDelete(now, { id, recursive });
+          checkUnchanged(bookmarks, now, bookmarks.ids(id));
           await context.recheck();
           await (node.childCount ? writes.removeTree(id) : writes.remove(id));
           return { node, snapshotId };

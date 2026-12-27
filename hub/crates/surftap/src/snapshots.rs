@@ -302,6 +302,7 @@ mod tests {
             date_added: None,
             child_count: None,
             children: Some(Vec::new()),
+            protected: false,
         }
     }
 

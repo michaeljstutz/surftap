@@ -67,6 +67,10 @@ pub struct BookmarkNode {
     pub child_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub children: Option<Vec<BookmarkNode>>,
+    /// Only in snapshots: a folder the user protected, standing in for it
+    /// with an empty title and nothing inside.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub protected: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

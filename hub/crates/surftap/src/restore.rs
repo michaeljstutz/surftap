@@ -72,6 +72,19 @@ pub fn plan(
         now.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
     let writable_then = writable(&snapshot.nodes);
     let writable_now = writable(&now.nodes);
+    // Snapshot nodes a restore leaves alone: protected folders, as the
+    // snapshot or the browser now has them, and everything in them.
+    let mut shielded: HashSet<&str> = HashSet::new();
+    for node in &snapshot.nodes {
+        let protected_now = current.get(node.id.as_str()).is_some_and(|n| n.protected);
+        let in_shielded = node
+            .parent_id
+            .as_deref()
+            .is_some_and(|p| shielded.contains(p));
+        if node.protected || protected_now || in_shielded {
+            shielded.insert(&node.id);
+        }
+    }
     let mut steps = Vec::new();
     let mut skipped = Vec::new();
     // Where each snapshot folder is now: its ID, or the ref of its re-creation.
@@ -89,8 +102,24 @@ pub fn plan(
             }
             continue;
         };
-        let target = placed.get(parent).cloned();
         let now_node = current.get(node.id.as_str()).copied();
+        if shielded.contains(node.id.as_str()) {
+            // Only the outermost protected folder is listed.
+            let protected_now = now_node.is_some_and(|n| n.protected);
+            if !shielded.contains(parent) && node.protected != protected_now {
+                skipped.push(Skipped {
+                    path: node.path.clone(),
+                    reason: if node.protected {
+                        "it was protected when the snapshot was taken"
+                    } else {
+                        "it is protected in the browser now"
+                    }
+                    .to_owned(),
+                });
+            }
+            continue;
+        }
+        let target = placed.get(parent).cloned();
         let moved = now_node
             .is_some_and(|n| n.parent_id.as_deref() != Some(target.as_deref().unwrap_or(parent)));
         let retitled = now_node.is_some_and(|n| n.title != node.title);
@@ -187,7 +216,7 @@ pub fn plan(
     let kept = now
         .nodes
         .iter()
-        .filter(|n| !in_snapshot.contains(n.id.as_str()))
+        .filter(|n| !in_snapshot.contains(n.id.as_str()) && !n.protected)
         .filter(|n| {
             n.parent_id
                 .as_deref()
@@ -198,8 +227,8 @@ pub fn plan(
 }
 
 /// IDs of the nodes the browser lets a change touch: those inside a
-/// top-level folder it recognizes, other than managed bookmarks. Nodes come
-/// in tree order, parents first.
+/// top-level folder it recognizes, other than managed bookmarks, and not a
+/// protected folder's stand-in. Nodes come in tree order, parents first.
 fn writable(nodes: &[BookmarkNode]) -> HashSet<&str> {
     let ids: HashSet<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
     let mut writable = HashSet::new();
@@ -208,7 +237,7 @@ fn writable(nodes: &[BookmarkNode]) -> HashSet<&str> {
             None => node.role.is_some_and(|role| role != RootRole::Managed),
             Some(parent) => writable.contains(parent),
         };
-        if ok {
+        if ok && !node.protected {
             writable.insert(node.id.as_str());
         }
     }
@@ -381,6 +410,61 @@ mod tests {
             ]
         );
         assert!(skipped.is_empty());
+    }
+
+    #[test]
+    fn leaves_protected_folders_alone() {
+        let stand_in = |id: &str| {
+            let mut node = node(id, "1", Folder, "", "/bar/\"\"");
+            node.protected = true;
+            node
+        };
+        let then = snapshot(
+            "snap_a",
+            vec![
+                root("1", "/bar", RootRole::Bar),
+                node("5", "1", Folder, "A", "/bar/A"),
+                node("50", "5", Bookmark, "In A", "/bar/A/In A"),
+                stand_in("6"),
+                stand_in("7"),
+                node("8", "1", Bookmark, "Gone", "/bar/Gone"),
+            ],
+        );
+        let now = snapshot(
+            "snap_b",
+            vec![
+                root("1", "/bar", RootRole::Bar),
+                stand_in("5"),
+                node("6", "1", Folder, "B", "/bar/B"),
+                node("60", "6", Bookmark, "In B", "/bar/B/In B"),
+                stand_in("7"),
+                stand_in("9"),
+            ],
+        );
+        let (steps, skipped, kept) = plan(&then, &now).unwrap();
+        let ops: Vec<_> = steps
+            .iter()
+            .map(|s| serde_json::to_value(&s.op).unwrap())
+            .collect();
+        // Only the bookmark deleted outside any protected folder comes back.
+        assert_eq!(
+            ops,
+            [
+                serde_json::json!({"op": "create", "parentId": "1", "title": "Gone", "url": "https://8.example/"})
+            ]
+        );
+        let reasons: Vec<_> = skipped
+            .iter()
+            .map(|s| (s.path.as_str(), s.reason.as_str()))
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                ("/bar/A", "it is protected in the browser now"),
+                ("/bar/\"\"", "it was protected when the snapshot was taken"),
+            ]
+        );
+        assert_eq!(kept, 1, "In B stays");
     }
 
     #[test]

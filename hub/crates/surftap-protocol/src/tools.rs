@@ -56,11 +56,16 @@ pub struct CapabilitySettings {
 /// The extension's stored policy document. Versioned so it can be exported
 /// and imported later.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct PolicyConfig {
     #[schemars(range(min = 1, max = 1))]
     pub version: u32,
     pub capabilities: CapabilitySettings,
+    /// IDs of folders, below the top-level ones, that agents never see or
+    /// change.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 100))]
+    pub protected_folders: Vec<String>,
 }
 
 /// The browser's access settings and any open unlock window or pause.

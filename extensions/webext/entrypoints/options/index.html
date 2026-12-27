@@ -27,6 +27,17 @@
       label {
         display: block;
       }
+      ul.folders {
+        list-style: none;
+        padding-left: 1.25rem;
+        margin: 0;
+      }
+      #protected > ul.folders {
+        padding-left: 0;
+      }
+      .root {
+        font-weight: 600;
+      }
       .hint,
       .status {
         font-size: 0.9em;
@@ -47,6 +58,14 @@
     </p>
     <form id="access"></form>
     <p id="saved" class="status" role="status"></p>
+
+    <h2>Protected folders</h2>
+    <p class="hint">
+      Agents never see a protected folder or anything in it, cannot change it, and cannot delete a
+      folder that holds it. Snapshots keep only an empty stand-in for it.
+    </p>
+    <div id="protected"></div>
+    <p id="protected-status" class="status" role="status"></p>
 
     <h2>Hub</h2>
     <div id="hub"></div>

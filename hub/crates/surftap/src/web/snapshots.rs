@@ -225,6 +225,10 @@ fn tree(nodes: &[BookmarkNode]) -> String {
             &node.title
         };
         match node.kind {
+            // Holds nothing in the snapshot, so nothing to open.
+            BookmarkKind::Folder if node.protected => {
+                html.push_str("<li class=\"protected\">(protected folder)</li>");
+            }
             BookmarkKind::Folder => {
                 html.push_str(&format!(
                     "<li><details open><summary>{}</summary><ul>",

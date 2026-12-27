@@ -25,6 +25,40 @@ export interface TreeNode extends RootNode {
   /** Firefox only. */
   type?: string;
   children?: TreeNode[];
+  /** Set by `protect` on a folder the user protected. */
+  protected?: true;
+}
+
+/**
+ * The tree with each folder in `ids` below the top-level ones replaced by a
+ * stand-in: same ID and position, no title, nothing inside.
+ */
+export function protect(tree: TreeNode[], ids: readonly string[]): TreeNode[] {
+  if (!ids.length) {
+    return tree;
+  }
+  const hidden = new Set(ids);
+  const walk = (node: TreeNode): TreeNode =>
+    hidden.has(node.id) && kindOf(node) === 'folder'
+      ? {
+          id: node.id,
+          ...(node.parentId !== undefined && { parentId: node.parentId }),
+          ...(node.index !== undefined && { index: node.index }),
+          ...(node.type !== undefined && { type: node.type }),
+          title: '',
+          children: [],
+          protected: true,
+        }
+      : { ...node, ...(node.children && { children: node.children.map(walk) }) };
+  return tree.map((top) => ({
+    ...top,
+    ...(top.children && {
+      children: top.children.map((root) => ({
+        ...root,
+        ...(root.children && { children: root.children.map(walk) }),
+      })),
+    }),
+  }));
 }
 
 const DEFAULT_SEARCH_LIMIT = 100;
@@ -157,9 +191,13 @@ export class Bookmarks {
     return { nodes: start.map((entry) => this.toNode(entry, shape)) };
   }
 
-  /** Every node in tree order, each without `children`, for a snapshot. */
+  /** Every node in tree order, each without `children`, for a snapshot;
+   * a protected folder is its stand-in, marked `protected`. */
   flat(): BookmarkNode[] {
-    return this.ordered.map((entry) => this.toNode(entry, SHALLOW));
+    return this.ordered.map((entry) => {
+      const node = this.toNode(entry, SHALLOW);
+      return entry.node.protected ? { ...node, protected: true } : node;
+    });
   }
 
   getChildren(args: GetChildrenArgs): NodesResult {
@@ -171,7 +209,10 @@ export class Bookmarks {
   }
 
   get(args: GetArgs): NodesResult {
-    const missing = args.ids.filter((id) => !this.entries.has(id));
+    const missing = args.ids.filter((id) => {
+      const entry = this.entries.get(id);
+      return !entry || entry.node.protected;
+    });
     if (missing.length) {
       throw new ToolError('not_found', `no bookmark or folder has ID ${missing.join(', ')}`);
     }
@@ -180,7 +221,7 @@ export class Bookmarks {
 
   search(args: SearchArgs): SearchResult {
     const limit = args.limit ?? DEFAULT_SEARCH_LIMIT;
-    let scope = this.ordered;
+    let scope = this.ordered.filter((entry) => !entry.node.protected);
     if (args.pathPrefix != null) {
       scope = this.descendants(this.resolve(args.pathPrefix));
     }
@@ -238,6 +279,11 @@ export class Bookmarks {
   /** The node with this ID. */
   node(id: string): BookmarkNode {
     return this.toNode(this.entry(id), SHALLOW);
+  }
+
+  /** How many positions folder `id` has, protected folders included. */
+  positions(id: string): number {
+    return this.entry(id).node.children?.length ?? 0;
   }
 
   /** IDs of `id` and everything inside it, in tree order. */
@@ -327,6 +373,14 @@ export class Bookmarks {
     );
   }
 
+  /** Whether a protected folder is inside `id`, which deleting it would
+   * remove too. */
+  holdsProtected(id: string): boolean {
+    const holds = (node: TreeNode): boolean =>
+      (node.children ?? []).some((child) => child.protected || holds(child));
+    return holds(this.entry(id).node);
+  }
+
   /** Whether `id` is `ancestorId` or inside it. */
   within(id: string, ancestorId: string): boolean {
     for (let entry = this.entries.get(id); entry;) {
@@ -340,7 +394,7 @@ export class Bookmarks {
 
   private entry(id: string): Entry {
     const entry = this.entries.get(id);
-    if (!entry) {
+    if (!entry || entry.node.protected) {
       throw new ToolError('not_found', `no bookmark or folder has ID ${id}`);
     }
     return entry;
@@ -360,7 +414,7 @@ export class Bookmarks {
       return this.resolve(path);
     }
     const entry = this.entries.get(folderId!);
-    if (!entry) {
+    if (!entry || entry.node.protected) {
       throw new ToolError('not_found', `no folder has ID ${folderId}`);
     }
     if (entry.kind !== 'folder') {
@@ -411,8 +465,11 @@ export class Bookmarks {
     return this.children(entry).flatMap((child) => [child, ...this.descendants(child)]);
   }
 
+  /** The entries in a folder, protected ones left out. */
   private children(entry: Entry): Entry[] {
-    return (entry.node.children ?? []).map((child) => this.entries.get(child.id)!);
+    return (entry.node.children ?? [])
+      .map((child) => this.entries.get(child.id)!)
+      .filter((child) => !child.node.protected);
   }
 
   private toNode(entry: Entry, shape: Shape): BookmarkNode {

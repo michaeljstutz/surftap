@@ -1,7 +1,7 @@
 //! What changed between two snapshots of one browser. Browser IDs stay the
 //! same for the life of a profile, so nodes are matched by ID.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use surftap_protocol::{BookmarkKind, BookmarkNode};
@@ -66,13 +66,23 @@ pub struct Change {
 }
 
 /// Compares two snapshots of the same browser; the caller checks that they
-/// are. Order within a folder is not compared.
+/// are. Order within a folder is not compared, and neither are folders
+/// protected in either snapshot nor anything in them.
 pub fn diff(from: &StoredSnapshot, to: &StoredSnapshot) -> SnapshotDiff {
-    let before = by_id(&from.nodes);
-    let after = by_id(&to.nodes);
+    let shielded = shielded(&from.nodes, &to.nodes);
+    let visible = |nodes: &[BookmarkNode]| -> Vec<BookmarkNode> {
+        nodes
+            .iter()
+            .filter(|n| !shielded.contains(n.id.as_str()))
+            .cloned()
+            .collect()
+    };
+    let (from_nodes, to_nodes) = (visible(&from.nodes), visible(&to.nodes));
+    let before = by_id(&from_nodes);
+    let after = by_id(&to_nodes);
     let mut moved = Vec::new();
     let mut changed = Vec::new();
-    for node in &to.nodes {
+    for node in &to_nodes {
         let Some(old) = before.get(node.id.as_str()) else {
             continue;
         };
@@ -109,11 +119,37 @@ pub fn diff(from: &StoredSnapshot, to: &StoredSnapshot) -> SnapshotDiff {
     SnapshotDiff {
         from: from.summary.snapshot_id.clone(),
         to: to.summary.snapshot_id.clone(),
-        removed: only_in(&from.nodes, &after),
-        added: only_in(&to.nodes, &before),
+        removed: only_in(&from_nodes, &after),
+        added: only_in(&to_nodes, &before),
         moved,
         changed,
     }
+}
+
+/// IDs of folders protected in either snapshot, and of everything inside
+/// one in either. Nodes come in tree order, parents first.
+fn shielded(from: &[BookmarkNode], to: &[BookmarkNode]) -> HashSet<String> {
+    let protected: HashSet<&str> = from
+        .iter()
+        .chain(to)
+        .filter(|n| n.protected)
+        .map(|n| n.id.as_str())
+        .collect();
+    let mut shielded = HashSet::new();
+    for nodes in [from, to] {
+        let mut inside: HashSet<&str> = HashSet::new();
+        for node in nodes {
+            let parent_inside = node
+                .parent_id
+                .as_deref()
+                .is_some_and(|p| inside.contains(p));
+            if protected.contains(node.id.as_str()) || parent_inside {
+                inside.insert(&node.id);
+                shielded.insert(node.id.clone());
+            }
+        }
+    }
+    shielded
 }
 
 fn by_id(nodes: &[BookmarkNode]) -> HashMap<&str, &BookmarkNode> {
@@ -197,6 +233,39 @@ pub(crate) mod tests {
     }
 
     use BookmarkKind::{Bookmark, Folder};
+
+    #[test]
+    fn leaves_out_protected_folders() {
+        let stand_in = |id: &str| {
+            let mut node = node(id, "1", Folder, "", "/bar/\"\"");
+            node.protected = true;
+            node
+        };
+        let from = snapshot(
+            "snap_a",
+            vec![
+                node("1", "0", Folder, "", "/bar"),
+                node("5", "1", Folder, "Private", "/bar/Private"),
+                node("50", "5", Bookmark, "Bank", "/bar/Private/Bank"),
+                stand_in("6"),
+                node("7", "1", Bookmark, "Old", "/bar/Old"),
+            ],
+        );
+        let to = snapshot(
+            "snap_b",
+            vec![
+                node("1", "0", Folder, "", "/bar"),
+                stand_in("5"),
+                node("6", "1", Folder, "Was hidden", "/bar/Was hidden"),
+                node("60", "6", Bookmark, "Inside", "/bar/Was hidden/Inside"),
+                node("7", "1", Bookmark, "New", "/bar/New"),
+            ],
+        );
+        let diff = diff(&from, &to);
+        assert!(diff.removed.is_empty() && diff.added.is_empty() && diff.moved.is_empty());
+        assert_eq!(diff.changed.len(), 1);
+        assert_eq!(diff.changed[0].id, "7");
+    }
 
     #[test]
     fn finds_removed_added_moved_and_changed_items() {

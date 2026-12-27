@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
 import { fakeBrowser, setup } from './testing/fake-bookmarks';
 import { bundledTools } from './tools';
 
@@ -227,7 +227,15 @@ describe('mutation tools', () => {
       },
     });
 
-    const unreadable = setup({ onSave: reparent, readsAllowed: 1 });
+    // One read before the snapshot and one after it; the node then lands in
+    // a folder neither saw.
+    const unreadable = setup({ readsAllowed: 2 });
+    vi.mocked(unreadable.writes.update).mockResolvedValueOnce({
+      id: '5',
+      parentId: '60',
+      index: 0,
+      title: 'Renamed',
+    });
     expect(await unreadable.call('bookmarks_update', { id: '5', title: 'Renamed' })).toMatchObject({
       code: 'internal',
       message:
@@ -236,15 +244,16 @@ describe('mutation tools', () => {
   });
 
   it('report a change that succeeded without reading the tree again', async () => {
-    for (const [tool, args] of [
-      ['bookmarks_create', { parentId: '6', title: 'New', url: 'https://new.test/' }],
-      ['bookmarks_update', { id: '7', title: 'Crates' }],
-      ['bookmarks_move', { id: '6', parentId: '2', index: 0 }],
+    // A change that saves a snapshot reads the tree again after it.
+    for (const [tool, args, reads] of [
+      ['bookmarks_create', { parentId: '6', title: 'New', url: 'https://new.test/' }, 1],
+      ['bookmarks_update', { id: '7', title: 'Crates' }, 2],
+      ['bookmarks_move', { id: '6', parentId: '2', index: 0 }, 2],
     ] as const) {
-      const { call } = setup({ readsAllowed: 1 });
+      const { call } = setup({ readsAllowed: reads });
       expect(await call(tool, args), tool).toMatchObject({ type: 'call_result' });
     }
-    const { call } = setup({ readsAllowed: 1 });
+    const { call } = setup({ readsAllowed: 2 });
     expect(await call('bookmarks_move', { id: '6', parentId: '2', index: 0 })).toMatchObject({
       result: { node: { id: '6', parentId: '2', index: 0, path: '/other/Dev', childCount: 1 } },
     });

@@ -6,6 +6,7 @@ vi.mock('wxt/browser', () => ({ browser: fakeBrowser }));
 const {
   checkAccess,
   DEFAULT_POLICY,
+  LOCKED_POLICY,
   describeAccess,
   gatedCapabilities,
   loadAccess,
@@ -14,6 +15,7 @@ const {
   requireAccess,
   resume,
   setCapability,
+  setFolderProtected,
   unlock,
   UNTIL_RESUMED,
 } = await import('./access');
@@ -139,8 +141,19 @@ describe('stored state', () => {
 
   it('defaults to every capability gated with a prompt', async () => {
     expect((await loadAccess()).policy).toEqual(DEFAULT_POLICY);
-    await fakeBrowser.storage.local.set({ policy: { version: 2, capabilities: {} } });
-    expect((await loadAccess()).policy).toEqual(DEFAULT_POLICY);
+  });
+
+  it('offers nothing while the stored policy is malformed', async () => {
+    await fakeBrowser.storage.local.set({
+      policy: { version: 2, capabilities: {}, protectedFolders: ['6'] },
+      unlockStartedAt: NOW,
+      unlockExpiresAt: NOW + 5 * MINUTE,
+      unlockScope: ['read'],
+    });
+    await fakeBrowser.storage.session.set({ unlockSession: NOW });
+    const state = await loadAccess();
+    expect(state.policy).toEqual(LOCKED_POLICY);
+    expect(() => checkAccess(state, 'read', NOW + 1)).toThrow('does not offer read');
   });
 
   it('unlock replaces the window over gated capabilities; lock closes it', async () => {
@@ -198,6 +211,29 @@ describe('stored state', () => {
       'invalid capability setting',
     );
     expect((await loadAccess()).policy.capabilities.write).toBe('prompt');
+  });
+
+  it('protects folders, keeping the rest of the policy', async () => {
+    await setCapability('read', 'always');
+    await setFolderProtected('10', true);
+    await setFolderProtected('11', true);
+    await setFolderProtected('10', true);
+    expect((await loadAccess()).policy).toEqual({
+      version: 1,
+      capabilities: { read: 'always', write: 'prompt', delete: 'prompt' },
+      protectedFolders: ['11', '10'],
+    });
+    await setCapability('write', 'silent');
+    expect((await loadAccess()).policy.protectedFolders).toEqual(['11', '10']);
+    await setFolderProtected('11', false);
+    await setFolderProtected('10', false);
+    expect((await loadAccess()).policy).not.toHaveProperty('protectedFolders');
+    await expect(setFolderProtected('', true)).rejects.toThrow();
+    for (let i = 0; i < 100; i++) {
+      await setFolderProtected(`f${i}`, true);
+    }
+    await expect(setFolderProtected('f100', true)).rejects.toThrow('at most 100');
+    expect((await loadAccess()).policy.protectedFolders).toHaveLength(100);
   });
 
   it('a capability taken out of an open window stays out when gated again', async () => {

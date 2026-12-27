@@ -440,6 +440,16 @@ describe('bookmarks_batch', () => {
     expect(writes.create).not.toHaveBeenCalled();
   });
 
+  it('changes nothing if the batch would run differently after the snapshot', async () => {
+    const { call, writes } = setup({
+      onSave: ({ insert }) => insert('2', { id: '50', title: 'Late', url: 'https://late.test/' }),
+    });
+    expect(
+      await call('bookmarks_batch', { operations: [{ op: 'move', id: '7', parentId: '2' }] }),
+    ).toMatchObject({ code: 'conflict', message: expect.stringContaining('nothing was changed') });
+    expect(writes.move).not.toHaveBeenCalled();
+  });
+
   it('does not delete a folder that does not hold what the plan expected', async () => {
     const { call, writes, titles } = setup();
     vi.mocked(writes.move).mockRejectedValueOnce(new Error('the browser said no'));

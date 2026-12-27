@@ -293,6 +293,11 @@ export interface BookmarkNode {
   kind: BookmarkKind;
   parentId?: string | null;
   path: string;
+  /**
+   * Only in snapshots: a folder the user protected, standing in for it
+   * with an empty title and nothing inside.
+   */
+  protected?: boolean;
   role?: RootRole | null;
   storage?: RootStorage | null;
   title: string;
@@ -511,6 +516,11 @@ export interface BookmarkNode1 {
   kind: BookmarkKind;
   parentId?: string | null;
   path: string;
+  /**
+   * Only in snapshots: a folder the user protected, standing in for it
+   * with an empty title and nothing inside.
+   */
+  protected?: boolean;
   role?: RootRole | null;
   storage?: RootStorage | null;
   title: string;
@@ -529,6 +539,13 @@ export interface NodesResult {
  */
 export interface PolicyConfig {
   capabilities: CapabilitySettings;
+  /**
+   * IDs of folders, below the top-level ones, that agents never see or
+   * change.
+   *
+   * @maxItems 100
+   */
+  protectedFolders?: string[];
   version: number;
 }
 /**
