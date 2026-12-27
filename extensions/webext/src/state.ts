@@ -2,7 +2,7 @@
 import { browser } from 'wxt/browser';
 import type { PauseOption } from './access';
 import type { ConnectionStatus } from './connection';
-import type { UnlockDuration } from './protocol';
+import type { Capability, CapabilitySetting, UnlockDuration } from './protocol';
 import type { PairRequest, PinnedHub } from './pair';
 import type { Decision, PromptInfo } from './prompts';
 
@@ -21,6 +21,7 @@ export type PopupMessage =
   | { type: 'lock' }
   | { type: 'pause'; option: PauseOption }
   | { type: 'resume' }
+  | { type: 'set-capability'; capability: Capability; setting: CapabilitySetting }
   | { type: 'decide'; requestId: string; decision: Decision };
 
 /** A tool call running now, for the popup. */
@@ -28,6 +29,23 @@ export interface RunningCall {
   callId: number;
   tool: string;
   caller: string;
+}
+
+/** A label and a sentence for the connection to the hub. */
+export function describeConnection(status: ConnectionStatus | undefined): [string, string] {
+  switch (status?.state) {
+    case 'connected':
+      return ['Online', 'Connected to the hub.'];
+    case 'offline':
+      return [
+        'Offline',
+        `${status.reason}. Retrying at ${new Date(status.retryAt).toLocaleTimeString()}.`,
+      ];
+    case 'repair_needed':
+      return ['Needs pairing', `${status.reason}. Forget this hub and pair again.`];
+    default:
+      return ['Connecting', 'Connecting to the hub…'];
+  }
 }
 
 /** Survives restarts: the trusted hub. */

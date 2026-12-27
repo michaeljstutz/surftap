@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="manifest.open_in_tab" content="true" />
+    <title>SurfTap settings</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+      }
+      body {
+        font-family: system-ui, sans-serif;
+        line-height: 1.5;
+        max-width: 40rem;
+        margin: 2rem auto;
+        padding: 0 1rem;
+      }
+      fieldset {
+        margin: 0 0 1rem;
+        border: 1px solid #8886;
+        border-radius: 4px;
+      }
+      legend {
+        font-weight: 600;
+      }
+      label {
+        display: block;
+      }
+      .hint,
+      .status {
+        font-size: 0.9em;
+        color: GrayText;
+      }
+      [hidden] {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>SurfTap settings</h1>
+
+    <h2>Access</h2>
+    <p class="hint">
+      What agents may do in this browser, and when. Pause all, in the toolbar popup, blocks
+      everything, including Always.
+    </p>
+    <form id="access"></form>
+    <p id="saved" class="status" role="status"></p>
+
+    <h2>Hub</h2>
+    <div id="hub"></div>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

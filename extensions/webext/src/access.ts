@@ -5,6 +5,7 @@ import { ToolError } from './errors';
 import type {
   Access,
   Capability,
+  CapabilitySetting,
   CapabilitySettings,
   PolicyConfig,
   ToolErrorCode,
@@ -232,6 +233,32 @@ async function closeWindow(): Promise<void> {
 
 export function lock(): Promise<void> {
   return serialized(closeWindow);
+}
+
+/**
+ * Saves one capability's setting into the stored policy. An open unlock
+ * window stops covering a capability that is no longer gated, so setting it
+ * back to gated later does not reopen it under the old window.
+ */
+export function setCapability(capability: Capability, setting: CapabilitySetting): Promise<void> {
+  return serialized(async () => {
+    const state = await loadAccess();
+    const policy = {
+      ...state.policy,
+      capabilities: { ...state.policy.capabilities, [capability]: setting },
+    };
+    if (!isCapability(capability) || !validate.PolicyConfig(policy)) {
+      throw new Error('invalid capability setting');
+    }
+    const gated = gatedCapabilities(policy.capabilities);
+    // One write, so the window never outlives the setting that narrowed it.
+    await browser.storage.local.set({
+      policy,
+      ...(state.unlockScope && {
+        unlockScope: state.unlockScope.filter((c) => gated.includes(c)),
+      }),
+    });
+  });
 }
 
 export function pause(option: PauseOption, now = Date.now()): Promise<void> {

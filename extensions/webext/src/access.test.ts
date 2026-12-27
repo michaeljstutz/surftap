@@ -13,6 +13,7 @@ const {
   pause,
   requireAccess,
   resume,
+  setCapability,
   unlock,
   UNTIL_RESUMED,
 } = await import('./access');
@@ -178,6 +179,43 @@ describe('stored state', () => {
       code: 'approval_required',
     });
     await expect(requireAccess('write', () => NOW, true)).resolves.toBeUndefined();
+  });
+
+  it('saves one setting at a time', async () => {
+    await setCapability('read', 'always');
+    await setCapability('delete', 'not_offered');
+    expect((await loadAccess()).policy).toEqual({
+      version: 1,
+      capabilities: { read: 'always', write: 'prompt', delete: 'not_offered' },
+    });
+    await expect(requireAccess('delete', () => NOW)).rejects.toMatchObject({
+      code: 'not_offered',
+    });
+    await expect(setCapability('write', 'sometimes' as never)).rejects.toThrow(
+      'invalid capability setting',
+    );
+    await expect(setCapability('admin' as never, 'always')).rejects.toThrow(
+      'invalid capability setting',
+    );
+    expect((await loadAccess()).policy.capabilities.write).toBe('prompt');
+  });
+
+  it('a capability taken out of an open window stays out when gated again', async () => {
+    await unlock('1h', NOW);
+    const set = vi.spyOn(fakeBrowser.storage.local, 'set');
+    await setCapability('delete', 'not_offered');
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(set.mock.calls[0]![0]).toMatchObject({ unlockScope: ['read', 'write'] });
+    set.mockRestore();
+    expect((await loadAccess()).unlockScope).toEqual(['read', 'write']);
+    await setCapability('delete', 'prompt');
+    const state = await loadAccess();
+    expect(state.unlockScope).toEqual(['read', 'write']);
+    expect(state.unlockExpiresAt).toBe(NOW + 60 * MINUTE);
+    await expect(requireAccess('delete', () => NOW + MINUTE)).rejects.toMatchObject({
+      code: 'approval_required',
+    });
+    await expect(requireAccess('write', () => NOW + MINUTE)).resolves.toBeUndefined();
   });
 
   it('pauses for a while or until resumed', async () => {

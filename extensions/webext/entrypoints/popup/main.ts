@@ -7,10 +7,10 @@ import {
   type AccessState,
   type PauseOption,
 } from '../../src/access';
-import type { ConnectionStatus } from '../../src/connection';
 import type { Approval, Decision, LargeChange, PromptInfo } from '../../src/prompts';
 import { UNLOCK_DURATIONS, type UnlockDuration } from '../../src/protocol';
 import {
+  describeConnection,
   getHub,
   getSession,
   insecureHubUrl,
@@ -58,22 +58,6 @@ function show(view: keyof typeof views): void {
 function showPairError(message: string | undefined): void {
   pairErrorEl.textContent = message ?? '';
   pairErrorEl.hidden = !message;
-}
-
-function describeConnection(status: ConnectionStatus | undefined): [string, string] {
-  switch (status?.state) {
-    case 'connected':
-      return ['Online', 'Connected to the hub.'];
-    case 'offline':
-      return [
-        'Offline',
-        `${status.reason}. Retrying at ${new Date(status.retryAt).toLocaleTimeString()}.`,
-      ];
-    case 'repair_needed':
-      return ['Needs pairing', `${status.reason}. Forget this hub and pair again.`];
-    default:
-      return ['Connecting', 'Connecting to the hub…'];
-  }
 }
 
 function describeAccess(state: AccessState, now: number): string {
@@ -318,6 +302,7 @@ views.pair.addEventListener('submit', (event) => {
   });
 });
 
+$('settings-btn').addEventListener('click', () => void browser.runtime.openOptionsPage());
 $('cancel-btn').addEventListener('click', () => void send({ type: 'cancel-pairing' }));
 retryEl.addEventListener('click', () => void send({ type: 'retry' }));
 $('forget-btn').addEventListener('click', () => {
