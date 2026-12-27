@@ -93,6 +93,16 @@
         "title": "Example",
         "path": "/bar/Example",
         "url": "https://example.com/"
+      },
+      {
+        "id": "11",
+        "parentId": "1",
+        "index": 1,
+        "kind": "folder",
+        "title": "",
+        "path": "/bar/\"\"",
+        "childCount": 0,
+        "protected": true
       }
     ]
   },
@@ -105,7 +115,7 @@
   "snapshotPartLast": {
     "type": "snapshot_part",
     "callId": 7,
-    "data": "nt\":1},{\"id\":\"10\",\"parentId\":\"1\",\"index\":0,\"kind\":\"bookmark\",\"title\":\"Example\",\"path\":\"/bar/Example\",\"url\":\"https://example.com/\"}]}",
+    "data": "nt\":1},{\"id\":\"10\",\"parentId\":\"1\",\"index\":0,\"kind\":\"bookmark\",\"title\":\"Example\",\"path\":\"/bar/Example\",\"url\":\"https://example.com/\"},{\"id\":\"11\",\"parentId\":\"1\",\"index\":1,\"kind\":\"folder\",\"title\":\"\",\"path\":\"/bar/\\\"\\\"\",\"childCount\":0,\"protected\":true}]}",
     "last": true
   },
   "snapshotSaved": {

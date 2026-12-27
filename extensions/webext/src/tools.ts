@@ -3,7 +3,7 @@
 // the generated schema, and gated tools check access right before running.
 import { browser } from 'wxt/browser';
 import { AccessDenied, describeAccess, loadAccess, requireAccess, unlock } from './access';
-import { Bookmarks, type TreeNode } from './bookmarks';
+import { Bookmarks, protect, type TreeNode } from './bookmarks';
 import type { Dispatch, SaveSnapshot, ToolCall } from './connection';
 import { InvalidArgs, parse, ToolError, type Validator } from './errors';
 import { batchTool } from './batch';
@@ -185,7 +185,12 @@ function requireNoArgs(args: unknown): void {
 }
 
 type GetTree = () => Promise<TreeNode[]>;
-const browserTree: GetTree = () => browser.bookmarks.getTree();
+/** The browser's tree with the user's protected folders reduced to stand-ins,
+ * read fresh for every call. */
+const browserTree: GetTree = async () => {
+  const [tree, state] = await Promise.all([browser.bookmarks.getTree(), loadAccess()]);
+  return protect(tree, state.policy.protectedFolders ?? []);
+};
 
 export async function getCapabilities(
   args: unknown,

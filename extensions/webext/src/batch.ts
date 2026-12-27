@@ -253,7 +253,25 @@ export function batchTool(getTree: () => Promise<TreeNode[]>, writes: BookmarkWr
             ? [step.op.id, ...step.inside!].filter((id) => !id.startsWith('$'))
             : [],
         );
-        checkUnchanged(before, new Bookmarks(await getTree()), removed);
+        const now = await getTree();
+        // Folders the user protected meanwhile, or anything else that would
+        // make the batch run differently.
+        let replanned: Step[];
+        try {
+          replanned = plan(now, operations);
+        } catch (error) {
+          throw new ToolError(
+            'conflict',
+            `the bookmarks changed while the snapshot was saved and nothing was changed: ${message(error)}`,
+          );
+        }
+        checkUnchanged(before, new Bookmarks(now), removed);
+        if (JSON.stringify(replanned) !== JSON.stringify(steps)) {
+          throw new ToolError(
+            'conflict',
+            'the bookmarks changed while the snapshot was saved and nothing was changed; read them again and retry',
+          );
+        }
       }
 
       const ids = new Map<string, string>();

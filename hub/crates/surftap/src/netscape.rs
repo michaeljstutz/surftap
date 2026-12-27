@@ -22,6 +22,7 @@ const MAX_INDENT: usize = 16;
 
 /// The top-level folders and everything in them, in order. Managed
 /// bookmarks are left out: the administrator's policy brings them back.
+/// So are protected folders' stand-ins, which hold nothing.
 /// Every node is written at most once, even in a malformed snapshot.
 pub fn to_html(nodes: &[BookmarkNode]) -> String {
     let mut children: HashMap<&str, Vec<&BookmarkNode>> = HashMap::new();
@@ -58,7 +59,7 @@ pub fn to_html(nodes: &[BookmarkNode]) -> String {
             let _ = writeln!(html, "{indent}</DL><p>");
             continue;
         };
-        if !written.insert(std::ptr::from_ref(node)) {
+        if !written.insert(std::ptr::from_ref(node)) || node.protected {
             continue;
         }
         match node.kind {
@@ -193,6 +194,19 @@ mod tests {
 </DL><p>
 "
         );
+    }
+
+    #[test]
+    fn leaves_out_protected_folders() {
+        let mut bar = node("1", "0", Folder, "Bookmarks bar", "/bar");
+        bar.role = Some(RootRole::Bar);
+        let mut hidden = node("6", "1", Folder, "", "/bar/\"\"");
+        hidden.protected = true;
+        let mut docs = node("7", "1", Bookmark, "Docs", "/bar/Docs");
+        docs.index = 1;
+        let html = to_html(&[bar, hidden, docs]);
+        assert!(!html.contains("<H3></H3>"), "{html}");
+        assert!(html.contains(">Docs</A>"), "{html}");
     }
 
     #[test]

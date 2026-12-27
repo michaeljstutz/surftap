@@ -6,6 +6,7 @@ import {
   pause,
   resume,
   setCapability,
+  setFolderProtected,
   unlock,
 } from '../src/access';
 import { badgeFor, nextChange } from '../src/badge';
@@ -137,7 +138,8 @@ export default defineBackground(() => {
         return pause(message.option).then(refresh);
       case 'resume':
         return resume().then(refresh);
-      case 'set-capability': {
+      case 'set-capability':
+      case 'protect-folder': {
         // Settings change only from the settings page. Answered through
         // sendResponse: Chrome versions this supports ignore a returned
         // promise.
@@ -145,7 +147,11 @@ export default defineBackground(() => {
           sendResponse(false);
           return;
         }
-        setCapability(message.capability, message.setting).then(
+        const saved =
+          message.type === 'set-capability'
+            ? setCapability(message.capability, message.setting)
+            : setFolderProtected(message.id, message.protected);
+        saved.then(
           () => {
             sendResponse(true);
             void refresh();

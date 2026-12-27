@@ -1,4 +1,6 @@
-import { CAPABILITIES, loadAccess } from '../../src/access';
+import { CAPABILITIES, loadAccess, MAX_PROTECTED } from '../../src/access';
+import type { TreeNode } from '../../src/bookmarks';
+import { describeRoots } from '../../src/roots';
 import type { Capability, CapabilitySetting } from '../../src/protocol';
 import { describeConnection, getHub, getSession, type PopupMessage } from '../../src/state';
 
@@ -21,6 +23,8 @@ const WHAT: Record<Capability, string> = {
 const form = document.getElementById('access') as HTMLFormElement;
 const saved = document.getElementById('saved')!;
 const hubEl = document.getElementById('hub')!;
+const protectedEl = document.getElementById('protected')!;
+const protectedStatus = document.getElementById('protected-status')!;
 
 function send(message: PopupMessage): Promise<unknown> {
   return browser.runtime.sendMessage(message);
@@ -86,8 +90,99 @@ form.addEventListener('change', (event) => {
   );
 });
 
+/** Saves one folder's protection and reports how it went. */
+function protectFolder(id: string, on: boolean): void {
+  protectedStatus.textContent = '';
+  send({ type: 'protect-folder', id, protected: on }).then(
+    (ok) => {
+      protectedStatus.textContent = ok === true ? 'Saved.' : 'Not saved.';
+      void render();
+    },
+    () => {
+      protectedStatus.textContent = 'Not saved.';
+      void render();
+    },
+  );
+}
+
+/** The browser's folders, top-level ones as headings, each other one with a
+ * checkbox. A folder inside a protected one is protected with it. */
+function renderProtected(tree: TreeNode[], ids: readonly string[]): void {
+  const chosen = new Set(ids);
+  const seen = new Set<string>();
+  const list = (nodes: TreeNode[], covered: boolean): HTMLUListElement => {
+    const ul = document.createElement('ul');
+    ul.className = 'folders';
+    for (const node of nodes) {
+      if (node.url !== undefined || node.type === 'separator') {
+        continue;
+      }
+      seen.add(node.id);
+      const on = chosen.has(node.id);
+      const input = document.createElement('input');
+      input.type = 'checkbox';
+      input.checked = on || covered;
+      input.disabled = covered;
+      const title = node.title || '(untitled)';
+      input.addEventListener('change', () => {
+        if (!input.checked && !confirm(`Let agents see and change "${title}" again?`)) {
+          input.checked = true;
+          return;
+        }
+        protectFolder(node.id, input.checked);
+      });
+      const label = document.createElement('label');
+      label.append(input, ` ${title}`);
+      const li = document.createElement('li');
+      li.append(label);
+      const children = node.children ?? [];
+      if (children.some((child) => child.url === undefined && child.type !== 'separator')) {
+        li.append(list(children, covered || on));
+      }
+      ul.append(li);
+    }
+    return ul;
+  };
+  const roots = describeRoots(tree).roots;
+  const top = document.createElement('ul');
+  top.className = 'folders';
+  for (const node of tree[0]?.children ?? []) {
+    const root = roots.find((r) => r.id === node.id);
+    const li = document.createElement('li');
+    li.append(paragraph(`${node.title || root?.path || node.id}`, 'root'));
+    li.append(list(node.children ?? [], false));
+    top.append(li);
+  }
+  const gone = ids.filter((id) => !seen.has(id));
+  const notes: HTMLElement[] = [];
+  if (gone.length) {
+    const forget = document.createElement('button');
+    forget.type = 'button';
+    forget.textContent = 'Forget them';
+    forget.addEventListener('click', () => {
+      for (const id of gone) {
+        protectFolder(id, false);
+      }
+    });
+    const note = paragraph(
+      `${gone.length} protected folder${gone.length === 1 ? ' no longer exists' : 's no longer exist'}. `,
+      'hint',
+    );
+    note.append(forget);
+    notes.push(note);
+  }
+  notes.push(paragraph(`Up to ${MAX_PROTECTED} folders can be protected.`, 'hint'));
+  protectedEl.replaceChildren(top, ...notes);
+}
+
 async function render(): Promise<void> {
-  const [access, hub, session] = await Promise.all([loadAccess(), getHub(), getSession()]);
+  const [access, hub, session, tree] = await Promise.all([
+    loadAccess(),
+    getHub(),
+    getSession(),
+    browser.bookmarks.getTree() as Promise<TreeNode[]>,
+  ]);
+  renderProtected(tree, access.policy.protectedFolders ?? []);
   for (const capability of CAPABILITIES) {
     const setting = access.policy.capabilities[capability];
     const input = form.querySelector<HTMLInputElement>(
@@ -113,4 +208,12 @@ async function render(): Promise<void> {
 }
 
 browser.storage.onChanged.addListener(() => void render());
+for (const event of [
+  browser.bookmarks.onCreated,
+  browser.bookmarks.onRemoved,
+  browser.bookmarks.onChanged,
+  browser.bookmarks.onMoved,
+]) {
+  event.addListener(() => void render());
+}
 void render();

@@ -375,6 +375,10 @@
         "path": {
           "type": "string"
         },
+        "protected": {
+          "description": "Only in snapshots: a folder the user protected, standing in for it\nwith an empty title and nothing inside.",
+          "type": "boolean"
+        },
         "role": {
           "anyOf": [
             {
@@ -1402,6 +1406,14 @@
       "properties": {
         "capabilities": {
           "$ref": "#/$defs/CapabilitySettings"
+        },
+        "protectedFolders": {
+          "description": "IDs of folders, below the top-level ones, that agents never see or\nchange.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100
         },
         "version": {
           "type": "integer",

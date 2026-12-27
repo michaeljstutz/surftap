@@ -1,7 +1,7 @@
 // An in-memory browser bookmark tree and dispatcher for the mutation and
 // batch tool tests.
 import { vi } from 'vite-plus/test';
-import type { TreeNode } from '../bookmarks';
+import { protect, type TreeNode } from '../bookmarks';
 import type { ToolCall } from '../connection';
 import type { BookmarkWrites } from '../mutations';
 import type { Prompts } from '../prompts';
@@ -129,6 +129,8 @@ export function setup({
   onSave = (_browser: ReturnType<typeof fakeBrowser>) => {},
   access = async (_capability: Capability, _approved?: boolean) => {},
   prompts = undefined as Prompts | undefined,
+  /** Folders the user protected; read on every call, so tests can change it. */
+  protectedIds = [] as string[],
 } = {}) {
   const browser = fakeBrowser(firefox);
   const { writes, getTree } = browser;
@@ -137,7 +139,7 @@ export function setup({
     if (++reads > readsAllowed) {
       throw new Error('the browser could not read bookmarks');
     }
-    return getTree();
+    return protect(await getTree(), protectedIds);
   };
   const saved: SnapshotData[] = [];
   const saveSnapshot = async (data: SnapshotData) => {

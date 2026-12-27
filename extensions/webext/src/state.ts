@@ -22,6 +22,7 @@ export type PopupMessage =
   | { type: 'pause'; option: PauseOption }
   | { type: 'resume' }
   | { type: 'set-capability'; capability: Capability; setting: CapabilitySetting }
+  | { type: 'protect-folder'; id: string; protected: boolean }
   | { type: 'decide'; requestId: string; decision: Decision };
 
 /** A tool call running now, for the popup. */

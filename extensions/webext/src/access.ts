@@ -20,6 +20,13 @@ export const DEFAULT_POLICY: PolicyConfig = {
   capabilities: { read: 'prompt', write: 'prompt', delete: 'prompt' },
 };
 
+/** Stands in for a stored policy that fails to validate: it may have
+ * protected folders this one cannot see, so nothing is offered. */
+export const LOCKED_POLICY: PolicyConfig = {
+  version: 1,
+  capabilities: { read: 'not_offered', write: 'not_offered', delete: 'not_offered' },
+};
+
 export const PAUSE_OPTIONS = ['15m', '1h', '4h', 'resume'] as const;
 export type PauseOption = (typeof PAUSE_OPTIONS)[number];
 
@@ -78,9 +85,9 @@ function isCapability(value: unknown): value is Capability {
 }
 
 /**
- * Reads the stored state, failing closed on anything malformed: a bad
- * policy becomes the default, a bad window is no window, and a bad pause
- * lasts until resumed.
+ * Reads the stored state, failing closed on anything malformed: no policy
+ * is the default, a bad one offers nothing, a bad window is no window, and a
+ * bad pause lasts until resumed.
  */
 export async function loadAccess(): Promise<AccessState> {
   const [stored, session] = await Promise.all([
@@ -88,7 +95,12 @@ export async function loadAccess(): Promise<AccessState> {
     browser.storage.session.get('unlockSession'),
   ]);
   const state: AccessState = {
-    policy: validate.PolicyConfig(stored.policy) ? stored.policy : DEFAULT_POLICY,
+    policy:
+      stored.policy === undefined
+        ? DEFAULT_POLICY
+        : validate.PolicyConfig(stored.policy)
+          ? stored.policy
+          : LOCKED_POLICY,
   };
   const { unlockStartedAt: start, unlockExpiresAt: end, unlockScope: scope } = stored;
   if (
@@ -258,6 +270,27 @@ export function setCapability(capability: Capability, setting: CapabilitySetting
         unlockScope: state.unlockScope.filter((c) => gated.includes(c)),
       }),
     });
+  });
+}
+
+/** How many folders a browser can protect. */
+export const MAX_PROTECTED = 100;
+
+/** Protects folder `id` from agents, or stops protecting it. */
+export function setFolderProtected(id: string, on: boolean): Promise<void> {
+  return serialized(async () => {
+    const { policy } = await loadAccess();
+    const rest = (policy.protectedFolders ?? []).filter((each) => each !== id);
+    const protectedFolders = on ? [...rest, id] : rest;
+    if (typeof id !== 'string' || id === '' || protectedFolders.length > MAX_PROTECTED) {
+      throw new Error(`protect at most ${MAX_PROTECTED} folders`);
+    }
+    const { protectedFolders: _, ...kept } = policy;
+    const next = protectedFolders.length ? { ...kept, protectedFolders } : kept;
+    if (!validate.PolicyConfig(next)) {
+      throw new Error('invalid protected folders');
+    }
+    await browser.storage.local.set({ policy: next });
   });
 }
 
