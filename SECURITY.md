@@ -2,8 +2,9 @@
 
 ## Supported versions
 
-`surftap` is pre-1.0 (`0.0.x`, initial scaffold). Only the latest release and
-`main` receive security fixes. There are no backports.
+`surftap` is pre-1.0 and has no release yet; nightly images are built from
+`main`. Only the latest release and `main` receive security fixes. There are
+no backports.
 
 ## Reporting a vulnerability
 
@@ -15,14 +16,27 @@ Please include the affected version or commit, reproduction steps, and impact.
 This is a small project maintained on a best-effort basis: expect an initial
 response within roughly a week.
 
-## Current state
+## Security model
 
 The hub serves an unauthenticated `GET /healthz` (service name and version),
 an extension WebSocket at `/ws`, an admin API at `/admin/api`, and an admin
-web UI under `/admin`, and Streamable HTTP MCP at `/mcp`. `/ws` applies the connection filtering, mutual Ed25519
-handshake, and pairing described below. The admin API serves the CLI: it
+web UI under `/admin`, and Streamable HTTP MCP at `/mcp`. The admin API serves the CLI: it
 accepts only loopback clients presenting the local admin key and refuses any
 request carrying an `Origin` header.
+
+The hub binds to `127.0.0.1` by default (`SURFTAP_BIND` changes it). On every
+bind address it checks `Host` against loopback names and
+`SURFTAP_ALLOWED_HOSTS` on every route except `/healthz` (DNS rebinding),
+and the extension WebSocket refuses any `Origin` but a browser extension's
+(cross-site WebSocket hijacking).
+
+The hub and each extension hold their own Ed25519 keys and prove possession
+on every connection, the hub first. Neither side stores the other's private
+key, so a leaked hub data volume cannot impersonate an extension, and an
+impostor process on the hub port cannot send commands. Pairing uses a
+one-time pairing string carrying an 80-bit secret that authenticates the
+public-key exchange. Both sides then show a matching 6-digit code, and the
+hub stores the new key only after the user confirms.
 
 The admin web UI has no password. `surftap admin` asks the admin API for a
 one-time sign-in link (256-bit token in the URL fragment, 2-minute lifetime).
@@ -33,6 +47,17 @@ same-origin `Origin` header, failed sign-ins are limited to 10 per minute
 across all clients, and pages are sent with a strict Content Security Policy.
 Over plain HTTP the cookie can be read on the network; the UI and CLI warn
 when the hub is reached that way from a non-loopback host.
+
+The admin key and admin web sessions are not accepted as MCP credentials,
+and nothing on the hub can approve a request for the browser. An admin can
+create MCP tokens, though, and a token can call tools subject to each
+browser's settings. The browser
+calls the admin can start are a snapshot request, which the browser gates
+like any read, and a restore. A restore runs only a plan the hub worked out
+from its stored snapshots, never operations the admin supplies; it reaches
+the browser as one `bookmarks_batch` that the browser gates like any other
+and always asks the user to approve, even in an unlock window. It never
+deletes, and saves a snapshot first unless it only recreates items.
 
 Every `/mcp` request needs a named token (`stp_` plus 256 random bits) as a
 bearer credential, including from loopback. The hub keeps only each token's
@@ -118,8 +143,6 @@ cannot make it remove items the plan meant to keep. It checks the gate right
 before each step's change, after any read the step makes, so a closing unlock window or Pause all stops a batch partway; the
 result lists what was applied and, when one was taken, the snapshot to
 restore from.
-Do not expose the hub beyond loopback until the remaining controls below are
-implemented.
 
 Snapshots hold a browser's whole tree, titles and URLs included. The browser
 sends one only while running a call it has allowed: `bookmarks_export_snapshot`
@@ -149,44 +172,23 @@ record file that is not private stops the hub from starting, like its other
 state.
 
 The hub refuses to start unless its data dir, both keys, and `state.json` are
-owned by the user running it and private (see the README). It trusts the
+owned by the user running it and private (see the [README](./README.md#docker-multi-machine-hub)). It trusts the
 directories above the data dir: anyone who can rename an ancestor can swap in
 another hub-owned data dir, such as an old backup with revoked pairings. Keep
 the data dir under a path only you and root can modify, such as your home
 directory or the Docker volume.
 
-## Planned security model (`0.1.0`)
+## Remote hubs
 
-These are design requirements, not shipped behavior:
-
-- **Connection filtering:** the hub binds to `127.0.0.1` by default. On every
-  bind address it rejects web-page `Origin` headers on the extension
-  WebSocket (cross-site WebSocket hijacking) and checks `Host` against an
-  allowlist (DNS rebinding).
-- **Mutual authentication:** the hub and each extension hold their own Ed25519
-  keys and prove possession on every connection, the hub first. Neither side
-  stores the other's private key, so a leaked hub data volume cannot
-  impersonate an extension, and an impostor process on the hub port cannot
-  send commands.
-- **Pairing:** a one-time pairing string carries an 80-bit secret that
-  authenticates the public-key exchange. Both sides then show a matching
-  6-digit code, and the hub stores the new key only after the user confirms.
-- **Agent and admin credentials:** MCP clients use named, individually
-  revocable tokens stored as hashes. The admin interface is unlocked only by a
-  CLI command run on the hub host. Admin credentials cannot call MCP tools or
-  approve requests. The browser calls the admin can start are the snapshot
-  request above, which the browser gates like any read, and a restore. A
-  restore runs only a plan the hub worked out from its stored snapshots,
-  never operations the admin supplies; it reaches the browser as one
-  `bookmarks_batch` that the browser gates like any other and always asks
-  the user to approve, even in an unlock window. It never deletes, and saves
-  a snapshot first unless it only recreates items.
-- **Remote / Docker hubs:** TLS terminates externally (reverse proxy or
-  Tailscale) so extensions connect over `wss://` and MCP clients over
-  `https://`.
-- **No remote code execution:** MCP tool calls dispatch strictly to static,
-  schema-validated handlers bundled inside the extension.
-- **User-controlled access:** each browser extension decides which
-  capabilities it offers and when they are available (always, or only inside
-  a timed unlock window the user opens), independently of the hub. Approvals
-  happen only in the browser.
+Reach a hub from other machines only over TLS: terminate it in a reverse
+proxy or with Tailscale, so extensions connect over `wss://` and MCP clients
+and the admin UI over `https://`. Plain HTTP exposes MCP tokens and admin
+session cookies to the network. Add the hub's hostname to
+`SURFTAP_ALLOWED_HOSTS`, and set `SURFTAP_PUBLIC_URL` to its `wss://` URL so
+pairing strings and admin sign-in links use it. The proxy must pass the
+original `Host` (with any non-default port) and `Origin` through unchanged,
+since admin UI writes must carry an `Origin` matching `Host`, and must allow
+WebSocket upgrades on `/ws`. The admin API checks the connecting address: if
+the proxy connects to the hub from loopback, requests through it pass that
+check and only the admin key guards the API, so do not proxy `/admin/api`.
+The admin web UI does not need it.
