@@ -30,12 +30,9 @@ hub.example.com {
 }
 ```
 
-CLI commands keep working only on the hub's machine. The admin API refuses
-requests carrying the public hostname, so ordinary requests through the
-proxy cannot reach it. A client can still send a loopback `Host` through a
-proxy that does not check it, such as Tailscale Serve, so the admin key,
-which never leaves the hub's machine, remains what guards the API. Caddy
-answers only for the hostnames in its config.
+CLI commands keep working only on the hub's machine: the admin API is
+served only on the Unix socket in the hub's data dir, never over TCP, so no
+proxy can reach it. Caddy answers only for the hostnames in its config.
 
 ## 2. Tell the hub its name
 
@@ -74,4 +71,5 @@ claude mcp add surftap -- surftap mcp --hub https://hub.example.ts.net \
 
 `surftap admin` on the hub's machine prints a sign-in link using the public
 URL (`https://hub.example.ts.net/admin/login#...`). Open it on any machine
-within 2 minutes. Sessions last 24 hours.
+within 2 minutes. Sessions last 8 hours and work only at the host they
+signed in at.

@@ -19,18 +19,18 @@ other machines.
 ## CLI commands
 
 `pair`, `targets`, `tokens`, `admin`, `activity`, and `snapshots` talk to a
-running hub on the same machine:
+running hub on the same machine, through the Unix socket `admin.sock` in its
+data dir. They run on Linux and macOS only:
 
 | Flag | Variable | Default | Meaning |
 |---|---|---|---|
-| `--hub` | `SURFTAP_HUB_URL` | `http://127.0.0.1:47831` | The hub's admin API. Must be `http://` on loopback: the admin key never leaves the machine. |
-| `--data-dir` | `SURFTAP_DATA_DIR` | as for `serve` | Where to read `admin.key`. Run these commands as the user the hub runs as. |
+| `--data-dir` | `SURFTAP_DATA_DIR` | as for `serve` | The hub's data dir, holding `admin.key` and `admin.sock`. Run these commands as the user the hub runs as. |
 
 ## `surftap mcp`
 
 | Flag | Variable | Default | Meaning |
 |---|---|---|---|
-| `--hub` | `SURFTAP_HUB_URL` | `http://127.0.0.1:47831` | The hub to relay to. Unlike the admin commands, this can be a remote `https://` URL. |
+| `--hub` | `SURFTAP_HUB_URL` | `http://127.0.0.1:47831` | The hub to relay to. This can be a remote `https://` URL. |
 | `--token-file` | none | none | A file holding the `stp_` token. Wins over `SURFTAP_TOKEN`. |
 | none | `SURFTAP_TOKEN` | none | The `stp_` token, when no token file is given. |
 
@@ -44,7 +44,8 @@ Logs go to stderr at `info` level. Set `RUST_LOG` to change it, for example
 | Path | Holds |
 |---|---|
 | `hub.key` | The hub's identity key. Extensions pin it; losing it means pairing every browser again. |
-| `admin.key` | The key CLI commands use to reach the admin API. |
+| `admin.key` | The key CLI commands present to the admin API. |
+| `admin.sock` | The Unix socket the hub serves the admin API on while it runs, readable and writable only by its user. |
 | `state.json` | Paired browsers: their public keys, names, and aliases. |
 | `tokens.json` | MCP token names and SHA-256 hashes. |
 | `activity.jsonl` | The [activity history](./admin.md#activity-history). |

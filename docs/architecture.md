@@ -7,7 +7,7 @@ crate whose types both sides share.
 ```text
 agent ──MCP over HTTP (/mcp, token)──┐
                                      │
-CLI ──admin API (/admin/api, key)────┤
+CLI ──admin API (admin.sock, key)────┤
                                      ├── hub ──WebSocket (/ws, Ed25519)── extension ── browser bookmarks
 admin web UI (/admin, session) ──────┘    │
                                           └── data dir: keys, pairings, tokens, snapshots, activity
@@ -46,7 +46,7 @@ CLI. The server is a single axum app on one port:
 |---|---|---|
 | `/ws` | `ws.rs` | Extension connections: the handshake, pairing, and tool calls. |
 | `/mcp` | `mcp.rs` | MCP for agents (Streamable HTTP, stateless JSON), authenticated by tokens (`tokens.rs`). |
-| `/admin/api` | `admin.rs` | The CLI (`client.rs`), authenticated by `admin.key` from loopback. |
+| `/admin/api` | `admin.rs` | The CLI (`client.rs`), only on the data dir's Unix socket `admin.sock`, authenticated by `admin.key`. |
 | `/admin` | `web.rs`, `web/` | The admin web UI, with one-time sign-in links and sessions. |
 | `/healthz` | `lib.rs` | Health checks. |
 

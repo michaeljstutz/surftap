@@ -19,10 +19,13 @@ response within roughly a week.
 ## Security model
 
 The hub serves an unauthenticated `GET /healthz` (service name and version),
-an extension WebSocket at `/ws`, an admin API at `/admin/api`, and an admin
-web UI under `/admin`, and Streamable HTTP MCP at `/mcp`. The admin API serves the CLI: it
-accepts only loopback clients, addressing it by a loopback `Host`, presenting
-the local admin key, and refuses any request carrying an `Origin` header.
+an extension WebSocket at `/ws`, an admin web UI under `/admin`, and
+Streamable HTTP MCP at `/mcp`. The admin API the CLI uses is not on the
+network: the hub serves it only on `admin.sock` in its data dir, a Unix
+socket only the hub's user can open, inside a directory only that user can
+write. The CLI checks the socket's owner and mode before sending the local
+admin key, which the API also requires, and the API refuses any request
+carrying an `Origin` header.
 
 The hub binds to `127.0.0.1` by default (`SURFTAP_BIND` changes it). On every
 bind address it checks `Host` against loopback names and
@@ -41,12 +44,22 @@ hub stores the new key only after the user confirms.
 The admin web UI has no password. `surftap admin` asks the admin API for a
 one-time sign-in link (256-bit token in the URL fragment, 2-minute lifetime).
 Redeeming it sets an in-memory session cookie (`HttpOnly`, `SameSite=Strict`,
-`Secure` when the public URL is `wss://`) that lasts 24 hours or until the hub
-restarts or `surftap admin logout-all` runs. Every write must carry a
-same-origin `Origin` header, failed sign-ins are limited to 10 per minute
+`Secure` when the public URL is `wss://`) that lasts 8 hours or until the hub
+restarts or `surftap admin logout-all` runs. A session works only with the
+`Host`, port included, it signed in at. Every write must carry an `Origin`
+header naming the page's own origin (`https` at the `wss://` public URL's
+host, `http` anywhere else), failed sign-ins are limited to 10 per minute
 across all clients, and pages are sent with a strict Content Security Policy.
 Over plain HTTP the cookie can be read on the network; the UI and CLI warn
 when the hub is reached that way from a non-loopback host.
+
+Browsers send cookies to every port of a host, so any other web service on
+the hub's host that you open in the same browser receives the session
+cookie. Binding sessions to their `Host` stops it from being replayed
+through a browser, but such a service can send its own requests with any
+`Host`. Do not sign in to the admin UI from a browser that also visits
+untrusted web services on the same host name, such as `127.0.0.1`; on a
+shared machine, sign out when done.
 
 The admin key and admin web sessions are not accepted as MCP credentials,
 and nothing on the hub can approve a request for the browser. An admin can
@@ -96,8 +109,12 @@ untitled stand-in with the folder's ID and position, and a change that names
 a protected folder or anything in it, or moves something into it, fails as
 not found. A folder holding a protected folder cannot be deleted. A change
 that saves a snapshot checks its targets again once the snapshot is saved,
-so protecting a folder while one uploads stops it; a batch already making
-its changes finishes them. The hub leaves stand-ins out of comparisons,
+so protecting a folder while one uploads stops it. A batch also checks
+before each change against the protection settings as they are then: the
+item it changes, and a move's destination, must not be inside a protected
+or hidden folder, and a folder it deletes must not hold one. A step that
+fails this check fails with `conflict`; changes made before it stay, and
+`stopOnError` decides whether later steps run. The hub leaves stand-ins out of comparisons,
 restores, and exports. Protection keeps contents away from agents and the
 hub from then on; it does not hide that a folder exists or where it sits,
 and snapshots taken before it still hold the folder in full. If the stored
@@ -187,10 +204,8 @@ session cookies to the network. Add the hub's hostname to
 `SURFTAP_ALLOWED_HOSTS`, and set `SURFTAP_PUBLIC_URL` to its `wss://` URL so
 pairing strings and admin sign-in links use it. The proxy must pass the
 original `Host` (with any non-default port) and `Origin` through unchanged,
-since admin UI writes must carry an `Origin` matching `Host`, and must allow
-WebSocket upgrades on `/ws`. The admin API refuses requests carrying the
-public hostname, but `Host` is chosen by the client: a proxy that forwards
-any `Host`, such as Tailscale Serve, leaves the admin key as the API's only
-guard. Keep `admin.key` private; the CLI stays on the hub's machine, and the
-admin web UI does not use the API. See [Remote hubs](./docs/remote-hub.md)
-for setup.
+since admin UI writes must carry an `Origin` of `https://` plus that `Host`, and must allow
+WebSocket upgrades on `/ws`. The admin API is not reachable through the
+proxy at all, since it is only on the data dir's Unix socket; the CLI stays
+on the hub's machine, and the admin web UI does not use the API. See
+[Remote hubs](./docs/remote-hub.md) for setup.
