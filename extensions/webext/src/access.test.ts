@@ -16,6 +16,8 @@ const {
   resume,
   setCapability,
   setFolderProtected,
+  setRootOverride,
+  resetRootOverrides,
   unlock,
   UNTIL_RESUMED,
 } = await import('./access');
@@ -234,6 +236,29 @@ describe('stored state', () => {
     }
     await expect(setFolderProtected('f100', true)).rejects.toThrow('at most 100');
     expect((await loadAccess()).policy.protectedFolders).toHaveLength(100);
+  });
+
+  it('overrides top-level folders, keeping the rest of the policy', async () => {
+    await setFolderProtected('10', true);
+    await setRootOverride('1', { role: 'other', readOnly: true });
+    await setRootOverride('2', { hidden: true });
+    await setRootOverride('1', { role: 'bar' });
+    expect((await loadAccess()).policy).toEqual({
+      version: 1,
+      capabilities: DEFAULT_POLICY.capabilities,
+      protectedFolders: ['10'],
+      rootOverrides: [
+        { id: '2', hidden: true },
+        { id: '1', role: 'bar' },
+      ],
+    });
+    await setRootOverride('2', {});
+    expect((await loadAccess()).policy.rootOverrides).toEqual([{ id: '1', role: 'bar' }]);
+    await setRootOverride('3', { hidden: true });
+    await resetRootOverrides();
+    expect((await loadAccess()).policy).not.toHaveProperty('rootOverrides');
+    expect((await loadAccess()).policy.protectedFolders).toEqual(['10']);
+    await expect(setRootOverride('', { hidden: true })).rejects.toThrow('override');
   });
 
   it('a capability taken out of an open window stays out when gated again', async () => {

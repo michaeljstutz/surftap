@@ -1,11 +1,11 @@
 // An in-memory browser bookmark tree and dispatcher for the mutation and
 // batch tool tests.
 import { vi } from 'vite-plus/test';
-import { protect, type TreeNode } from '../bookmarks';
+import { applyPolicy, type TreeNode } from '../bookmarks';
 import type { ToolCall } from '../connection';
 import type { BookmarkWrites } from '../mutations';
 import type { Prompts } from '../prompts';
-import type { Capability, SnapshotData } from '../protocol';
+import type { Capability, RootOverride, SnapshotData } from '../protocol';
 import { bundledTools, createDispatch } from '../tools';
 
 const chromiumTree = (): TreeNode => ({
@@ -131,6 +131,8 @@ export function setup({
   prompts = undefined as Prompts | undefined,
   /** Folders the user protected; read on every call, so tests can change it. */
   protectedIds = [] as string[],
+  /** Likewise, the user's top-level folder overrides. */
+  rootOverrides = [] as RootOverride[],
 } = {}) {
   const browser = fakeBrowser(firefox);
   const { writes, getTree } = browser;
@@ -139,7 +141,7 @@ export function setup({
     if (++reads > readsAllowed) {
       throw new Error('the browser could not read bookmarks');
     }
-    return protect(await getTree(), protectedIds);
+    return applyPolicy(await getTree(), { protectedFolders: protectedIds, rootOverrides });
   };
   const saved: SnapshotData[] = [];
   const saveSnapshot = async (data: SnapshotData) => {

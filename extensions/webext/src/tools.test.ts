@@ -528,6 +528,13 @@ describe('getCapabilities', () => {
         children: [
           { id: '1', title: 'Bookmarks bar', folderType: 'bookmarks-bar', syncing: false },
           { id: '4', title: 'Managed bookmarks', folderType: 'managed' },
+          {
+            id: '2',
+            title: 'Other bookmarks',
+            folderType: 'other',
+            syncing: false,
+            override: { id: '2', hidden: true },
+          },
         ],
       },
     ];

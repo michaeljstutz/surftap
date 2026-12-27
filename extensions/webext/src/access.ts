@@ -8,6 +8,7 @@ import type {
   CapabilitySetting,
   CapabilitySettings,
   PolicyConfig,
+  RootOverride,
   ToolErrorCode,
   UnlockDuration,
 } from './protocol';
@@ -292,6 +293,35 @@ export function setFolderProtected(id: string, on: boolean): Promise<void> {
     }
     await browser.storage.local.set({ policy: next });
   });
+}
+
+/** Sets the user's override for top-level folder `id`, or with `null` or no
+ * changes goes back to what the browser reports. */
+export function setRootOverride(
+  id: string,
+  change: Omit<RootOverride, 'id'> | null,
+): Promise<void> {
+  return serialized(async () => {
+    const { policy } = await loadAccess();
+    const rest = (policy.rootOverrides ?? []).filter((each) => each.id !== id);
+    const override = { ...change, id };
+    const changed = change != null && (change.role != null || change.readOnly || change.hidden);
+    await saveRootOverrides(policy, changed ? [...rest, override] : rest);
+  });
+}
+
+/** Drops every top-level folder override. */
+export function resetRootOverrides(): Promise<void> {
+  return serialized(async () => saveRootOverrides((await loadAccess()).policy, []));
+}
+
+async function saveRootOverrides(policy: PolicyConfig, rootOverrides: RootOverride[]) {
+  const { rootOverrides: _, ...kept } = policy;
+  const next = rootOverrides.length ? { ...kept, rootOverrides } : kept;
+  if (!validate.PolicyConfig(next)) {
+    throw new Error('invalid top-level folder override');
+  }
+  await browser.storage.local.set({ policy: next });
 }
 
 export function pause(option: PauseOption, now = Date.now()): Promise<void> {

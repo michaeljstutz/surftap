@@ -87,4 +87,57 @@ describe('describeRoots', () => {
     expect(roots[0]).toMatchObject({ path: '/x-7', readOnly: true, folderType: 'future' });
     expect(roots[0]!.role).toBeUndefined();
   });
+
+  it("applies the user's overrides within the browser's limits", () => {
+    const { roots, warnings } = describeRoots(
+      top([
+        {
+          id: '1',
+          title: 'Bar',
+          folderType: 'bookmarks-bar',
+          override: { id: '1', readOnly: true },
+        },
+        { id: '2', title: 'Other', folderType: 'other', override: { id: '2', hidden: true } },
+        { id: '7', title: 'Vendor', folderType: 'vendor', override: { id: '7', role: 'bar' } },
+        {
+          id: '9',
+          title: 'Company',
+          folderType: 'managed',
+          unmodifiable: 'managed',
+          override: { id: '9', role: 'other' },
+        },
+        {
+          id: '8',
+          title: 'Locked',
+          folderType: 'x',
+          unmodifiable: 'x',
+          override: { id: '8', role: 'menu' },
+        },
+      ]),
+    );
+    expect(roots.map((r) => [r.id, r.path, r.role, r.readOnly, r.hidden])).toEqual([
+      ['1', '/bar.x-1', 'bar', true, undefined],
+      ['2', '/other.x-2', 'other', false, true],
+      ['7', '/bar.x-7', 'bar', false, undefined],
+      ['9', '/other.x-9', 'other', true, undefined],
+      ['8', '/menu', 'menu', true, undefined],
+    ]);
+    expect(warnings).toEqual(
+      expect.arrayContaining([
+        'root "Bar" (1) is overridden: read-only',
+        'root "Other" (2) is overridden: hidden',
+        'root "Vendor" (7) is overridden: role bar',
+      ]),
+    );
+    expect(warnings.some((w) => w.startsWith('unknown root'))).toBe(false);
+  });
+
+  it('keeps managed bookmarks read-only under another role', () => {
+    const { roots } = describeRoots(
+      top([
+        { id: '9', title: 'Company', folderType: 'managed', override: { id: '9', role: 'bar' } },
+      ]),
+    );
+    expect(roots[0]).toMatchObject({ path: '/bar', role: 'bar', readOnly: true });
+  });
 });

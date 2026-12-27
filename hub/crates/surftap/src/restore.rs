@@ -96,8 +96,13 @@ pub fn plan(
             .as_deref()
             .filter(|p| in_snapshot.contains(p))
         else {
-            // A top-level folder: the browser's own, never changed.
-            if writable_then.contains(node.id.as_str()) && writable_now.contains(node.id.as_str()) {
+            // A top-level folder: the browser's own, never changed. One the
+            // user hid holds nothing a restore can reach.
+            if shielded.contains(node.id.as_str()) {
+                skipped.extend(shield_skip(node, current.get(node.id.as_str()).copied()));
+            } else if writable_then.contains(node.id.as_str())
+                && writable_now.contains(node.id.as_str())
+            {
                 placed.insert(&node.id, node.id.clone());
             }
             continue;
@@ -105,17 +110,8 @@ pub fn plan(
         let now_node = current.get(node.id.as_str()).copied();
         if shielded.contains(node.id.as_str()) {
             // Only the outermost protected folder is listed.
-            let protected_now = now_node.is_some_and(|n| n.protected);
-            if !shielded.contains(parent) && node.protected != protected_now {
-                skipped.push(Skipped {
-                    path: node.path.clone(),
-                    reason: if node.protected {
-                        "it was protected when the snapshot was taken"
-                    } else {
-                        "it is protected in the browser now"
-                    }
-                    .to_owned(),
-                });
+            if !shielded.contains(parent) {
+                skipped.extend(shield_skip(node, now_node));
             }
             continue;
         }
@@ -226,15 +222,30 @@ pub fn plan(
     Ok((steps, skipped, u32::try_from(kept).unwrap_or(u32::MAX)))
 }
 
+/// Why a restore leaves out a protected folder, unless it was protected both
+/// then and now and so holds nothing either way.
+fn shield_skip(node: &BookmarkNode, now_node: Option<&BookmarkNode>) -> Option<Skipped> {
+    let protected_now = now_node.is_some_and(|n| n.protected);
+    (node.protected != protected_now).then(|| Skipped {
+        path: node.path.clone(),
+        reason: if node.protected {
+            "it was protected when the snapshot was taken"
+        } else {
+            "it is protected in the browser now"
+        }
+        .to_owned(),
+    })
+}
+
 /// IDs of the nodes the browser lets a change touch: those inside a
-/// top-level folder it recognizes, other than managed bookmarks, and not a
-/// protected folder's stand-in. Nodes come in tree order, parents first.
+/// top-level folder it recognizes and does not mark read-only, other than
+/// managed bookmarks, and not a protected folder's stand-in. Nodes come in tree order, parents first.
 fn writable(nodes: &[BookmarkNode]) -> HashSet<&str> {
     let ids: HashSet<&str> = nodes.iter().map(|n| n.id.as_str()).collect();
     let mut writable = HashSet::new();
     for node in nodes {
         let ok = match node.parent_id.as_deref().filter(|p| ids.contains(p)) {
-            None => node.role.is_some_and(|role| role != RootRole::Managed),
+            None => !node.read_only && node.role.is_some_and(|role| role != RootRole::Managed),
             Some(parent) => writable.contains(parent),
         };
         if ok && !node.protected {
@@ -465,6 +476,60 @@ mod tests {
             ]
         );
         assert_eq!(kept, 1, "In B stays");
+    }
+
+    #[test]
+    fn leaves_hidden_top_level_folders_alone() {
+        let mut hidden = root("1", "/bar", RootRole::Bar);
+        hidden.protected = true;
+        let then = snapshot(
+            "snap_a",
+            vec![
+                root("1", "/bar", RootRole::Bar),
+                node("5", "1", Bookmark, "Gone", "/bar/Gone"),
+            ],
+        );
+        let now = snapshot("snap_b", vec![hidden]);
+        let (steps, skipped, kept) = plan(&then, &now).unwrap();
+        assert!(steps.is_empty());
+        let reasons: Vec<_> = skipped
+            .iter()
+            .map(|s| (s.path.as_str(), s.reason.as_str()))
+            .collect();
+        assert_eq!(reasons, [("/bar", "it is protected in the browser now")]);
+        assert_eq!(kept, 0);
+    }
+
+    #[test]
+    fn skips_top_level_folders_made_read_only() {
+        let mut locked = root("1", "/bar", RootRole::Bar);
+        locked.read_only = true;
+        let then = snapshot(
+            "snap_a",
+            vec![
+                root("1", "/bar", RootRole::Bar),
+                node("5", "1", Bookmark, "A", "/bar/A"),
+                root("2", "/other", RootRole::Other),
+                node("6", "2", Bookmark, "B", "/other/B"),
+            ],
+        );
+        let now = snapshot("snap_b", vec![locked, root("2", "/other", RootRole::Other)]);
+        let (steps, skipped, _) = plan(&then, &now).unwrap();
+        let ops: Vec<_> = steps
+            .iter()
+            .map(|s| serde_json::to_value(&s.op).unwrap())
+            .collect();
+        assert_eq!(
+            ops,
+            [
+                serde_json::json!({"op": "create", "parentId": "2", "title": "B", "url": "https://6.example/"})
+            ]
+        );
+        let reasons: Vec<_> = skipped
+            .iter()
+            .map(|s| (s.path.as_str(), s.reason.as_str()))
+            .collect();
+        assert_eq!(reasons, [("/bar/A", "its folder could not be restored")]);
     }
 
     #[test]

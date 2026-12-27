@@ -32,9 +32,22 @@
           "role": "managed",
           "readOnly": true,
           "folderType": "managed"
+        },
+        {
+          "id": "2",
+          "title": "Other bookmarks",
+          "path": "/other",
+          "role": "other",
+          "storage": "local",
+          "readOnly": false,
+          "folderType": "other",
+          "syncing": false,
+          "hidden": true
         }
       ],
-      "warnings": [],
+      "warnings": [
+        "root \"Other bookmarks\" (2) is overridden: hidden"
+      ],
       "access": {
         "settings": {
           "read": "always",

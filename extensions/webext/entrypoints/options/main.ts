@@ -1,7 +1,13 @@
 import { CAPABILITIES, loadAccess, MAX_PROTECTED } from '../../src/access';
-import type { TreeNode } from '../../src/bookmarks';
+import { applyPolicy, type TreeNode } from '../../src/bookmarks';
 import { describeRoots } from '../../src/roots';
-import type { Capability, CapabilitySetting } from '../../src/protocol';
+import type {
+  BookmarkRoot,
+  Capability,
+  CapabilitySetting,
+  RootOverride,
+  RootRole,
+} from '../../src/protocol';
 import { describeConnection, getHub, getSession, type PopupMessage } from '../../src/state';
 
 const CHOICES: [CapabilitySetting, string, string][] = [
@@ -25,6 +31,9 @@ const saved = document.getElementById('saved')!;
 const hubEl = document.getElementById('hub')!;
 const protectedEl = document.getElementById('protected')!;
 const protectedStatus = document.getElementById('protected-status')!;
+const rootsEl = document.getElementById('roots')!;
+const rootsStatus = document.getElementById('roots-status')!;
+const ROLES: RootRole[] = ['bar', 'other', 'menu', 'mobile', 'managed'];
 
 function send(message: PopupMessage): Promise<unknown> {
   return browser.runtime.sendMessage(message);
@@ -175,6 +184,131 @@ function renderProtected(tree: TreeNode[], ids: readonly string[]): void {
   protectedEl.replaceChildren(top, ...notes);
 }
 
+/** Sends a settings change and reports how it went in `status`. */
+function save(message: PopupMessage, status: HTMLElement): void {
+  status.textContent = '';
+  send(message).then(
+    (ok) => {
+      status.textContent = ok === true ? 'Saved.' : 'Not saved.';
+      void render();
+    },
+    () => {
+      status.textContent = 'Not saved.';
+      void render();
+    },
+  );
+}
+
+function describeRoot(root: BookmarkRoot | undefined): string {
+  if (!root) {
+    return 'not found';
+  }
+  const role = root.role ? `role ${root.role}` : 'no role';
+  return `${root.path}, ${role}, ${root.readOnly ? 'read-only' : 'writable'}${root.hidden ? ', hidden' : ''}`;
+}
+
+/** Each top-level folder with a preview of what is in it, how the browser
+ * reports it, and the user's override. */
+function renderRoots(tree: TreeNode[], overrides: readonly RootOverride[]): void {
+  const detected = describeRoots(tree).roots;
+  const now = describeRoots(applyPolicy(tree, { rootOverrides: [...overrides] })).roots;
+  const nodes = tree[0]?.children ?? [];
+  const fieldsets = nodes.map((node) => {
+    const override = overrides.find((each) => each.id === node.id);
+    const was = now.find((root) => root.id === node.id);
+    const title = node.title || '(untitled)';
+    const fieldset = document.createElement('fieldset');
+    const legend = document.createElement('legend');
+    legend.textContent = title;
+    const children = node.children ?? [];
+    const preview = children
+      .slice(0, 5)
+      .map((child) => child.title || '(untitled)')
+      .join(', ');
+    fieldset.append(
+      legend,
+      paragraph(
+        `ID ${node.id}, ${children.length} item${children.length === 1 ? '' : 's'}${preview ? `: ${preview}${children.length > 5 ? ', ...' : ''}` : ''}`,
+        'hint',
+      ),
+      paragraph(`Detected: ${describeRoot(detected.find((root) => root.id === node.id))}`, 'hint'),
+      paragraph(`Now: ${describeRoot(was)}`, 'hint'),
+    );
+
+    const role = document.createElement('select');
+    role.append(new Option('Role as detected', ''), ...ROLES.map((each) => new Option(each, each)));
+    role.value = override?.role ?? '';
+    const readOnly = document.createElement('input');
+    readOnly.type = 'checkbox';
+    readOnly.checked = override?.readOnly === true;
+    const hidden = document.createElement('input');
+    hidden.type = 'checkbox';
+    hidden.checked = override?.hidden === true;
+    const roleLabel = document.createElement('label');
+    roleLabel.append(role);
+    const readOnlyLabel = document.createElement('label');
+    readOnlyLabel.append(readOnly, ' Read-only');
+    const hiddenLabel = document.createElement('label');
+    hiddenLabel.append(hidden, ' Hidden');
+    fieldset.append(roleLabel, readOnlyLabel, hiddenLabel);
+
+    const changed = () => {
+      const change: Omit<RootOverride, 'id'> = {
+        ...(role.value && { role: role.value as RootRole }),
+        ...(readOnly.checked && { readOnly: true }),
+        ...(hidden.checked && { hidden: true }),
+      };
+      const others = overrides.filter((each) => each.id !== node.id);
+      const after = describeRoots(
+        applyPolicy(tree, { rootOverrides: [...others, { ...change, id: node.id }] }),
+      ).roots.find((root) => root.id === node.id);
+      const writable = was?.readOnly && after && !after.readOnly;
+      const shown = was?.hidden && !after?.hidden;
+      if (
+        (writable && !confirm(`Let agents change "${title}" as ${after.path}?`)) ||
+        (shown && !confirm(`Let agents see "${title}" again?`))
+      ) {
+        void render();
+        return;
+      }
+      save({ type: 'set-root-override', id: node.id, override: change }, rootsStatus);
+    };
+    for (const control of [role, readOnly, hidden]) {
+      control.addEventListener('change', changed);
+    }
+    return fieldset;
+  });
+  const extra: HTMLElement[] = [];
+  if (overrides.length) {
+    const reset = document.createElement('button');
+    reset.type = 'button';
+    reset.textContent = 'Reset to detected';
+    reset.addEventListener('click', () => {
+      const writable = now.filter(
+        (root) => root.readOnly && detected.some((d) => d.id === root.id && !d.readOnly),
+      );
+      if (
+        (writable.length &&
+          !confirm(`Let agents change ${writable.map((r) => `"${r.title}"`).join(', ')} again?`)) ||
+        (overrides.some((each) => each.hidden) && !confirm('Let agents see hidden folders again?'))
+      ) {
+        return;
+      }
+      save({ type: 'reset-root-overrides' }, rootsStatus);
+    });
+    const gone = overrides.filter((each) => !nodes.some((node) => node.id === each.id)).length;
+    const note = paragraph(
+      gone
+        ? `${gone} override${gone === 1 ? ' is for a folder that no longer exists' : 's are for folders that no longer exist'}. `
+        : '',
+      'hint',
+    );
+    note.append(reset);
+    extra.push(note);
+  }
+  rootsEl.replaceChildren(...fieldsets, ...extra);
+}
+
 async function render(): Promise<void> {
   const [access, hub, session, tree] = await Promise.all([
     loadAccess(),
@@ -183,6 +317,7 @@ async function render(): Promise<void> {
     browser.bookmarks.getTree() as Promise<TreeNode[]>,
   ]);
   renderProtected(tree, access.policy.protectedFolders ?? []);
+  renderRoots(tree, access.policy.rootOverrides ?? []);
   for (const capability of CAPABILITIES) {
     const setting = access.policy.capabilities[capability];
     const input = form.querySelector<HTMLInputElement>(

@@ -44,6 +44,7 @@ export declare const MutationResult: Validator<Protocol.MutationResult>;
 export declare const NodesResult: Validator<Protocol.NodesResult>;
 export declare const Pause: Validator<Protocol.Pause>;
 export declare const PolicyConfig: Validator<Protocol.PolicyConfig>;
+export declare const RootOverride: Validator<Protocol.RootOverride>;
 export declare const RootRole: Validator<Protocol.RootRole>;
 export declare const RootStorage: Validator<Protocol.RootStorage>;
 export declare const SearchArgs: Validator<Protocol.SearchArgs>;

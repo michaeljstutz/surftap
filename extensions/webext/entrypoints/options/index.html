@@ -38,6 +38,10 @@
       .root {
         font-weight: 600;
       }
+      #roots fieldset label {
+        display: inline;
+        margin-right: 1rem;
+      }
       .hint,
       .status {
         font-size: 0.9em;
@@ -66,6 +70,15 @@
     </p>
     <div id="protected"></div>
     <p id="protected-status" class="status" role="status"></p>
+
+    <h2>Top-level folders</h2>
+    <p class="hint">
+      How SurfTap reads each of the browser's top-level folders. A role sets its path, such as /bar;
+      a folder with no role stays read-only. Hiding one works like protecting a folder. Managed
+      bookmarks, and folders the browser does not let extensions change, stay read-only.
+    </p>
+    <div id="roots"></div>
+    <p id="roots-status" class="status" role="status"></p>
 
     <h2>Hub</h2>
     <div id="hub"></div>

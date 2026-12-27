@@ -298,6 +298,11 @@ export interface BookmarkNode {
    * with an empty title and nothing inside.
    */
   protected?: boolean;
+  /**
+   * Only on top-level folders: the browser refuses changes in it, as the
+   * roots report says.
+   */
+  readOnly?: boolean;
   role?: RootRole | null;
   storage?: RootStorage | null;
   title: string;
@@ -330,6 +335,10 @@ export interface BookmarkRoot {
    * Chromium's `folderType`, as reported.
    */
   folderType?: string | null;
+  /**
+   * Hidden by the user: agents see nothing in it.
+   */
+  hidden?: boolean;
   /**
    * Browser-native ID.
    */
@@ -521,6 +530,11 @@ export interface BookmarkNode1 {
    * with an empty title and nothing inside.
    */
   protected?: boolean;
+  /**
+   * Only on top-level folders: the browser refuses changes in it, as the
+   * roots report says.
+   */
+  readOnly?: boolean;
   role?: RootRole | null;
   storage?: RootStorage | null;
   title: string;
@@ -546,7 +560,33 @@ export interface PolicyConfig {
    * @maxItems 100
    */
   protectedFolders?: string[];
+  /**
+   * Changes the user made to how top-level folders are detected.
+   *
+   * @maxItems 50
+   */
+  rootOverrides?: RootOverride[];
   version: number;
+}
+/**
+ * The user's change to one top-level folder. An override can take
+ * writing away but only gives it by giving a role: managed bookmarks and
+ * folders the browser marks unmodifiable stay read-only.
+ */
+export interface RootOverride {
+  /**
+   * Agents see nothing in it, as with a protected folder.
+   */
+  hidden?: boolean;
+  /**
+   * Browser-native ID of the top-level folder.
+   */
+  id: string;
+  readOnly?: boolean;
+  /**
+   * Used in place of the detected role.
+   */
+  role?: RootRole | null;
 }
 /**
  * `bookmarks_search` arguments, after the hub removes `target`. Every
