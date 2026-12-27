@@ -1,6 +1,7 @@
 // `bookmarks_batch`: plans every operation against a copy of the tree with
 // the same checks as the single tools, so a batch that cannot run as a whole
-// changes nothing. Then it saves one snapshot (unless it only creates),
+// changes nothing. A large batch needs the user to confirm its size. Then it
+// saves one snapshot (unless it only creates),
 // checks access before each step, and applies the steps in order, mapping
 // each create's `ref` to the ID the browser gives it.
 import { Bookmarks, type TreeNode } from './bookmarks';
@@ -23,9 +24,16 @@ import type {
   Capability,
 } from './protocol';
 import { validate } from './protocol';
+import type { LargeChange } from './prompts';
 import type { Tool } from './tools';
 
-export const MAX_BATCH = 200;
+export const MAX_BATCH = 5000;
+/** Past either, the user must confirm the batch, even in an unlock window. */
+export const CONFIRM_OPERATIONS = 200;
+export const CONFIRM_REMOVED = 50;
+/** UTF-8 bytes of planned nodes a result may carry: the hub takes at most
+ * 16 MiB of result text, and the rest of each outcome needs room too. */
+export const MAX_RESULT_NODE_BYTES = 12 << 20;
 
 /** One operation as planned: what to ask the browser, and the node it leaves. */
 interface Step {
@@ -64,6 +72,41 @@ function capabilities(args: unknown): Capability[] {
     needs.push('delete');
   }
   return needs;
+}
+
+/** The batch's size, if large enough that the user must confirm it. */
+function largeChange(operations: BatchOp[], steps: Step[]): LargeChange | undefined {
+  const removed = steps.reduce((n, step) => n + (step.inside ? step.inside.length + 1 : 0), 0);
+  if (operations.length <= CONFIRM_OPERATIONS && removed <= CONFIRM_REMOVED) {
+    return undefined;
+  }
+  const count = (kind: BatchOp['op']) => operations.filter((op) => op.op === kind).length;
+  return {
+    operations: operations.length,
+    create: count('create'),
+    update: count('update'),
+    move: count('move'),
+    delete: count('delete'),
+    removed,
+  };
+}
+
+function utf8Bytes(value: unknown): number {
+  return new TextEncoder().encode(JSON.stringify(value)).length;
+}
+
+/** Leaves out nodes from the first that passes the budget on, for when
+ * steps failed and the result no longer matches the plan checked earlier. */
+function fit(results: BatchOutcome[]): void {
+  let bytes = 0;
+  for (const result of results) {
+    if (result.node) {
+      bytes += utf8Bytes(result.node);
+      if (bytes > MAX_RESULT_NODE_BYTES) {
+        delete result.node;
+      }
+    }
+  }
 }
 
 function message(error: unknown): string {
@@ -153,16 +196,49 @@ export function batchTool(getTree: () => Promise<TreeNode[]>, writes: BookmarkWr
       checkSize(args);
       parse(validate.BatchArgs, args);
     },
+    confirm: async (args) => {
+      const { operations, dryRun } = parse(validate.BatchArgs, args);
+      // Only deletes can remove items; skip reading the tree without them.
+      if (
+        dryRun ||
+        (operations.length <= CONFIRM_OPERATIONS && !operations.some((op) => op.op === 'delete'))
+      ) {
+        return undefined;
+      }
+      // A batch that cannot run fails after the gate, as it would without
+      // this check; `run` checks the size again either way.
+      try {
+        return largeChange(operations, plan(await getTree(), operations));
+      } catch {
+        return undefined;
+      }
+    },
     run: async (args, context): Promise<BatchResult> => {
       checkSize(args);
       const { operations, dryRun, stopOnError = true }: BatchArgs = parse(validate.BatchArgs, args);
       const tree = await getTree();
       const steps = plan(tree, operations);
+      // A result the hub would refuse is lost after the changes are made.
+      const bytes = utf8Bytes(steps.map((step) => step.node));
+      if (bytes > MAX_RESULT_NODE_BYTES) {
+        throw new ToolError(
+          'batch_too_large',
+          `the result would hold ${Math.ceil(bytes / 2 ** 20)} MiB of bookmarks, more than the hub accepts; split the batch`,
+        );
+      }
       if (dryRun) {
         return {
           operations: steps.map((step, index) => outcome(step, index, 'planned', step.node)),
           complete: true,
         };
+      }
+      // The folders may have grown since the user saw the batch's size.
+      const large = largeChange(operations, steps);
+      if (large && (context.confirmed == null || large.removed > context.confirmed.removed)) {
+        throw new ToolError(
+          'conflict',
+          `this batch now removes ${large.removed} items, more than the user confirmed; call it again to ask them`,
+        );
       }
 
       const before = new Bookmarks(tree);
@@ -290,6 +366,7 @@ export function batchTool(getTree: () => Promise<TreeNode[]>, writes: BookmarkWr
         results.push(outcome(step, index, 'applied', node));
       }
 
+      fit(results);
       const complete =
         results.length === steps.length && results.every((r) => r.status === 'applied');
       return snapshotId == null

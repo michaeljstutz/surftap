@@ -18,8 +18,9 @@ use crate::CallError;
 pub const APPROVAL_HOLD: Duration = Duration::from_secs(45);
 
 /// How long the hub keeps a request: the browser's 10-minute prompt plus
-/// time for the final answer to arrive.
-pub const APPROVAL_TTL: Duration = Duration::from_secs(10 * 60 + 30);
+/// time for an approved call to run and its answer to arrive.
+pub const APPROVAL_TTL: Duration =
+    Duration::from_secs(10 * 60).saturating_add(crate::MAX_CALL_TIMEOUT);
 
 /// Bytes of requests and answers the hub keeps at once, and how many
 /// requests. Past either, the oldest answered requests go first, then the

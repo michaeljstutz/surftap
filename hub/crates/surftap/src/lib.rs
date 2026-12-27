@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 
 use axum::{Json, Router, middleware, routing::get};
 use serde::Serialize;
-use surftap_protocol::{Access, ExtensionMeta, ToolErrorCode};
+use surftap_protocol::{Access, ExtensionMeta, MAX_BATCH_OPERATIONS, ToolErrorCode};
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 
@@ -82,6 +82,26 @@ pub(crate) struct BrowserStatus {
 
 /// How long a tool call may take in the extension, queueing included.
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Extra time a batch gets for each operation, on top of `CALL_TIMEOUT`.
+pub const BATCH_STEP_TIME: Duration = Duration::from_millis(50);
+
+/// The longest any call may take: a batch of the most operations.
+pub const MAX_CALL_TIMEOUT: Duration =
+    CALL_TIMEOUT.saturating_add(BATCH_STEP_TIME.saturating_mul(MAX_BATCH_OPERATIONS as u32));
+
+/// How long `tool` may take with `args`: batches get time for each
+/// operation, counting at most `MAX_BATCH_OPERATIONS`.
+pub fn call_timeout(tool: &str, args: &serde_json::Value) -> Duration {
+    if tool != "bookmarks_batch" {
+        return CALL_TIMEOUT;
+    }
+    let operations = args["operations"]
+        .as_array()
+        .map_or(0, Vec::len)
+        .min(MAX_BATCH_OPERATIONS);
+    CALL_TIMEOUT + BATCH_STEP_TIME * operations as u32
+}
 
 /// A tool call waiting to be sent to an extension.
 pub(crate) struct PendingCall {
@@ -388,6 +408,7 @@ impl Hub {
             .get(instance_id)
             .map(|connection| connection.calls.clone())
             .ok_or(CallError::Offline)?;
+        let timeout = call_timeout(tool, &args);
         let (reply, response) = oneshot::channel();
         let call = PendingCall {
             tool: tool.to_owned(),
@@ -396,7 +417,7 @@ impl Hub {
             args,
             reply,
         };
-        let outcome = tokio::time::timeout(CALL_TIMEOUT, async {
+        let outcome = tokio::time::timeout(timeout, async {
             calls
                 .send(call)
                 .await
@@ -632,6 +653,46 @@ mod tests {
             hub.call("tgt_a", "tool", "agent", "tok_a", serde_json::json!({}))
                 .await,
             Err(CallError::Disconnected)
+        );
+    }
+
+    #[test]
+    fn batches_get_time_for_each_operation() {
+        let ops = |n: usize| serde_json::json!({ "operations": vec![serde_json::json!({}); n] });
+        assert_eq!(call_timeout("bookmarks_get_tree", &ops(1000)), CALL_TIMEOUT);
+        assert_eq!(
+            call_timeout("bookmarks_batch", &serde_json::json!({})),
+            CALL_TIMEOUT
+        );
+        assert_eq!(
+            call_timeout("bookmarks_batch", &ops(1000)),
+            CALL_TIMEOUT + Duration::from_secs(50)
+        );
+        // Past the limit the extension refuses at once; no extra time.
+        assert_eq!(
+            call_timeout("bookmarks_batch", &ops(MAX_BATCH_OPERATIONS + 1)),
+            MAX_CALL_TIMEOUT
+        );
+        assert_eq!(MAX_CALL_TIMEOUT, Duration::from_secs(280));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_large_batch_waits_past_the_plain_timeout() {
+        let hub = hub();
+        let (calls, mut queue) = mpsc::channel(1);
+        let _replaced = hub.register("tgt_a", 1, meta(), calls);
+        tokio::spawn(async move {
+            let call = queue.recv().await.unwrap();
+            tokio::time::sleep(CALL_TIMEOUT * 2).await;
+            let _ = call
+                .reply
+                .send(Ok(CallOutcome::Done(serde_json::json!("done"))));
+        });
+        let args = serde_json::json!({ "operations": vec![serde_json::json!({}); 1000] });
+        assert_eq!(
+            hub.call("tgt_a", "bookmarks_batch", "agent", "tok_a", args)
+                .await,
+            Ok(CallOutcome::Done(serde_json::json!("done")))
         );
     }
 

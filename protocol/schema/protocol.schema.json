@@ -46,12 +46,12 @@
           ]
         },
         "operations": {
-          "description": "Run in order, at most 200.",
+          "description": "Run in order, at most 5,000.",
           "type": "array",
           "items": {
             "$ref": "#/$defs/BatchOp"
           },
-          "maxItems": 200,
+          "maxItems": 5000,
           "minItems": 1
         },
         "stopOnError": {
@@ -244,7 +244,7 @@
           "minimum": 0
         },
         "node": {
-          "description": "The node after the operation; for a delete, as it was before. In a\ndry run, a node not yet created has its `ref` or a placeholder as ID.",
+          "description": "The node after the operation; for a delete, as it was before. In a\ndry run, a node not yet created has its `ref` or a placeholder as ID.\nLeft out of later outcomes when the nodes would make the result too\nlarge to return; read them again instead.",
           "anyOf": [
             {
               "$ref": "#/$defs/BookmarkNode"
@@ -1711,7 +1711,7 @@
           "const": "conflict"
         },
         {
-          "description": "A batch has more than 200 operations.",
+          "description": "A batch has more than 5,000 operations.",
           "type": "string",
           "const": "batch_too_large"
         }

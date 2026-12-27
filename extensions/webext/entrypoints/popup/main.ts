@@ -8,7 +8,7 @@ import {
   type PauseOption,
 } from '../../src/access';
 import type { ConnectionStatus } from '../../src/connection';
-import type { Decision, PromptInfo } from '../../src/prompts';
+import type { Approval, Decision, LargeChange, PromptInfo } from '../../src/prompts';
 import { UNLOCK_DURATIONS, type UnlockDuration } from '../../src/protocol';
 import {
   getHub,
@@ -113,6 +113,17 @@ function promptDetail(prompt: PromptInfo): string {
   return `Request ${id}. Expires in ${minutes} minute${minutes === 1 ? '' : 's'}.`;
 }
 
+function describeLarge(large: LargeChange): string {
+  const n = (count: number) => count.toLocaleString();
+  const kinds = (['create', 'update', 'move', 'delete'] as const)
+    .filter((kind) => large[kind] > 0)
+    .map((kind) => `${n(large[kind])} ${kind}`);
+  const removed = large.removed
+    ? ` The deletes remove ${n(large.removed)} items, including everything inside deleted folders.`
+    : '';
+  return `Large change: ${n(large.operations)} operations (${kinds.join(', ')}).${removed}`;
+}
+
 // Cards are kept across renders so a choice in progress survives updates.
 const cards = new Map<string, { card: HTMLElement; detail: HTMLElement }>();
 
@@ -155,9 +166,36 @@ function renderPrompt(prompt: PromptInfo): { card: HTMLElement; detail: HTMLElem
   const deny = element('button', 'Deny');
   deny.type = 'button';
   deny.addEventListener('click', () => decide({ type: 'deny' }));
+  // A large change asks again before approving.
+  const confirmRow = element('div');
+  confirmRow.className = 'controls';
+  confirmRow.hidden = true;
+  let chosen: Approval = {};
+  const approve = (approval: Approval) => {
+    if (!prompt.large) {
+      decide({ type: 'approve', ...approval });
+      return;
+    }
+    chosen = approval;
+    buttons.hidden = unlockRow.hidden = othersLabel.hidden = true;
+    confirmRow.hidden = false;
+  };
+  if (prompt.large) {
+    const back = element('button', 'Back');
+    back.type = 'button';
+    back.addEventListener('click', () => {
+      buttons.hidden = unlockRow.hidden = othersLabel.hidden = false;
+      confirmRow.hidden = true;
+    });
+    const yes = element('button', `Yes, apply all ${prompt.large.operations.toLocaleString()}`);
+    yes.type = 'button';
+    yes.addEventListener('click', () => decide({ type: 'approve', ...chosen, confirmed: true }));
+    confirmRow.append(back, yes);
+  }
+
   const once = element('button', 'Approve once');
   once.type = 'button';
-  once.addEventListener('click', () => decide({ type: 'approve' }));
+  once.addEventListener('click', () => approve({}));
 
   const duration = element('select');
   duration.setAttribute('aria-label', 'Unlock duration');
@@ -177,8 +215,7 @@ function renderPrompt(prompt: PromptInfo): { card: HTMLElement; detail: HTMLElem
   const unlockBtn = element('button', `Approve + unlock ${prompt.capabilities.join(' and ')}`);
   unlockBtn.type = 'button';
   unlockBtn.addEventListener('click', () =>
-    decide({
-      type: 'approve',
+    approve({
       unlock: duration.value as UnlockDuration,
       includeOthers: includeOthers.checked,
     }),
@@ -190,7 +227,13 @@ function renderPrompt(prompt: PromptInfo): { card: HTMLElement; detail: HTMLElem
   const unlockRow = element('div');
   unlockRow.className = 'controls';
   unlockRow.append(duration, unlockBtn);
-  card.append(heading, targets, detail, buttons, unlockRow, othersLabel);
+  card.append(heading, targets);
+  if (prompt.large) {
+    const summary = element('p', describeLarge(prompt.large));
+    summary.className = 'warning';
+    card.append(summary);
+  }
+  card.append(detail, buttons, unlockRow, othersLabel, confirmRow);
   return { card, detail };
 }
 

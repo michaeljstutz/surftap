@@ -4,6 +4,7 @@ import { vi } from 'vite-plus/test';
 import type { TreeNode } from '../bookmarks';
 import type { ToolCall } from '../connection';
 import type { BookmarkWrites } from '../mutations';
+import type { Prompts } from '../prompts';
 import type { Capability, SnapshotData } from '../protocol';
 import { bundledTools, createDispatch } from '../tools';
 
@@ -127,6 +128,7 @@ export function setup({
   readsAllowed = Infinity,
   onSave = (_browser: ReturnType<typeof fakeBrowser>) => {},
   access = async (_capability: Capability, _approved?: boolean) => {},
+  prompts = undefined as Prompts | undefined,
 } = {}) {
   const browser = fakeBrowser(firefox);
   const { writes, getTree } = browser;
@@ -147,11 +149,16 @@ export function setup({
     return { snapshotId: `snap_${saved.length}`, folderCount: 0, bookmarkCount: 0 };
   };
   const requireAccess = vi.fn(access);
-  const dispatch = createDispatch(bundledTools(countedTree, writes), { requireAccess });
+  const dispatch = createDispatch(bundledTools(countedTree, writes), {
+    requireAccess,
+    ...(prompts && { prompts }),
+  });
+  /** Request IDs of calls held for approval. */
+  const pending: string[] = [];
   const call = (tool: string, args: unknown) =>
     dispatch(
       { type: 'call', callId: 7, tool, caller: 'agent', callerId: 'tok_agent', args } as ToolCall,
-      () => {},
+      ({ requestId }) => pending.push(requestId),
       saveSnapshot,
     );
   /** Titles of the children of `id`, in order. */
@@ -160,5 +167,5 @@ export function setup({
       node.id === id ? node : node.children?.map(find).find(Boolean);
     return find((await getTree())[0]!)!.children!.map((child) => child.title);
   };
-  return { call, writes, saved, requireAccess, getTree, titles };
+  return { call, writes, saved, requireAccess, getTree, titles, pending, saveSnapshot };
 }

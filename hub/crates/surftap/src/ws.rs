@@ -220,14 +220,7 @@ async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
                     }
                     Ok(ExtensionMessage::CallPending { call_id, request_id, expires_at }) => {
                         if let Some(waiting) = pending.remove(&call_id) {
-                            let (id, new) = hub.approvals.open(
-                                &instance_id,
-                                &request_id,
-                                &waiting.tool,
-                                &waiting.caller_id,
-                                &expires_at,
-                            );
-                            approving.insert(call_id, id.clone());
+                            let new = hand_over(&hub.approvals, &instance_id, &mut approving, call_id, waiting, &request_id, &expires_at);
                             // Expire the request even if no other approval
                             // comes along to prune it.
                             if new {
@@ -239,7 +232,6 @@ async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
                                     }
                                 });
                             }
-                            let _ = waiting.reply.send(Ok(CallOutcome::Pending(id)));
                         }
                     }
                     Ok(ExtensionMessage::Status { access, pending_approvals }) => {
@@ -266,6 +258,41 @@ struct Waiting {
     tool: String,
     /// The calling token's ID, which owns any approval this call waits for.
     caller_id: String,
+}
+
+/// Tells the caller which approval its call now waits for; true if that
+/// approval is new. A caller that gave up could never collect the answer, so
+/// its call is forgotten, which also refuses the call's snapshot and keeps a
+/// change from running unseen.
+fn hand_over(
+    approvals: &approvals::Approvals,
+    instance_id: &str,
+    approving: &mut HashMap<u32, String>,
+    call_id: u32,
+    waiting: Waiting,
+    request_id: &str,
+    expires_at: &str,
+) -> bool {
+    let (id, new) = approvals.open(
+        instance_id,
+        request_id,
+        &waiting.tool,
+        &waiting.caller_id,
+        expires_at,
+    );
+    if waiting
+        .reply
+        .send(Ok(CallOutcome::Pending(id.clone())))
+        .is_err()
+    {
+        // Another caller may share an approval that was already open.
+        if new {
+            approvals.resolve(&id, Err(CallError::Disconnected));
+        }
+        return false;
+    }
+    approving.insert(call_id, id);
+    new
 }
 
 /// Routes a final answer to its caller, or to the approval it was held for.
@@ -484,6 +511,57 @@ pub(crate) fn decode_fixed<const N: usize>(text: &str) -> Option<[u8; N]> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_caller_that_left_gets_no_approval() {
+        let approvals = approvals::Approvals::default();
+        let mut approving = HashMap::new();
+        let (reply, response) = oneshot::channel();
+        drop(response);
+        let waiting = Waiting {
+            reply,
+            tool: "bookmarks_batch".into(),
+            caller_id: "tok_a".into(),
+        };
+        assert!(!hand_over(
+            &approvals,
+            "tgt_a",
+            &mut approving,
+            1,
+            waiting,
+            "r1",
+            "later"
+        ));
+        assert!(approving.is_empty());
+        // Nothing is left open for the browser's prompt to join.
+        let (_, new) = approvals.open("tgt_a", "r1", "bookmarks_batch", "tok_a", "later");
+        assert!(new);
+
+        // A caller still waiting gets the approval's ID.
+        let (reply, mut response) = oneshot::channel();
+        let waiting = Waiting {
+            reply,
+            tool: "bookmarks_batch".into(),
+            caller_id: "tok_a".into(),
+        };
+        assert!(hand_over(
+            &approvals,
+            "tgt_a",
+            &mut approving,
+            2,
+            waiting,
+            "r2",
+            "later"
+        ));
+        let Ok(Ok(CallOutcome::Pending(id))) = response.try_recv() else {
+            panic!("no approval ID");
+        };
+        assert_eq!(approving.get(&2), Some(&id));
+        assert_eq!(
+            approvals.waiting_tool(&id).as_deref(),
+            Some("bookmarks_batch")
+        );
+    }
 
     #[test]
     fn call_ids_wrap_and_skip_ids_in_use() {

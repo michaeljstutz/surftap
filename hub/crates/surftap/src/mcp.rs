@@ -341,7 +341,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Run up to 200 create, update, move, and delete operations in order, with one approval and one snapshot. Each operation takes the same fields as its single tool plus `op`; a create may declare `ref` (such as `$daily`) and later operations can use it as an `id` or `parentId`, for example to create a folder and fill it. Every operation is checked against the tree as the earlier ones leave it before anything changes, so a batch that cannot run changes nothing. `dryRun: true` returns the planned changes with paths and needs only read access. Otherwise it needs write access for creates, updates, and moves and delete access for deletes, and saves a snapshot first unless it only creates. With `stopOnError` (default true) it stops at the first failure; the result lists each operation's status, the IDs refs were given, and the `snapshotId` to restore from."
+        description = "Run up to 5,000 create, update, move, and delete operations in order, with one approval and one snapshot. Each operation takes the same fields as its single tool plus `op`; a create may declare `ref` (such as `$daily`) and later operations can use it as an `id` or `parentId`, for example to create a folder and fill it. Every operation is checked against the tree as the earlier ones leave it before anything changes, so a batch that cannot run changes nothing. `dryRun: true` returns the planned changes with paths and needs only read access. Otherwise it needs write access for creates, updates, and moves and delete access for deletes, and saves a snapshot first unless it only creates. Unless it is a dry run, a batch of more than 200 operations, or whose deletes remove more than 50 items, always asks the user to approve and confirm it, even in an unlock window. With `stopOnError` (default true) it stops at the first failure; the result lists each operation's status, the IDs refs were given, and the `snapshotId` to restore from; if the nodes would make the result too large, later outcomes leave them out, so read those again."
     )]
     async fn bookmarks_batch(
         &self,
@@ -443,7 +443,7 @@ impl McpServer {
             Waited::Done(result) => result.map_err(|err| call_error(slug, err)),
             Waited::Pending { expires_at } => Err(ErrorData::invalid_request(
                 format!(
-                    "{slug} is waiting for the user to approve this request. Ask them to approve it from the SurfTap icon in that browser's toolbar, then call surftap_await_approval with requestId {id:?}. The request expires at {expires_at}."
+                    "{slug} is waiting for the user to approve this request, or for it to finish running once approved. If the user has not approved it yet, ask them to from the SurfTap icon in that browser's toolbar. Either way, call surftap_await_approval with requestId {id:?} to keep waiting. Unless approved, the request expires at {expires_at}."
                 ),
                 Some(
                     json!({ "code": "approval_pending", "requestId": id, "expiresAt": expires_at }),
