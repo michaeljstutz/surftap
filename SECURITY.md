@@ -38,7 +38,10 @@ Every `/mcp` request needs a named token (`stp_` plus 256 random bits) as a
 bearer credential, including from loopback. The hub keeps only each token's
 SHA-256 hash, in a file only its user can read, and logs calls with the token's
 name. Requests carrying an `Origin` header are refused, which keeps web pages
-out. The extension runs calls only from a fixed table of bundled handlers and
+out. The stdio bridge, `surftap mcp`, takes its token from `SURFTAP_TOKEN` or
+a file named by `--token-file`, never from its command line, where other
+users of the machine could read it, and warns when its hub URL is plain HTTP
+to another host. The extension runs calls only from a fixed table of bundled handlers and
 checks each call's arguments against the protocol schema.
 
 The read tools return bookmark titles, URLs, and paths, so each browser gates

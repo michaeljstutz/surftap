@@ -38,7 +38,8 @@ enum Command {
         #[arg(long, env = "SURFTAP_PUBLIC_URL", value_parser = parse_ws_url)]
         public_url: Option<String>,
     },
-    /// Bridge stdio MCP clients to a running SurfTap hub.
+    /// Bridge a stdio MCP client to a running SurfTap hub. The token comes
+    /// from SURFTAP_TOKEN or --token-file, never the command line.
     Mcp {
         #[arg(
             long,
@@ -46,6 +47,9 @@ enum Command {
             default_value = "http://127.0.0.1:47831"
         )]
         hub: String,
+        /// A file holding the stp_ token; used instead of SURFTAP_TOKEN.
+        #[arg(long)]
+        token_file: Option<PathBuf>,
     },
     /// Pair a browser extension: print a pairing string, then confirm its code.
     Pair {
@@ -216,9 +220,19 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             );
             surftap::serve_with_shutdown(listener, hub, shutdown).await?;
         }
-        Command::Mcp { hub } => {
-            eprintln!("surftap mcp bridge to {hub} is not implemented in the initial scaffold yet");
-            std::process::exit(2);
+        Command::Mcp { hub, token_file } => {
+            let token =
+                surftap::bridge::token(token_file.as_deref(), std::env::var("SURFTAP_TOKEN").ok())?;
+            let (bridge, warning) = surftap::bridge::Bridge::new(&hub, token)?;
+            if let Some(warning) = warning {
+                eprintln!("surftap: {warning}");
+            }
+            bridge
+                .run(
+                    tokio::io::BufReader::new(tokio::io::stdin()),
+                    tokio::io::stdout(),
+                )
+                .await?;
         }
         Command::Pair { admin } => {
             let client = admin.client()?;

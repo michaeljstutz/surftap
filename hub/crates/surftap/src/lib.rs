@@ -15,6 +15,7 @@ use tokio::sync::{mpsc, oneshot};
 
 mod admin;
 mod approvals;
+pub mod bridge;
 pub mod client;
 mod diff;
 mod filter;

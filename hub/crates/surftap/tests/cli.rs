@@ -70,13 +70,6 @@ fn admin_commands_explain_a_missing_data_dir() {
     }
 }
 
-#[test]
-fn unimplemented_commands_exit_2() {
-    let output = Command::new(BIN).arg("mcp").output().expect("spawn");
-    assert_eq!(output.status.code(), Some(2));
-    assert!(output.stdout.is_empty(), "mcp wrote to stdout");
-}
-
 #[cfg(unix)]
 #[test]
 fn serve_logs_to_stderr_and_stops_on_sigterm() {
