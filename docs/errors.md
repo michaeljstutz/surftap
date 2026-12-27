@@ -1,0 +1,56 @@
+# Outcome and error codes
+
+A failed tool call returns an MCP error whose `data.code` says why. The
+browser decides some codes and the hub others. A batch reports per-operation
+failures in its result instead, with the same browser codes.
+
+## From the browser
+
+| Code | Meaning |
+|---|---|
+| `not_offered` | The browser's settings do not offer the capability the call needs. |
+| `paused` | Pause all is on. |
+| `locked` | The capability is set to Only while unlocked, and no unlock window covers it. |
+| `approval_required` | The call needs the user's approval and could not ask for it, for example because the unlock window it was running under closed partway through. |
+| `denied` | The user denied the request. |
+| `expired` | Nobody answered the request within 10 minutes. |
+| `too_many_pending` | The browser already has 5 requests waiting. |
+| `not_found` | No bookmark or folder has that ID or path, or it is in a protected folder. |
+| `ambiguous_path` | The path matches more than one folder; the message lists their IDs. |
+| `read_only` | The item is a top-level folder or in a folder the browser does not let extensions change, such as managed bookmarks, or it is a folder holding a protected folder, which cannot be deleted. |
+| `not_empty` | The folder has children and `recursive` was not set. |
+| `snapshot_failed` | The hub could not save the snapshot taken before a change, so nothing changed. |
+| `conflict` | The bookmarks changed while a change's snapshot was saved, or a batch would now remove more than the user confirmed; nothing changed. Inside a batch's result, a delete whose folder no longer holds what the plan expected; earlier operations may have applied, so check the outcomes before retrying. |
+| `batch_too_large` | The batch has more than 5,000 operations, or its result would hold more than 12 MiB of bookmarks. Split it. |
+| `invalid_args` | The arguments do not match the tool's schema, or the request is invalid for another reason the message gives. |
+| `unknown_tool` | The extension has no handler for the tool, for example because it is older than the hub. |
+| `internal` | The extension failed, for example because a browser API call threw. |
+
+## From the hub
+
+| Code | Meaning |
+|---|---|
+| `approval_pending` | The browser is waiting for the user to approve, or the approved call is still running. Call `surftap_await_approval` with `data.requestId`. |
+| `unknown_request` | `surftap_await_approval` has no such request for this token: it expired, belongs to another token, or the hub restarted. The call may still have run. |
+| `unknown_target` | No paired browser has that `instanceId`. |
+| `target_offline` | The browser is not connected to the hub. |
+| `target_disconnected` | The browser disconnected before answering. |
+| `timeout` | The browser did not answer in time. |
+| `result_too_large` | The browser's answers in progress passed 16 MiB; narrow the request. |
+| `invalid_result` | The browser's answer did not match the tool's result schema. |
+
+Requests to `/mcp` without a valid token get HTTP 401, and requests carrying
+an `Origin` header get HTTP 403, before any tool runs.
+
+## Activity outcomes
+
+[`surftap activity`](./admin.md#activity-history) and the admin UI show one
+outcome per call:
+
+| Outcome | Meaning |
+|---|---|
+| `done` | The browser returned a result. A batch's result can still list failed operations, and a result that does not match its type reaches the agent as `invalid_result`. |
+| `waiting` | The call is waiting for the user's decision. It updates once the browser answers. |
+| `no answer` | A waiting call never got an answer, for example across a hub restart. |
+| `offline`, `timeout`, `disconnected`, `too_large`, `malformed` | The hub-side failures above: `target_offline`, `timeout`, `target_disconnected`, `result_too_large`, and `invalid_result` for an answer that was not valid JSON. |
+| any browser code | The browser refused or failed the call, such as `denied` or `expired`. |

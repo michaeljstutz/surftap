@@ -117,6 +117,15 @@ Tailscale, start the hub with `SURFTAP_PUBLIC_URL` (for example
   logging, and the data dir
 - [Troubleshooting](./docs/troubleshooting.md): common errors and what to do
 
+Reference:
+
+- [MCP tools](./docs/tools.md): each tool's access, arguments, and results
+- [Outcome and error codes](./docs/errors.md): error codes and activity
+  outcomes
+- [CLI](./docs/cli.md): every `surftap` command
+- [Architecture](./docs/architecture.md): how the hub, extension, and
+  protocol fit together
+
 ## Releases
 
 Each release publishes the hub image, hub binaries for Linux and macOS
