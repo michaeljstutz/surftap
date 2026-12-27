@@ -9,6 +9,8 @@
     "dev:firefox": "wxt -b firefox --mv3",
     "build": "wxt build",
     "build:firefox": "wxt build -b firefox --mv3",
+    "zip": "wxt zip",
+    "zip:firefox": "wxt zip -b firefox --mv3",
     "generate": "node scripts/generate-protocol.ts",
     "check": "vp check",
     "test": "vp test run"

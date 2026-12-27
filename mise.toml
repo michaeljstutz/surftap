@@ -80,6 +80,11 @@ description = "Build the Chromium MV3 extension"
 dir = "{{config_root}}/extensions/webext"
 run = "pnpm build"
 
+[tasks."webext:zip"]
+description = "Zip the Chromium and Firefox MV3 builds for a release"
+dir = "{{config_root}}/extensions/webext"
+run = ["pnpm zip", "pnpm zip:firefox"]
+
 [tasks."webext:ci"]
 description = "Run all extension checks"
 run = [
@@ -111,6 +116,55 @@ run = "gitleaks detect --source . --redact --no-banner"
 [tasks.security-scan]
 description = "Scan the filesystem for high-severity vulnerabilities and misconfigurations"
 run = "trivy fs --scanners vuln,misconfig --severity HIGH,CRITICAL --exit-code 1 --skip-dirs hub/target --skip-dirs extensions/webext/node_modules --skip-dirs extensions/webext/.output --skip-dirs extensions/webext/.wxt --skip-dirs .git --skip-dirs .anvilkit --no-progress ."
+
+# Releases (see "Releases" in README.md)
+
+[tasks."release:bump"]
+description = "Set the hub and extension version"
+usage = 'arg "<version>" help="Version such as 1.2.3 (nightlies add a pre-release suffix)"'
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+version="${usage_version?}"
+if ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]]; then
+    echo "version must look like 1.2.3: $version" >&2
+    exit 1
+fi
+files=(hub/Cargo.toml hub/crates/surftap/Cargo.toml extensions/webext/package.json)
+for file in "${files[@]}"; do
+    if [[ -e "$file.bak" ]]; then
+        echo "$file.bak exists; move it away first" >&2
+        exit 1
+    fi
+done
+sed -i.bak -E '/^\[workspace\.package\]/,/^\[/ s/^version = ".*"/version = "'"$version"'"/' hub/Cargo.toml
+sed -i.bak -E 's/^(surftap-protocol = \{ version = )"[^"]*"/\1"'"$version"'"/' hub/crates/surftap/Cargo.toml
+sed -i.bak -E 's/^  "version": ".*",$/  "version": "'"$version"'",/' extensions/webext/package.json
+for file in "${files[@]}"; do rm "$file.bak"; done
+(cd hub && cargo update --workspace --quiet)
+echo "Set version $version"
+'''
+
+[tasks."release:check-version"]
+description = "Check that a release tag matches the hub and extension version"
+usage = 'arg "<tag>" help="Release tag such as v1.2.3"'
+run = '''
+#!/usr/bin/env bash
+set -euo pipefail
+tag="${usage_tag?}"
+version="${tag#v}"
+if [[ "$tag" != v* ]] || ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "release tags must look like v1.2.3: $tag" >&2
+    exit 1
+fi
+hub=$(sed -n -E '/^\[workspace\.package\]/,/^\[/ s/^version = "(.*)"/\1/p' hub/Cargo.toml)
+webext=$(sed -n -E 's/^  "version": "(.*)",$/\1/p' extensions/webext/package.json)
+if [[ "$hub" != "$version" || "$webext" != "$version" ]]; then
+    echo "tag $tag does not match hub $hub and extension $webext; run mise run release:bump $version first" >&2
+    exit 1
+fi
+echo "Tag $tag matches the hub and extension version"
+'''
 
 [tasks."repo:ci"]
 description = "Run repository-wide checks"

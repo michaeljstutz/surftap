@@ -1,0 +1,184 @@
+name: Release
+
+# Pushing a vX.Y.Z tag on a main commit whose versions were set with
+# `mise run release:bump X.Y.Z` publishes the hub image, binaries, and
+# extension zips. See "Releases" in README.md.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  MISE_AUTO_INSTALL: "false"
+
+jobs:
+  verify:
+    name: verify tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Install mise
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01  # v5.6.2
+        with:
+          version: 2026.12.10
+          sha256: 9de5b9bcd0b7e06762581ec0294a6b3bca49da30833a63256287a6ef87572470
+          install: false
+
+      - name: Check the tag
+        id: check
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$GITHUB_REF_NAME does not point at a commit on main"
+            exit 1
+          fi
+          mise run release:check-version "$GITHUB_REF_NAME"
+          echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+  binaries:
+    name: hub ${{ matrix.target }}
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        # mise-action's sha256 is the mise binary's checksum for the runner's
+        # platform; keep each in step with the version used in ci.yml.
+        include:
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+            mise-sha256: 9de5b9bcd0b7e06762581ec0294a6b3bca49da30833a63256287a6ef87572470
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            mise-sha256: c24055395affb92b0382529f5761fe3bb825094b03a5aaca37b91f47d2ba2de5
+          - target: x86_64-apple-darwin
+            runner: macos-latest
+            mise-sha256: 381a5f05f3ad9c93f36a7c89fd9cbfdb30842b9522ac90c9133552afe3b2390b
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+            mise-sha256: 381a5f05f3ad9c93f36a7c89fd9cbfdb30842b9522ac90c9133552afe3b2390b
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install mise
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01  # v5.6.2
+        with:
+          version: 2026.12.10
+          sha256: ${{ matrix.mise-sha256 }}
+          install: true
+          install_args: --locked rust
+          cache: true
+
+      - name: Build
+        working-directory: hub
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          rustup target add "$TARGET"
+          cargo build --release --locked --bin surftap --target "$TARGET"
+
+      - name: Archive
+        env:
+          TARGET: ${{ matrix.target }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          mkdir -p staging dist
+          cp "hub/target/$TARGET/release/surftap" LICENSE README.md staging/
+          tar -C staging -czf "dist/surftap-v$VERSION-$TARGET.tar.gz" surftap LICENSE README.md
+
+      - name: Upload archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-hub-${{ matrix.target }}
+          path: dist/*.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  extension:
+    name: extension zips
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install mise
+        uses: jdx/mise-action@409a78585f16b1cb5a75497118d8054c35839b01  # v5.6.2
+        with:
+          version: 2026.12.10
+          sha256: 9de5b9bcd0b7e06762581ec0294a6b3bca49da30833a63256287a6ef87572470
+          install: true
+          install_args: --locked node pnpm
+          cache: true
+
+      - name: Zip the extension
+        run: |
+          mise run webext:install
+          mise run webext:zip
+
+      - name: Upload zips
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: release-extension
+          path: extensions/webext/.output/*.zip
+          # WXT writes to the hidden .output directory.
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  image:
+    name: image
+    # Publish `latest` only once everything else built.
+    needs: [verify, binaries, extension]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/image.yml
+    with:
+      tags: |
+        v${{ needs.verify.outputs.version }}
+        latest
+
+  publish:
+    name: publish release
+    needs: [binaries, extension, image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download release files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: Create the GitHub release
+        working-directory: dist
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+          gh release create "$TAG" --verify-tag --title "$TAG" --generate-notes -- *
