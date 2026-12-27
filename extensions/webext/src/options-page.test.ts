@@ -255,14 +255,14 @@ describe('settings page', () => {
       hub: {
         hubId: 'h',
         hubPublicKey: 'k',
-        wsUrl: 'ws://127.0.0.1:47831/ws',
+        wsUrl: 'ws://127.0.0.1:8277/ws',
         instanceId: 'i',
         targetKey: 'mac/brave/main',
       },
     });
     const { fire } = await loadPage('options', { tree });
     expect(byId('hub').textContent).toContain('Target: mac/brave/main');
-    expect(byId('hub').textContent).toContain('Hub: ws://127.0.0.1:47831/ws');
+    expect(byId('hub').textContent).toContain('Hub: ws://127.0.0.1:8277/ws');
 
     const other = tree[0]!.children![1]!.children!;
     for (const event of ['onCreated', 'onRemoved', 'onChanged', 'onMoved'] as const) {

@@ -196,6 +196,33 @@ describe('stored state', () => {
     await expect(requireAccess('write', () => NOW, true)).resolves.toBeUndefined();
   });
 
+  it('checks several capabilities against one reading and one clock sample', async () => {
+    await setCapability('write', 'silent');
+    await setCapability('delete', 'always');
+    await unlock('1m', NOW);
+    // The window ends between the two samples a per-capability check took.
+    const samples = [NOW + MINUTE - 1, NOW + MINUTE];
+    let taken = 0;
+    const clock = () => samples[Math.min(taken++, samples.length - 1)]!;
+    await expect(requireAccess(['write', 'delete'], clock)).resolves.toBeUndefined();
+    expect(taken).toBe(1);
+    await expect(requireAccess(['write', 'delete'], () => NOW + MINUTE)).rejects.toMatchObject({
+      code: 'locked',
+    });
+  });
+
+  it('prefers a refusal over asking when several capabilities are checked', async () => {
+    await setCapability('delete', 'not_offered');
+    await expect(requireAccess(['write', 'delete'], () => NOW)).rejects.toMatchObject({
+      code: 'not_offered',
+    });
+    await setCapability('delete', 'prompt');
+    await expect(requireAccess(['write', 'delete'], () => NOW)).rejects.toMatchObject({
+      code: 'approval_required',
+    });
+    await expect(requireAccess(['write', 'delete'], () => NOW, true)).resolves.toBeUndefined();
+  });
+
   it('saves one setting at a time', async () => {
     await setCapability('read', 'always');
     await setCapability('delete', 'not_offered');

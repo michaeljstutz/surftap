@@ -191,22 +191,52 @@ export function checkAccess(
 }
 
 /**
+ * Checks every capability against one state at one time. A refusal other
+ * than `approval_required` wins, so the user is asked only when approving
+ * would let every capability run.
+ */
+export function checkAccessAll(
+  state: AccessState,
+  capabilities: readonly Capability[],
+  now: number,
+  approved = false,
+): void {
+  let ask: AccessDenied | undefined;
+  for (const capability of capabilities) {
+    try {
+      checkAccess(state, capability, now, approved);
+    } catch (error) {
+      if (!(error instanceof AccessDenied) || error.code !== 'approval_required') {
+        throw error;
+      }
+      ask ??= error;
+    }
+  }
+  if (ask) {
+    throw ask;
+  }
+}
+
+/**
  * Reads the stored state and checks it, immediately before a tool runs. A
- * clock earlier than the window's start closes that window for good, so it
- * cannot reopen when the clock catches up.
+ * call that needs several capabilities checks them all against one reading
+ * and one clock sample, so no window can close between them. A clock
+ * earlier than the window's start closes that window for good, so it cannot
+ * reopen when the clock catches up.
  */
 export function requireAccess(
-  capability: Capability,
+  capabilities: Capability | readonly Capability[],
   now = Date.now,
   approved = false,
 ): Promise<void> {
+  const needs = typeof capabilities === 'string' ? [capabilities] : capabilities;
   return serialized(async () => {
     const state = await loadAccess();
     const time = now();
     if (state.unlockStartedAt !== undefined && time < state.unlockStartedAt) {
       await closeWindow();
     }
-    checkAccess(state, capability, time, approved);
+    checkAccessAll(state, needs, time, approved);
   });
 }
 

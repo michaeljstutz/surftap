@@ -1,8 +1,9 @@
 mod common;
 
 use common::{
-    admin_client, admin_request, assert_closed, auth, extension_instance_id, extension_key,
-    handshake_as, hello_as, private_tempdir, spawn_hub, write_paired_state, write_private,
+    admin_client, admin_http, admin_request, assert_closed, auth, extension_instance_id,
+    extension_key, handshake_as, hello_as, private_tempdir, spawn_hub, write_paired_state,
+    write_private,
 };
 use reqwest::Method;
 use surftap::{Hub, HubConfig, TargetSummary};
@@ -10,13 +11,13 @@ use surftap::{Hub, HubConfig, TargetSummary};
 #[tokio::test]
 async fn admin_api_requires_the_admin_key() {
     let hub = spawn_hub(&[]).await;
-    let url = format!("http://{}/admin/api/targets", hub.addr);
-    let http = reqwest::Client::new();
+    let url = "http://localhost/admin/api/targets";
+    let http = admin_http(&hub);
 
-    assert_eq!(http.get(&url).send().await.unwrap().status(), 401);
+    assert_eq!(http.get(url).send().await.unwrap().status(), 401);
     for bad in ["Bearer AAAA", "Bearer not-base64!", "Basic abc"] {
         let response = http
-            .get(&url)
+            .get(url)
             .header("authorization", bad)
             .send()
             .await
@@ -34,7 +35,7 @@ async fn admin_api_refuses_browser_requests() {
         &hub,
         Method::POST,
         "/pairing",
-        &[("origin", "http://localhost:47831")],
+        &[("origin", "http://localhost:8277")],
     )
     .await;
     assert_eq!(response.status(), 403);
@@ -45,31 +46,127 @@ async fn admin_api_refuses_browser_requests() {
 }
 
 #[tokio::test]
-async fn admin_api_applies_the_host_allowlist() {
-    let hub = spawn_hub(&[]).await;
-    let response = admin_request(&hub, Method::GET, "/targets", &[("host", "evil.example")]).await;
-    assert_eq!(response.status(), 403);
-    assert_eq!(response.text().await.unwrap(), "host not allowed");
+async fn admin_api_is_only_on_the_owner_only_socket() {
+    use std::os::unix::fs::PermissionsExt;
+    let hub = spawn_hub(&["hub.example.ts.net"]).await;
+    let key = std::fs::read(hub.data_dir.path().join("admin.key")).unwrap();
+    for host in ["127.0.0.1", "hub.example.ts.net"] {
+        let response = reqwest::Client::new()
+            .get(format!("http://{}/admin/api/targets", hub.addr))
+            .header("host", host)
+            .bearer_auth(data_encoding::BASE64URL_NOPAD.encode(&key))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 404, "{host}");
+    }
+    let socket = hub.data_dir.path().join(surftap::ADMIN_SOCKET_FILE);
+    let mode = std::fs::metadata(&socket).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+    assert_eq!(
+        admin_request(&hub, Method::GET, "/targets", &[])
+            .await
+            .status(),
+        200
+    );
 }
 
 #[tokio::test]
-async fn admin_api_refuses_allowed_non_loopback_hosts() {
-    // A reverse proxy on the hub's machine connects from loopback and passes
-    // on the public hostname, which the allowlist accepts for other routes.
-    let hub = spawn_hub(&["hub.example.ts.net", "127.0.0.2"]).await;
-    let response = admin_request(
-        &hub,
-        Method::GET,
-        "/targets",
-        &[("host", "hub.example.ts.net")],
+async fn a_socket_path_too_long_to_bind_fails_startup_promptly() {
+    let root = private_tempdir();
+    // Unix socket paths are limited to about 104 bytes.
+    let data_dir = root.path().join("d".repeat(120));
+    let hub = std::sync::Arc::new(
+        Hub::load(HubConfig {
+            data_dir: data_dir.clone(),
+            allowed_hosts: vec![],
+            public_url: "ws://127.0.0.1:1/ws".to_owned(),
+        })
+        .unwrap(),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let served = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        surftap::serve_with_shutdown(listener, hub, std::future::pending()),
     )
-    .await;
-    assert_eq!(response.status(), 403);
-    assert_eq!(response.text().await.unwrap(), "admin API is loopback only");
-    for host in ["localhost:47831", "[::1]:47831", "127.0.0.2:47831"] {
-        let ok = admin_request(&hub, Method::GET, "/targets", &[("host", host)]).await;
-        assert_eq!(ok.status(), 200, "{host}");
+    .await
+    .expect("startup did not fail promptly");
+    let err = served.unwrap_err().to_string();
+    assert!(err.contains("cannot create the admin socket"), "{err}");
+}
+
+#[tokio::test]
+async fn cli_refuses_a_socket_other_users_can_reach() {
+    use std::os::unix::fs::PermissionsExt;
+    let hub = spawn_hub(&[]).await;
+    let socket = hub.data_dir.path().join(surftap::ADMIN_SOCKET_FILE);
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o666)).unwrap();
+    let err = surftap::client::AdminClient::from_data_dir(hub.data_dir.path())
+        .err()
+        .expect("socket accepted");
+    assert!(err.to_string().contains("other users"), "{err}");
+}
+
+#[tokio::test]
+async fn a_restarted_hub_replaces_the_socket_left_behind() {
+    let data_dir = private_tempdir();
+    let serve = || async {
+        let hub = std::sync::Arc::new(
+            Hub::load(HubConfig {
+                data_dir: data_dir.path().to_owned(),
+                allowed_hosts: vec![],
+                public_url: "ws://127.0.0.1:1/ws".to_owned(),
+            })
+            .unwrap(),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let task = tokio::spawn(surftap::serve_with_shutdown(listener, hub, async {
+            let _ = stopped.await;
+        }));
+        (stop, task)
+    };
+    // A socket from a hub that did not shut down cleanly.
+    drop(std::os::unix::net::UnixListener::bind(
+        data_dir.path().join(surftap::ADMIN_SOCKET_FILE),
+    ));
+    let (stop, task) = serve().await;
+    // Until the hub binds, the client finds the old socket or none.
+    for attempt in 0.. {
+        let client = surftap::client::AdminClient::from_data_dir(data_dir.path());
+        if let Ok(client) = client
+            && surftap::client::list_targets(&client, &mut Vec::new())
+                .await
+                .is_ok()
+        {
+            break;
+        }
+        assert!(attempt < 500, "the hub never answered on its socket");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
+    stop.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    assert!(
+        !data_dir.path().join(surftap::ADMIN_SOCKET_FILE).exists(),
+        "a clean shutdown removes the socket"
+    );
+
+    // A file that replaced the socket while the hub ran survives shutdown.
+    let (stop, mut task) = serve().await;
+    common::wait_for_admin_socket(data_dir.path(), &mut task).await;
+    let socket = data_dir.path().join(surftap::ADMIN_SOCKET_FILE);
+    std::fs::remove_file(&socket).unwrap();
+    write_private(&socket, b"kept");
+    stop.send(()).unwrap();
+    task.await.unwrap().unwrap();
+    assert_eq!(std::fs::read(&socket).unwrap(), b"kept");
+    std::fs::remove_file(&socket).unwrap();
+
+    // Anything else at the socket's path is left alone.
+    write_private(&data_dir.path().join(surftap::ADMIN_SOCKET_FILE), b"");
+    let (_stop, task) = serve().await;
+    let err = task.await.unwrap().unwrap_err();
+    assert!(err.to_string().contains("not a socket"), "{err}");
 }
 
 #[tokio::test]
@@ -353,10 +450,9 @@ async fn cli_escapes_a_bad_instance_id() {
 async fn target_updates_refuse_unknown_fields() {
     let hub = spawn_hub(&[]).await;
     let key = std::fs::read(hub.data_dir.path().join("admin.key")).unwrap();
-    let response = reqwest::Client::new()
+    let response = admin_http(&hub)
         .patch(format!(
-            "http://{}/admin/api/targets/{}",
-            hub.addr,
+            "http://localhost/admin/api/targets/{}",
             extension_instance_id()
         ))
         .bearer_auth(data_encoding::BASE64URL_NOPAD.encode(&key))
@@ -390,15 +486,13 @@ async fn cli_escapes_what_the_activity_record_holds() {
         .unwrap(),
     );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(surftap::serve_with_shutdown(
+    let mut task = tokio::spawn(surftap::serve_with_shutdown(
         listener,
         hub,
         std::future::pending(),
     ));
-    let client =
-        surftap::client::AdminClient::from_data_dir(&format!("http://{addr}"), data_dir.path())
-            .unwrap();
+    common::wait_for_admin_socket(data_dir.path(), &mut task).await;
+    let client = surftap::client::AdminClient::from_data_dir(data_dir.path()).unwrap();
     let mut out = Vec::new();
     surftap::client::list_activity(&client, 10, &mut out)
         .await
@@ -411,36 +505,29 @@ async fn cli_escapes_what_the_activity_record_holds() {
 #[tokio::test]
 async fn cli_reports_an_unreachable_hub() {
     let hub = spawn_hub(&[]).await;
-    let client =
-        surftap::client::AdminClient::from_data_dir("http://127.0.0.1:9", hub.data_dir.path())
-            .unwrap();
+    let stopped = common::private_tempdir();
+    let key = std::fs::read(hub.data_dir.path().join("admin.key")).unwrap();
+    write_private(&stopped.path().join("admin.key"), &key);
+    let err = surftap::client::AdminClient::from_data_dir(stopped.path())
+        .err()
+        .expect("no socket");
+    assert!(err.to_string().contains("is the hub running"), "{err}");
+
+    // A socket left by a hub that stopped without cleaning up.
+    let socket = stopped.path().join(surftap::ADMIN_SOCKET_FILE);
+    drop(std::os::unix::net::UnixListener::bind(&socket));
+    std::fs::set_permissions(&socket, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    let client = surftap::client::AdminClient::from_data_dir(stopped.path()).unwrap();
     let err = surftap::client::list_targets(&client, &mut Vec::new())
         .await
         .unwrap_err();
     assert!(err.to_string().contains("cannot reach the hub"), "{err}");
 
     let empty = common::private_tempdir();
-    let err = surftap::client::AdminClient::from_data_dir("http://127.0.0.1:9", empty.path())
+    let err = surftap::client::AdminClient::from_data_dir(empty.path())
         .err()
         .expect("no admin key");
     assert!(err.to_string().contains("admin key"), "{err}");
-}
-
-#[tokio::test]
-async fn cli_only_talks_to_a_loopback_hub() {
-    let hub = spawn_hub(&[]).await;
-    for url in [
-        "http://192.0.2.1:47831",
-        "https://127.0.0.1:47831",
-        "http://example.com",
-    ] {
-        let err = surftap::client::AdminClient::from_data_dir(url, hub.data_dir.path())
-            .err()
-            .unwrap_or_else(|| panic!("{url} accepted"));
-        assert!(err.to_string().contains("loopback"), "{url}: {err}");
-    }
-    surftap::client::AdminClient::from_data_dir("http://localhost:47831", hub.data_dir.path())
-        .unwrap();
 }
 
 #[tokio::test]

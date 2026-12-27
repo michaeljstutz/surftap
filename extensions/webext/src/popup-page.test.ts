@@ -9,7 +9,7 @@ vi.mock('wxt/browser', () => ({ browser: fakeBrowser }));
 const hub = {
   hubId: 'h',
   hubPublicKey: 'k',
-  wsUrl: 'ws://127.0.0.1:47831/ws',
+  wsUrl: 'ws://127.0.0.1:8277/ws',
   instanceId: 'i',
   targetKey: 'mac/brave/main',
 };
@@ -56,9 +56,9 @@ describe('popup', () => {
     expect(byId('status').textContent).toBe('Not paired');
 
     const pairing = byId<HTMLTextAreaElement>('pairing-string');
-    change(pairing as unknown as HTMLInputElement, 'ws://192.168.1.5:47831/ws#code');
+    change(pairing as unknown as HTMLInputElement, 'ws://192.168.1.5:8277/ws#code');
     expect(byId('insecure').hidden).toBe(false);
-    change(pairing as unknown as HTMLInputElement, ' ws://127.0.0.1:47831/ws#code ');
+    change(pairing as unknown as HTMLInputElement, ' ws://127.0.0.1:8277/ws#code ');
     expect(byId('insecure').hidden).toBe(true);
 
     change(byId<HTMLInputElement>('machine'), 'a/b');
@@ -73,7 +73,7 @@ describe('popup', () => {
       {
         type: 'pair',
         request: {
-          pairingString: 'ws://127.0.0.1:47831/ws#code',
+          pairingString: 'ws://127.0.0.1:8277/ws#code',
           machine: 'mac',
           profile: 'main',
           alias: undefined,
@@ -118,7 +118,7 @@ describe('popup', () => {
     const { sent, confirm } = await loadPage('popup');
     expect(visible()).toEqual(['paired-view']);
     expect(byId('target').textContent).toBe('mac/brave/main');
-    expect(byId('hub-url').textContent).toBe('ws://127.0.0.1:47831/ws');
+    expect(byId('hub-url').textContent).toBe('ws://127.0.0.1:8277/ws');
     expect(byId('access').textContent).toBe(
       'Locked. Agents ask you first for: write. Only while unlocked: delete. Always allowed: read.',
     );
@@ -200,6 +200,70 @@ describe('popup', () => {
         decision: { type: 'approve', unlock: '10m', includeOthers: true },
       },
     ]);
+  });
+
+  it('lists every operation of a batch, folding away all but the first ten', async () => {
+    await fakeBrowser.storage.local.set({ hub });
+    const operations = Array.from({ length: 12 }, (_, i) => ({
+      op: 'update',
+      fields: [
+        { key: 'id', value: String(i) },
+        { key: 'title', value: `T${i}` },
+      ],
+    }));
+    const text = (i: number) => `updateid: ${i}title: T${i}`;
+    await fakeBrowser.storage.session.set({
+      prompts: [
+        prompt({
+          tool: 'bookmarks_batch',
+          capabilities: ['write'],
+          targets: ['12 operations: 12 update'],
+          operations,
+        }),
+      ],
+    });
+    await loadPage('popup');
+    const card = byId('prompts').querySelector('section')!;
+    expect(card.textContent).toContain('12 operations: 12 update');
+    const [shown, folded] = [...card.querySelectorAll('ol')];
+    expect([...shown!.querySelectorAll('li')].map((li) => li.textContent)).toEqual(
+      operations.slice(0, 10).map((_, i) => text(i)),
+    );
+    expect(card.querySelector('details summary')!.textContent).toBe(
+      'Show all 12 operations (2 more)',
+    );
+    expect(folded!.start).toBe(11);
+    expect([...folded!.querySelectorAll('li')].map((li) => li.textContent)).toEqual([
+      text(10),
+      text(11),
+    ]);
+  });
+
+  it('shows each batch value in full, with the site of a URL beside it', async () => {
+    await fakeBrowser.storage.local.set({ hub });
+    const url = `https://docs.rs/${'x'.repeat(300)}?to=b`;
+    await fakeBrowser.storage.session.set({
+      prompts: [
+        prompt({
+          tool: 'bookmarks_batch',
+          capabilities: ['write'],
+          targets: ['1 operation: 1 update'],
+          operations: [
+            {
+              op: 'update',
+              fields: [
+                { key: 'id', value: '7' },
+                { key: 'url', value: url, site: 'https://docs.rs' },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    await loadPage('popup');
+    const item = byId('prompts').querySelector('ol li')!;
+    expect([...item.querySelectorAll('code')].map((code) => code.textContent)).toEqual(['7', url]);
+    expect(item.querySelector('.site')!.textContent).toBe(' (site https://docs.rs)');
   });
 
   it('asks again before approving a large change', async () => {

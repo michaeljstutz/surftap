@@ -24,7 +24,7 @@ use crate::{Hub, PairedExtension, Presence, UpdateError, filter};
 /// How long a `surftap admin` link can be redeemed.
 pub const LOGIN_LINK_TTL: Duration = Duration::from_secs(120);
 /// How long a signed-in browser session lasts.
-pub const SESSION_TTL: Duration = Duration::from_secs(24 * 60 * 60);
+pub const SESSION_TTL: Duration = Duration::from_secs(8 * 60 * 60);
 const LOGIN_FAILURE_LIMIT: usize = 10;
 const LOGIN_FAILURE_WINDOW: Duration = Duration::from_secs(60);
 const COOKIE: &str = "surftap_admin";
@@ -36,7 +36,8 @@ type Token = [u8; 32];
 #[derive(Default)]
 pub(crate) struct Sessions {
     login_links: HashMap<Token, Instant>,
-    sessions: HashMap<Token, Instant>,
+    /// Each session's expiry and the `Host` it signed in at.
+    sessions: HashMap<Token, (Instant, String)>,
     /// Times of failed sign-ins within the last `LOGIN_FAILURE_WINDOW`.
     failures: VecDeque<Instant>,
 }
@@ -99,7 +100,7 @@ impl Hub {
 
     /// Consumes a login link and opens a session. Failures are limited per
     /// rolling minute across all clients; the links are 256-bit random.
-    fn redeem_login_link(&self, presented: &str) -> Result<Token, LoginError> {
+    fn redeem_login_link(&self, presented: &str, host: String) -> Result<Token, LoginError> {
         let now = Instant::now();
         let mut sessions = self.sessions.lock().unwrap();
         while sessions
@@ -120,16 +121,17 @@ impl Hub {
             return Err(LoginError::Invalid);
         }
         let session = random_token();
-        sessions.sessions.retain(|_, expires| *expires > now);
-        sessions.sessions.insert(session, now + SESSION_TTL);
+        sessions.sessions.retain(|_, (expires, _)| *expires > now);
+        sessions.sessions.insert(session, (now + SESSION_TTL, host));
         Ok(session)
     }
 
-    fn session_valid(&self, token: &Token) -> bool {
+    /// Whether `token` is a live session used at the `Host` it signed in at.
+    fn session_valid(&self, token: &Token, host: &str) -> bool {
         let now = Instant::now();
         let mut sessions = self.sessions.lock().unwrap();
         match sessions.sessions.get(token) {
-            Some(expires) if *expires > now => true,
+            Some((expires, signed_in_at)) if *expires > now => signed_in_at == host,
             Some(_) => {
                 sessions.sessions.remove(token);
                 false
@@ -189,19 +191,23 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
         )
         .route("/admin/snapshots/{id}/restore", post(snapshots::plan))
         .route("/admin/restores/{plan_id}", post(snapshots::apply))
-        .route_layer(middleware::from_fn_with_state(hub, require_session));
+        .route_layer(middleware::from_fn_with_state(hub.clone(), require_session));
     Router::new()
         .route("/admin/login", get(login_page).post(login))
         .route("/admin/static/admin.js", get(script))
         .route("/admin/static/admin.css", get(stylesheet))
         .merge(signed_in)
-        .route_layer(middleware::from_fn(browser_checks))
+        .route_layer(middleware::from_fn_with_state(hub, browser_checks))
 }
 
 /// Refuses cross-origin writes and sets restrictive response headers.
-async fn browser_checks(request: Request, next: Next) -> Response {
+async fn browser_checks(State(hub): State<Arc<Hub>>, request: Request, next: Next) -> Response {
     let write = !matches!(*request.method(), Method::GET | Method::HEAD);
-    let mut response = if write && !same_origin(request.headers()) {
+    let public = hub
+        .public_tls
+        .then(|| public_authority(&hub.public_url))
+        .flatten();
+    let mut response = if write && !same_origin(request.headers(), public.as_deref()) {
         (StatusCode::FORBIDDEN, "cross-origin request refused").into_response()
     } else {
         next.run(request).await
@@ -228,8 +234,20 @@ async fn browser_checks(request: Request, next: Next) -> Response {
     response
 }
 
-/// Browsers send `Origin` on every non-GET request; it must name this host.
-fn same_origin(headers: &HeaderMap) -> bool {
+/// The `host[:port]` of the `https` admin URL for `public_url`.
+fn public_authority(public_url: &str) -> Option<String> {
+    let url = admin_url(public_url, "/")?;
+    let host = url.host_str()?;
+    Some(match url.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    })
+}
+
+/// Browsers send `Origin` on every non-GET request; it must be this page's
+/// origin: `https` at `tls_authority`, the TLS public URL's host, and `http`
+/// anywhere else, as the hub serves plain HTTP.
+fn same_origin(headers: &HeaderMap, tls_authority: Option<&str>) -> bool {
     let (Some(origin), Some(host)) = (headers.get(header::ORIGIN), headers.get(header::HOST))
     else {
         return false;
@@ -237,10 +255,15 @@ fn same_origin(headers: &HeaderMap) -> bool {
     let (Ok(origin), Ok(host)) = (origin.to_str(), host.to_str()) else {
         return false;
     };
+    let scheme = if tls_authority.is_some_and(|tls| tls.eq_ignore_ascii_case(host)) {
+        "https://"
+    } else {
+        "http://"
+    };
     origin
-        .strip_prefix("https://")
-        .or_else(|| origin.strip_prefix("http://"))
-        .is_some_and(|authority| authority.eq_ignore_ascii_case(host))
+        .get(..scheme.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(scheme))
+        && origin[scheme.len()..].eq_ignore_ascii_case(host)
 }
 
 async fn require_session(
@@ -248,8 +271,9 @@ async fn require_session(
     mut request: Request,
     next: Next,
 ) -> Response {
+    let host = host_header(request.headers());
     match cookie_token(request.headers()) {
-        Some(token) if hub.session_valid(&token) => {
+        Some(token) if hub.session_valid(&token, &host) => {
             request.extensions_mut().insert(Session(token));
             next.run(request).await
         }
@@ -259,6 +283,16 @@ async fn require_session(
             "<p>Not signed in. On the hub host, run <code>surftap admin</code> and open the link it prints.</p>",
         ),
     }
+}
+
+/// The full `Host`, port included, lowercased; cookies are shared across
+/// ports, so sessions are bound to this.
+fn host_header(headers: &HeaderMap) -> String {
+    headers
+        .get(header::HOST)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_ascii_lowercase()
 }
 
 fn cookie_token(headers: &HeaderMap) -> Option<Token> {
@@ -285,8 +319,13 @@ struct LoginForm {
     token: String,
 }
 
-async fn login(State(hub): State<Arc<Hub>>, Form(form): Form<LoginForm>) -> Response {
-    match hub.redeem_login_link(&form.token) {
+async fn login(
+    State(hub): State<Arc<Hub>>,
+    headers: HeaderMap,
+    Form(form): Form<LoginForm>,
+) -> Response {
+    let host = host_header(&headers);
+    match hub.redeem_login_link(&form.token, host) {
         Ok(session) => (
             StatusCode::NO_CONTENT,
             [(header::SET_COOKIE, hub.session_cookie(Some(&session)))],
@@ -776,35 +815,75 @@ mod tests {
             "https://hub.example.ts.net/admin/login"
         );
         assert_eq!(
-            admin_url("ws://127.0.0.1:47831/ws?x=1", "/admin")
+            admin_url("ws://127.0.0.1:8277/ws?x=1", "/admin")
                 .unwrap()
                 .as_str(),
-            "http://127.0.0.1:47831/admin"
+            "http://127.0.0.1:8277/admin"
         );
         assert!(admin_url("http://127.0.0.1/ws", "/admin").is_none());
         assert!(admin_url("not a url", "/admin").is_none());
     }
 
     #[test]
-    fn same_origin_compares_scheme_less_authority_with_host() {
+    fn same_origin_compares_the_full_origin_with_host() {
         let headers = |origin: &str, host: &str| {
             let mut map = HeaderMap::new();
             map.insert(header::ORIGIN, HeaderValue::from_str(origin).unwrap());
             map.insert(header::HOST, HeaderValue::from_str(host).unwrap());
             map
         };
-        assert!(same_origin(&headers(
-            "http://127.0.0.1:47831",
-            "127.0.0.1:47831"
-        )));
-        assert!(same_origin(&headers("https://Hub.example", "hub.example")));
-        assert!(!same_origin(&headers("http://evil.example", "hub.example")));
-        assert!(!same_origin(&headers("null", "hub.example")));
-        assert!(!same_origin(&headers(
-            "http://hub.example:1",
-            "hub.example"
-        )));
-        assert!(!same_origin(&HeaderMap::new()));
+        let tls = Some("hub.example");
+        assert!(same_origin(
+            &headers("http://127.0.0.1:8277", "127.0.0.1:8277"),
+            None
+        ));
+        assert!(same_origin(
+            &headers("http://127.0.0.1:8277", "127.0.0.1:8277"),
+            tls
+        ));
+        assert!(same_origin(
+            &headers("HTTPS://Hub.example", "hub.example"),
+            tls
+        ));
+        // The wrong scheme either way.
+        assert!(!same_origin(
+            &headers("http://hub.example", "hub.example"),
+            tls
+        ));
+        assert!(!same_origin(
+            &headers("https://hub.example", "hub.example"),
+            None
+        ));
+        assert!(!same_origin(
+            &headers("https://127.0.0.1:8277", "127.0.0.1:8277"),
+            tls
+        ));
+        assert!(!same_origin(
+            &headers("http://evil.example", "hub.example"),
+            None
+        ));
+        assert!(!same_origin(&headers("null", "hub.example"), None));
+        assert!(!same_origin(
+            &headers("http://hub.example:1", "hub.example"),
+            None
+        ));
+        assert!(!same_origin(&HeaderMap::new(), None));
+    }
+
+    #[test]
+    fn public_authority_keeps_only_non_default_ports() {
+        assert_eq!(
+            public_authority("wss://Hub.example/ws").as_deref(),
+            Some("hub.example")
+        );
+        assert_eq!(
+            public_authority("wss://hub.example:443/ws").as_deref(),
+            Some("hub.example")
+        );
+        assert_eq!(
+            public_authority("wss://hub.example:8443/ws").as_deref(),
+            Some("hub.example:8443")
+        );
     }
 
     #[test]

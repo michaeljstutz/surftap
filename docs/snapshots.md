@@ -18,6 +18,14 @@ surftap snapshots restore <snapshotId> [--yes]
 The [admin UI](./admin.md) also lets you browse, export, compare, and
 restore snapshots.
 
+A snapshot holds at most 16 MiB of JSON, on the order of 60,000 bookmarks
+with typical titles, URLs, and folder paths. In a browser with more, the
+snapshot taken before a change fails with `snapshot_failed` ("the snapshot
+is larger than this connection may send"), so updates, moves, deletes, and
+batches that do more than create change nothing; creates and reads still
+work. Remove bookmarks in the browser itself, or hide or protect large
+folders in the extension's options, to get back under the limit.
+
 ## Export and diff
 
 `export` writes the HTML bookmark file every major browser imports

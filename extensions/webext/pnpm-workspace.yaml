@@ -1,3 +1,7 @@
 allowBuilds:
   esbuild: true
   spawn-sync: false
+overrides:
+  # wxt -> linkedom -> htmlparser2@10 pins domutils 3, which has advisories
+  # fixed in 4.1.0; the build only parses its own HTML entrypoints.
+  'htmlparser2@10>domutils': ^4.1.2

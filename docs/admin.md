@@ -15,7 +15,13 @@ surftap admin logout-all   # signs out every browser session
 
 The link points at the host and scheme from `SURFTAP_PUBLIC_URL` (`wss://`
 becomes `https://`), so set it before signing in from another machine.
-Sessions last 24 hours and end when the hub restarts.
+Sessions last 8 hours, end when the hub restarts, and work only at the
+host and port they signed in at.
+
+Browsers share cookies across ports, so another web service on the hub's
+host name receives the session cookie when you visit it. Sign in only from
+a browser that does not visit untrusted local web services, and run
+`surftap admin logout-all` if one may have seen the cookie.
 
 ## Activity history
 

@@ -154,7 +154,7 @@ async fn operator_approval_pairs_and_persists_the_extension() {
     let (result, output, mut socket, code) = cli_pair(&hub, &ext, "y\n").await;
 
     assert_eq!(result, Ok(ext.slug()));
-    assert!(output.contains("ws://127.0.0.1:47831/ws#"), "{output}");
+    assert!(output.contains("ws://127.0.0.1:8277/ws#"), "{output}");
     assert!(
         output.contains(&format!("Confirmation code: {code}")),
         "{output}"

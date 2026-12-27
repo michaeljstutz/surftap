@@ -83,10 +83,10 @@ mod tests {
     #[test]
     fn host_name_strips_port_and_lowercases() {
         let cases = [
-            ("localhost:47831", Some("localhost")),
+            ("localhost:8277", Some("localhost")),
             ("LocalHost", Some("localhost")),
             ("127.0.0.1:1", Some("127.0.0.1")),
-            ("[::1]:47831", Some("[::1]")),
+            ("[::1]:8277", Some("[::1]")),
             ("[::1]", Some("[::1]")),
             ("hub.example.ts.net", Some("hub.example.ts.net")),
             (":80", None),

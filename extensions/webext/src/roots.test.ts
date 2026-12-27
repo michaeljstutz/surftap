@@ -125,7 +125,7 @@ describe('describeRoots', () => {
     expect(warnings).toEqual(
       expect.arrayContaining([
         'root "Bar" (1) is overridden: read-only',
-        'root "Other" (2) is overridden: hidden',
+        'root (2) is overridden: hidden',
         'root "Vendor" (7) is overridden: role bar',
       ]),
     );

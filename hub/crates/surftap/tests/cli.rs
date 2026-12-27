@@ -19,7 +19,7 @@ fn serve_help_lists_bind_env() {
     assert!(output.status.success(), "exit: {:?}", output.status);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("SURFTAP_BIND"), "{stdout}");
-    assert!(stdout.contains("127.0.0.1:47831"), "{stdout}");
+    assert!(stdout.contains("127.0.0.1:8277"), "{stdout}");
 }
 
 #[test]
@@ -108,6 +108,27 @@ fn serve_logs_to_stderr_and_stops_on_sigterm() {
         panic!("no listening log line on stderr");
     }
 
+    // Admin commands reach the hub through its data dir's socket.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let output = Command::new(BIN)
+            .arg("targets")
+            .env("SURFTAP_DATA_DIR", &data_dir)
+            .output()
+            .expect("spawn targets");
+        if output.status.success() {
+            break;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            panic!(
+                "targets failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
     let sent = Command::new("kill")
         .args(["-TERM", &child.id().to_string()])
         .status()
@@ -129,6 +150,10 @@ fn serve_logs_to_stderr_and_stops_on_sigterm() {
     assert!(
         data_dir.join("hub.key").is_file(),
         "serve did not create hub.key"
+    );
+    assert!(
+        !data_dir.join(surftap::ADMIN_SOCKET_FILE).exists(),
+        "serve left its admin socket behind"
     );
 
     let mut stdout = String::new();

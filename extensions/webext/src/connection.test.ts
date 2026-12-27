@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vite-plus/test';
 import {
   Connection,
+  MAX_RUNNING_CALLS,
   PART_UNITS,
   splitReply,
   type ConnectionStatus,
@@ -35,7 +36,14 @@ async function rawPublic(keys: CryptoKeyPair): Promise<Bytes> {
   return new Uint8Array(await crypto.subtle.exportKey('raw', keys.publicKey));
 }
 
-type Behavior = 'ok' | 'bad_signature' | 'other_hub' | 'repair_needed' | 'no_pong' | 'reject_auth';
+type Behavior =
+  | 'ok'
+  | 'bad_signature'
+  | 'other_hub'
+  | 'repair_needed'
+  | 'early_refusal'
+  | 'no_pong'
+  | 'reject_auth';
 
 /** A hub that answers each connection according to the next behavior. */
 async function fakeHub(behaviors: Behavior[]) {
@@ -45,7 +53,7 @@ async function fakeHub(behaviors: Behavior[]) {
   const pinned: PinnedHub = {
     hubId: await hubId(hubPublicKey),
     hubPublicKey: base64UrlEncode(hubPublicKey),
-    wsUrl: 'ws://127.0.0.1:47831/ws',
+    wsUrl: 'ws://127.0.0.1:8277/ws',
     instanceId: await instanceId(await rawPublic(extKeys)),
     targetKey: 'laptop/chrome/work',
   };
@@ -60,7 +68,8 @@ async function fakeHub(behaviors: Behavior[]) {
     channel.onSend = (message: ExtensionMessage) => {
       void (async () => {
         if (message.type === 'hello') {
-          if (behavior === 'repair_needed') {
+          // Anything on the port can refuse before proving itself.
+          if (behavior === 'early_refusal') {
             channel.push({ type: 'error', code: 'repair_needed', message: 'unknown instance' });
             return;
           }
@@ -91,7 +100,9 @@ async function fakeHub(behaviors: Behavior[]) {
           channel.push(
             behavior === 'reject_auth'
               ? { type: 'error', code: 'auth_failed', message: 'signature verification failed' }
-              : { type: 'ready', targetKey: pinned.targetKey },
+              : behavior === 'repair_needed'
+                ? { type: 'error', code: 'repair_needed', message: 'unknown instance' }
+                : { type: 'ready', targetKey: pinned.targetKey },
           );
         } else if (message.type === 'ping' && behavior !== 'no_pong') {
           channel.push({ type: 'pong' });
@@ -160,6 +171,20 @@ describe('Connection', () => {
     // Neither impostor got a signature from this browser.
     expect(hub.channels[0]!.sent.map((m) => m.type)).toEqual(['hello']);
     expect(hub.channels[1]!.sent.map((m) => m.type)).toEqual(['hello']);
+  });
+
+  it('keeps retrying after a refusal that came before the hub proved itself', async () => {
+    const hub = await fakeHub(['early_refusal', 'ok']);
+    const { connection, statuses } = start(hub);
+    await until(() => statuses.some((s) => s.state === 'connected'));
+    connection.stop();
+    expect(statuses).toContainEqual(
+      expect.objectContaining({
+        state: 'offline',
+        reason: 'refused before the hub proved itself (unknown instance)',
+      }),
+    );
+    expect(states(statuses)).not.toContain('repair_needed');
   });
 
   it('stops for good when the hub says to pair again', async () => {
@@ -245,6 +270,54 @@ describe('Connection', () => {
     release();
     await until(() => channel.sent.some((m) => m.type === 'call_result' && m.callId === 1));
     expect(channel.closed).toBe(false);
+    connection.stop();
+  });
+
+  it('refuses calls past its limit while the earlier ones still run', async () => {
+    const hub = await fakeHub(['ok']);
+    let release!: () => void;
+    const slow = new Promise<void>((resolve) => (release = resolve));
+    const connection = new Connection({
+      connect: hub.connect,
+      hub: hub.pinned,
+      keyPair: hub.extKeys,
+      meta: async () => META,
+      dispatch: async (call) => {
+        await slow;
+        return { type: 'call_result', callId: call.callId, result: {} };
+      },
+      onStatus: () => {},
+      pingIntervalMs: 10,
+      pongTimeoutMs: 50,
+    });
+    connection.ensure();
+    await until(() => hub.channels[0]?.sent.some((m) => m.type === 'auth') ?? false);
+    const channel = hub.channels[0]!;
+    const call = (callId: number) =>
+      channel.push({
+        type: 'call',
+        callId,
+        tool: 't',
+        caller: 'agent',
+        callerId: 'tok_a',
+        args: {},
+      });
+    for (let id = 1; id <= MAX_RUNNING_CALLS + 1; id++) {
+      call(id);
+    }
+    const extra = MAX_RUNNING_CALLS + 1;
+    await until(() => channel.sent.some((m) => m.type === 'call_error' && m.callId === extra));
+    expect(channel.sent.find((m) => m.type === 'call_error')).toMatchObject({
+      callId: extra,
+      code: 'too_many_pending',
+    });
+    release();
+    await until(
+      () => channel.sent.filter((m) => m.type === 'call_result').length === MAX_RUNNING_CALLS,
+    );
+    // Finished calls free their places.
+    call(extra + 1);
+    await until(() => channel.sent.some((m) => m.type === 'call_result' && m.callId === extra + 1));
     connection.stop();
   });
 

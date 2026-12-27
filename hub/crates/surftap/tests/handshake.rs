@@ -3,8 +3,8 @@ mod common;
 use std::time::Duration;
 
 use common::{
-    Socket, TestHub, assert_closed, connect, connect_with, expect_error, extension_instance_id,
-    extension_key, next_frame, recv, send, spawn_hub,
+    Socket, TestHub, assert_closed, auth as auth_as, connect, connect_with, expect_error,
+    extension_instance_id, extension_key, hello_as, next_frame, recv, send, spawn_hub,
 };
 use data_encoding::BASE64URL_NOPAD;
 use ed25519_dalek::{Signature, Signer};
@@ -136,19 +136,29 @@ async fn rejects_unsupported_protocol_version() {
 }
 
 #[tokio::test]
-async fn rejects_unknown_instance() {
+async fn rejects_unknown_instance_only_after_proving_itself() {
+    // An impostor on the port could send `repair_needed` too, so the hub signs
+    // `hello_ack` first and refuses an instance it does not know only after
+    // `auth`, when the extension knows it is talking to its hub.
     let hub = spawn_hub(&[]).await;
-    let mut socket = connect(&hub).await;
-    send(
-        &mut socket,
-        hello(
-            "tgt_aaaaaaaaaaaaaaaa",
-            2,
-            &BASE64URL_NOPAD.encode(&EXT_NONCE),
-        ),
-    )
-    .await;
-    expect_error(&mut socket, "repair_needed").await;
+    let stranger = ed25519_dalek::SigningKey::from_bytes(&[42u8; 32]);
+    let (mut socket, ack) = hello_as(&hub, &stranger).await;
+    assert_eq!(ack["type"], "hello_ack", "{ack}");
+    let instance_id = surftap_protocol::instance_id(&stranger.verifying_key().to_bytes());
+    let hub_nonce = decode(&ack["hubNonce"]);
+    let hub_sig = Signature::from_bytes(&decode(&ack["hubSig"]).try_into().unwrap());
+    hub.hub
+        .identity
+        .key
+        .verifying_key()
+        .verify_strict(
+            &hub_transcript(&[3; 32], &hub_nonce, &instance_id),
+            &hub_sig,
+        )
+        .expect("hello_ack is signed by the hub");
+    let refused = auth_as(&mut socket, &stranger, &ack).await;
+    assert_eq!(refused["type"], "error", "{refused}");
+    assert_eq!(refused["code"], "repair_needed");
 }
 
 #[tokio::test]
@@ -293,7 +303,7 @@ async fn host_allowlist_guards_the_websocket() {
     };
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
-    for host in ["hub.example.ts.net:47831", "localhost", "[::1]:47831"] {
+    for host in ["hub.example.ts.net:8277", "localhost", "[::1]:8277"] {
         let mut socket = connect_with(hub.addr, &[("host", host)])
             .await
             .unwrap_or_else(|err| panic!("{host} refused: {err:?}"));

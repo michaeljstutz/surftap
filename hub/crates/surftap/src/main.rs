@@ -20,7 +20,7 @@ struct Cli {
 enum Command {
     /// Start the SurfTap hub server (WebSocket + MCP).
     Serve {
-        #[arg(long, env = "SURFTAP_BIND", default_value = "127.0.0.1:47831")]
+        #[arg(long, env = "SURFTAP_BIND", default_value = "127.0.0.1:8277")]
         bind: SocketAddr,
         /// Defaults to $XDG_DATA_HOME/surftap or ~/.local/share/surftap.
         #[arg(long, env = "SURFTAP_DATA_DIR")]
@@ -41,11 +41,7 @@ enum Command {
     /// Bridge a stdio MCP client to a running SurfTap hub. The token comes
     /// from SURFTAP_TOKEN or --token-file, never the command line.
     Mcp {
-        #[arg(
-            long,
-            env = "SURFTAP_HUB_URL",
-            default_value = "http://127.0.0.1:47831"
-        )]
+        #[arg(long, env = "SURFTAP_HUB_URL", default_value = "http://127.0.0.1:8277")]
         hub: String,
         /// A file holding the stp_ token; used instead of SURFTAP_TOKEN.
         #[arg(long)]
@@ -100,15 +96,9 @@ enum AdminAction {
     LogoutAll,
 }
 
-/// How CLI commands reach the running hub and its admin key.
+/// The running hub's data dir, holding its admin key and admin socket.
 #[derive(Debug, Args)]
 struct AdminArgs {
-    #[arg(
-        long,
-        env = "SURFTAP_HUB_URL",
-        default_value = "http://127.0.0.1:47831"
-    )]
-    hub: String,
     /// Defaults to $XDG_DATA_HOME/surftap or ~/.local/share/surftap.
     #[arg(long, env = "SURFTAP_DATA_DIR")]
     data_dir: Option<PathBuf>,
@@ -120,7 +110,7 @@ impl AdminArgs {
             .data_dir
             .or_else(surftap::default_data_dir)
             .ok_or("no data dir: set SURFTAP_DATA_DIR or HOME")?;
-        AdminClient::from_data_dir(&self.hub, &data_dir)
+        AdminClient::from_data_dir(&data_dir)
     }
 }
 

@@ -13,7 +13,7 @@ Then point the agent at the hub with the token as a bearer credential, for
 example in Claude Code:
 
 ```bash
-claude mcp add --transport http surftap http://127.0.0.1:47831/mcp \
+claude mcp add --transport http surftap http://127.0.0.1:8277/mcp \
   --header "Authorization: Bearer stp_..."
 ```
 
@@ -23,7 +23,7 @@ An agent that only speaks MCP over stdio can run `surftap mcp` instead,
 which relays each message to the hub. It reads the token from
 `SURFTAP_TOKEN`, or from a file passed as `--token-file` (which wins), and
 the hub from `--hub` or `SURFTAP_HUB_URL` (default
-`http://127.0.0.1:47831`):
+`http://127.0.0.1:8277`):
 
 ```bash
 install -m 600 /dev/null ~/.config/surftap-token   # then paste the token into it

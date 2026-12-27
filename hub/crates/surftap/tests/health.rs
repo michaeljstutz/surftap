@@ -23,7 +23,7 @@ async fn healthz_skips_the_host_check() {
 
     let resp = reqwest::Client::new()
         .get(format!("http://{}/healthz", hub.addr))
-        .header("host", "172.17.0.2:47831")
+        .header("host", "172.17.0.2:8277")
         .send()
         .await
         .expect("request");

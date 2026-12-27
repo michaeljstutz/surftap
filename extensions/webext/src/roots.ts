@@ -78,7 +78,7 @@ export function describeRoots(tree: RootNode[]): {
         ...(override.hidden ? ['hidden'] : []),
       ];
       warnings.push(
-        `root ${JSON.stringify(node.title)} (${node.id}) is overridden: ${changes.join(', ') || 'no changes'}`,
+        `root ${override.hidden ? '' : `${JSON.stringify(node.title)} `}(${node.id}) is overridden: ${changes.join(', ') || 'no changes'}`,
       );
     }
     if (typeof node.syncing === 'boolean') {
@@ -111,7 +111,9 @@ export function describeRoots(tree: RootNode[]): {
   for (const root of described) {
     if (!root.role) {
       root.path = `/x-${root.id}`;
-      warnings.push(`unknown root ${JSON.stringify(root.title)} (${root.id}) is read-only`);
+      warnings.push(
+        `unknown root ${root.hidden ? '' : `${JSON.stringify(root.title)} `}(${root.id}) is read-only`,
+      );
     }
   }
   return { roots: described, warnings };

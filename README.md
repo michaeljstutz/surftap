@@ -36,7 +36,7 @@ mise install
 # Every check CI runs (repo, hub, webext)
 mise run ci
 
-# Run the hub locally (binds 127.0.0.1:47831)
+# Run the hub locally (binds 127.0.0.1:8277)
 cd hub && cargo run -p surftap -- serve
 ```
 
@@ -58,10 +58,10 @@ Prebuilt images for `linux/amd64` and `linux/arm64` are published to
 the `build:` block in `docker-compose.yml` with
 `image: ghcr.io/michaeljstutz/surftap:latest`.
 
-The hub listens on port `47831` inside the container (published on host
+The hub listens on port `8277` inside the container (published on host
 loopback only) and exposes `GET /healthz` for health checks. `/data` is a
 named volume holding the hub's identity key (`hub.key`), the local admin key
-(`admin.key`), paired-extension state, MCP token hashes, and bookmark
+(`admin.key`) and admin socket (`admin.sock`), paired-extension state, MCP token hashes, and bookmark
 snapshots (`snapshots/`). Outside Docker the data dir defaults to
 `$XDG_DATA_HOME/surftap` or `~/.local/share/surftap` (`SURFTAP_DATA_DIR`
 overrides). Only one hub can serve from a data dir at a time. The hub refuses to
@@ -93,8 +93,10 @@ target, and a target has at most 8. The extension keeps its key in the
 browser and reconnects on its own; **Forget hub** in the popup deletes the key and the
 pinned hub, so the browser has to pair again.
 
-The CLI reads `admin.key` from the data dir and talks to the hub at
-`SURFTAP_HUB_URL` (default `http://127.0.0.1:47831`). Pairing strings contain
+The CLI reads `admin.key` from the data dir and talks to the hub over the
+data dir's owner-only Unix socket, `admin.sock`, so it runs as the hub's
+user on the hub's machine or inside its container (Linux and macOS only).
+Pairing strings contain
 the hub's WebSocket URL; when extensions connect through a TLS proxy or
 Tailscale, start the hub with `SURFTAP_PUBLIC_URL` (for example
 `wss://hub.example.ts.net/ws`).

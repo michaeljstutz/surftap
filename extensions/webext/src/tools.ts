@@ -9,7 +9,7 @@ import { InvalidArgs, parse, ToolError, type Validator } from './errors';
 import { batchTool } from './batch';
 import { browserWrites, mutationTools, type BookmarkWrites } from './mutations';
 import type { LargeChange, Prompts } from './prompts';
-import type { Capabilities, Capability, UnlockDuration } from './protocol';
+import type { Capabilities, Capability, PolicyConfig, UnlockDuration } from './protocol';
 import { validate } from './protocol';
 import { describeRoots } from './roots';
 
@@ -47,8 +47,9 @@ const noSnapshots: SaveSnapshot = () =>
   Promise.reject(new ToolError('internal', 'snapshots need a hub connection'));
 
 export interface DispatchDeps {
-  /** `approved`: the user approved this call in the browser. */
-  requireAccess(capability: Capability, approved?: boolean): Promise<void>;
+  /** Checks every capability in one reading. `approved`: the user approved
+   * this call in the browser. */
+  requireAccess(capabilities: readonly Capability[], approved?: boolean): Promise<void>;
   /** Called once a call passes the gate; the returned function when it ends. */
   started?(call: ToolCall): () => void;
   /** Without prompts, calls that need approval fail with `approval_required`. */
@@ -74,11 +75,7 @@ export function createDispatch(tools: ReadonlyMap<string, Tool>, deps: DispatchD
     }
     const run = async (needs: Capability[], approved = false, confirmed?: LargeChange) => {
       const ended = deps.started?.(call);
-      const recheck = async () => {
-        for (const need of needs) {
-          await deps.requireAccess(need, approved);
-        }
-      };
+      const recheck = () => deps.requireAccess(needs, approved);
       try {
         return await tool.run(call.args, {
           saveSnapshot,
@@ -100,23 +97,20 @@ export function createDispatch(tools: ReadonlyMap<string, Tool>, deps: DispatchD
       const epoch = deps.prompts?.epoch();
       // Any refusal other than "ask the user" ends the call; the user is asked
       // only once every capability would allow it with their approval.
-      const gate = async () => {
-        let ask: AccessDenied | undefined;
-        for (const need of needs) {
-          try {
-            await deps.requireAccess(need);
-          } catch (error) {
-            if (
-              !deps.prompts ||
-              !(error instanceof AccessDenied) ||
-              error.code !== 'approval_required'
-            ) {
-              throw error;
-            }
-            ask ??= error;
+      const gate = async (): Promise<AccessDenied | undefined> => {
+        try {
+          await deps.requireAccess(needs);
+          return undefined;
+        } catch (error) {
+          if (
+            !deps.prompts ||
+            !(error instanceof AccessDenied) ||
+            error.code !== 'approval_required'
+          ) {
+            throw error;
           }
+          return error;
         }
-        return ask;
       };
       let ask = await gate();
       const large = await tool.confirm?.(call.args);
@@ -145,9 +139,7 @@ export function createDispatch(tools: ReadonlyMap<string, Tool>, deps: DispatchD
             if (unlock) {
               await deps.unlock?.(unlock, includeOthers ? undefined : needs);
             }
-            for (const need of needs) {
-              await deps.requireAccess(need, true);
-            }
+            await deps.requireAccess(needs, true);
             return run(needs, true, large);
           },
           large,
@@ -192,6 +184,10 @@ const browserTree: GetTree = async () => {
   return applyPolicy(tree, state.policy);
 };
 
+type GetPolicy = () => Promise<Partial<PolicyConfig>>;
+/** The user's folder policy, read fresh for every use. */
+const browserPolicy: GetPolicy = async () => (await loadAccess()).policy;
+
 export async function getCapabilities(
   args: unknown,
   getTree: GetTree = browserTree,
@@ -210,6 +206,7 @@ export async function getCapabilities(
 export function bundledTools(
   getTree: GetTree = browserTree,
   writes: BookmarkWrites = browserWrites,
+  getPolicy: GetPolicy = browserPolicy,
 ): Map<string, Tool> {
   const read = <T>(
     validator: Validator<T>,
@@ -238,14 +235,14 @@ export function bundledTools(
       },
     ],
     ...mutationTools(getTree, writes),
-    ['bookmarks_batch', batchTool(getTree, writes)],
+    ['bookmarks_batch', batchTool(getTree, writes, getPolicy)],
   ]);
 }
 
 export function browserDispatch(deps: Omit<DispatchDeps, 'requireAccess' | 'unlock'>): Dispatch {
   return createDispatch(bundledTools(), {
     ...deps,
-    requireAccess: (capability, approved) => requireAccess(capability, Date.now, approved),
+    requireAccess: (capabilities, approved) => requireAccess(capabilities, Date.now, approved),
     unlock: (duration, scope) => unlock(duration, Date.now(), scope),
   });
 }

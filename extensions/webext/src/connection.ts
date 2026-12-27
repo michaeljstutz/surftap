@@ -36,6 +36,9 @@ export type Dispatch = (
 /** How long to wait for `pong` before treating the socket as dead. */
 export const PONG_TIMEOUT_MS = 10_000;
 const MAX_BACKOFF_MS = 60_000;
+/** Calls this worker runs at once. The hub caps the calls it waits on, but
+ * one it gave up on can still be running here. */
+export const MAX_RUNNING_CALLS = 64;
 
 export type ConnectionStatus =
   | { state: 'connecting' }
@@ -66,6 +69,7 @@ export interface ConnectionOptions {
  */
 export class Connection {
   private stopped = false;
+  private callsRunning = 0;
   private running = false;
   private channel: Channel | undefined;
   /** The channel once the handshake completed. */
@@ -168,7 +172,17 @@ export class Connection {
         extNonce: base64UrlEncode(extNonce),
         meta: await this.options.meta(),
       });
-      const ack = expectMessage(await channel.next(STEP_TIMEOUT_MS), 'hello_ack');
+      let ack: Extract<HubMessage, { type: 'hello_ack' }>;
+      try {
+        ack = expectMessage(await channel.next(STEP_TIMEOUT_MS), 'hello_ack');
+      } catch (error) {
+        // Anything listening on this port can refuse before proving itself;
+        // only the hub's refusal after `hello_ack` means pair again.
+        if (error instanceof HubError && error.code === 'repair_needed') {
+          throw new Error(`refused before the hub proved itself (${error.message})`);
+        }
+        throw error;
+      }
       if (ack.protocolVersion !== PROTOCOL_VERSION) {
         throw new Error(`hub speaks protocol version ${ack.protocolVersion}`);
       }
@@ -261,15 +275,29 @@ export class Connection {
   }
 
   private async runCall(channel: Channel, call: ToolCall): Promise<void> {
-    const reply = await this.options.dispatch(
-      call,
-      ({ requestId, expiresAt }) => {
-        trySend(channel, { type: 'call_pending', callId: call.callId, requestId, expiresAt });
-      },
-      (data) => this.saveSnapshot(channel, call.callId, data),
-    );
-    for (const message of splitReply(reply)) {
-      trySend(channel, message);
+    if (this.callsRunning >= MAX_RUNNING_CALLS) {
+      trySend(channel, {
+        type: 'call_error',
+        callId: call.callId,
+        code: 'too_many_pending',
+        message: `the browser is still running ${MAX_RUNNING_CALLS} calls; retry once they finish`,
+      });
+      return;
+    }
+    this.callsRunning += 1;
+    try {
+      const reply = await this.options.dispatch(
+        call,
+        ({ requestId, expiresAt }) => {
+          trySend(channel, { type: 'call_pending', callId: call.callId, requestId, expiresAt });
+        },
+        (data) => this.saveSnapshot(channel, call.callId, data),
+      );
+      for (const message of splitReply(reply)) {
+        trySend(channel, message);
+      }
+    } finally {
+      this.callsRunning -= 1;
     }
   }
 
