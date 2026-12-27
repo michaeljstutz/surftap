@@ -85,7 +85,7 @@ fn require_loopback(hub_url: &str) -> Result<(), Error> {
     Ok(())
 }
 
-fn is_loopback(url: &reqwest::Url) -> bool {
+pub(crate) fn is_loopback(url: &reqwest::Url) -> bool {
     let host = url.host_str().unwrap_or_default();
     host == "localhost"
         || host
