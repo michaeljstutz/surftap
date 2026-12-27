@@ -20,7 +20,7 @@ struct Cli {
 enum Command {
     /// Start the SurfTap hub server (WebSocket + MCP).
     Serve {
-        #[arg(long, env = "SURFTAP_BIND", default_value = "127.0.0.1:47831")]
+        #[arg(long, env = "SURFTAP_BIND", default_value = "127.0.0.1:8277")]
         bind: SocketAddr,
         /// Defaults to $XDG_DATA_HOME/surftap or ~/.local/share/surftap.
         #[arg(long, env = "SURFTAP_DATA_DIR")]
@@ -41,11 +41,7 @@ enum Command {
     /// Bridge a stdio MCP client to a running SurfTap hub. The token comes
     /// from SURFTAP_TOKEN or --token-file, never the command line.
     Mcp {
-        #[arg(
-            long,
-            env = "SURFTAP_HUB_URL",
-            default_value = "http://127.0.0.1:47831"
-        )]
+        #[arg(long, env = "SURFTAP_HUB_URL", default_value = "http://127.0.0.1:8277")]
         hub: String,
         /// A file holding the stp_ token; used instead of SURFTAP_TOKEN.
         #[arg(long)]

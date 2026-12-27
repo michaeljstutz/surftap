@@ -30,12 +30,12 @@ COPY LICENSE /usr/share/doc/surftap/LICENSE
 WORKDIR /data
 USER surftap
 
-ENV SURFTAP_BIND=0.0.0.0:47831
+ENV SURFTAP_BIND=0.0.0.0:8277
 ENV SURFTAP_DATA_DIR=/data
-EXPOSE 47831
+EXPOSE 8277
 
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=3 \
-    CMD curl --fail --silent --show-error http://127.0.0.1:47831/healthz || exit 1
+    CMD curl --fail --silent --show-error http://127.0.0.1:8277/healthz || exit 1
 
 ENTRYPOINT ["/usr/local/bin/surftap"]
 CMD ["serve"]

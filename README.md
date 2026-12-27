@@ -36,7 +36,7 @@ mise install
 # Every check CI runs (repo, hub, webext)
 mise run ci
 
-# Run the hub locally (binds 127.0.0.1:47831)
+# Run the hub locally (binds 127.0.0.1:8277)
 cd hub && cargo run -p surftap -- serve
 ```
 
@@ -58,7 +58,7 @@ Prebuilt images for `linux/amd64` and `linux/arm64` are published to
 the `build:` block in `docker-compose.yml` with
 `image: ghcr.io/michaeljstutz/surftap:latest`.
 
-The hub listens on port `47831` inside the container (published on host
+The hub listens on port `8277` inside the container (published on host
 loopback only) and exposes `GET /healthz` for health checks. `/data` is a
 named volume holding the hub's identity key (`hub.key`), the local admin key
 (`admin.key`) and admin socket (`admin.sock`), paired-extension state, MCP token hashes, and bookmark

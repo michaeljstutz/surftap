@@ -10,7 +10,7 @@ import { FakeChannel } from './testing/fake-channel';
 const HUB: PinnedHub = {
   hubId: 'hub_aaaaaaaaaaaaaaaa',
   hubPublicKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
-  wsUrl: 'ws://127.0.0.1:47831/ws',
+  wsUrl: 'ws://127.0.0.1:8277/ws',
   instanceId: 'tgt_aaaaaaaaaaaaaaaa',
   targetKey: 'laptop/chrome/work',
 };

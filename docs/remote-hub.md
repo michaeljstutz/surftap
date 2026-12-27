@@ -14,7 +14,7 @@ follows.
 run on the hub's machine:
 
 ```bash
-tailscale serve --bg 47831
+tailscale serve --bg 8277
 ```
 
 The hub is then at `https://<machine>.<tailnet>.ts.net` for devices on your
@@ -26,7 +26,7 @@ both by default:
 
 ```text
 hub.example.com {
-    reverse_proxy 127.0.0.1:47831
+    reverse_proxy 127.0.0.1:8277
 }
 ```
 

@@ -303,7 +303,7 @@ async fn host_allowlist_guards_the_websocket() {
     };
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
 
-    for host in ["hub.example.ts.net:47831", "localhost", "[::1]:47831"] {
+    for host in ["hub.example.ts.net:8277", "localhost", "[::1]:8277"] {
         let mut socket = connect_with(hub.addr, &[("host", host)])
             .await
             .unwrap_or_else(|err| panic!("{host} refused: {err:?}"));

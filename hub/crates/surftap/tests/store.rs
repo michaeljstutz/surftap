@@ -9,7 +9,7 @@ fn load(dir: &std::path::Path) -> std::io::Result<Hub> {
     Hub::load(HubConfig {
         data_dir: dir.to_owned(),
         allowed_hosts: vec![],
-        public_url: "ws://127.0.0.1:47831/ws".to_owned(),
+        public_url: "ws://127.0.0.1:8277/ws".to_owned(),
     })
 }
 

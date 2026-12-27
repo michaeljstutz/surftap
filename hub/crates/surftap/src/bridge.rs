@@ -343,16 +343,16 @@ mod tests {
 
     #[test]
     fn warns_before_sending_the_token_in_the_clear() {
-        let (bridge, warning) = Bridge::new("http://127.0.0.1:47831", "stp_x".into()).unwrap();
-        assert_eq!(bridge.endpoint.as_str(), "http://127.0.0.1:47831/mcp");
+        let (bridge, warning) = Bridge::new("http://127.0.0.1:8277", "stp_x".into()).unwrap();
+        assert_eq!(bridge.endpoint.as_str(), "http://127.0.0.1:8277/mcp");
         assert!(warning.is_none());
-        let (_, warning) = Bridge::new("http://hub.example:47831/", "stp_x".into()).unwrap();
+        let (_, warning) = Bridge::new("http://hub.example:8277/", "stp_x".into()).unwrap();
         assert!(warning.unwrap().contains("plain HTTP"));
         let (bridge, warning) = Bridge::new("https://hub.example/", "stp_x".into()).unwrap();
         assert_eq!(bridge.endpoint.as_str(), "https://hub.example/mcp");
         assert!(warning.is_none());
-        assert!(Bridge::new("ws://127.0.0.1:47831", "stp_x".into()).is_err());
-        let err = Bridge::new("http://user:hunter2@127.0.0.1:47831", "stp_x".into())
+        assert!(Bridge::new("ws://127.0.0.1:8277", "stp_x".into()).is_err());
+        let err = Bridge::new("http://user:hunter2@127.0.0.1:8277", "stp_x".into())
             .err()
             .unwrap();
         assert!(!err.contains("hunter2"), "{err}");

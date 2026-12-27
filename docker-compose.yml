@@ -7,9 +7,9 @@ services:
       # Host loopback only. To reach the hub from other machines, put TLS in
       # front (reverse proxy or Tailscale) and set SURFTAP_ALLOWED_HOSTS and
       # SURFTAP_PUBLIC_URL; see "Remote hubs" in SECURITY.md.
-      - "127.0.0.1:47831:47831"
+      - "127.0.0.1:8277:8277"
     environment:
-      SURFTAP_BIND: "0.0.0.0:47831"
+      SURFTAP_BIND: "0.0.0.0:8277"
       SURFTAP_DATA_DIR: "/data"
       # URL put in pairing strings; set it when extensions connect through a
       # proxy, e.g. wss://hub.example.ts.net/ws.

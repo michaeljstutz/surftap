@@ -35,7 +35,7 @@ Pick one:
 surftap serve
 ```
 
-or `docker compose up -d`. The hub listens on `127.0.0.1:47831` and keeps
+or `docker compose up -d`. The hub listens on `127.0.0.1:8277` and keeps
 its keys and state in its data dir (see [Configuration](./configuration.md)).
 Keep it running; the steps below talk to it. With Docker, run each
 `surftap` command below as `docker compose exec surftap surftap ...`.
@@ -68,7 +68,7 @@ example in Claude Code:
 
 ```bash
 surftap tokens create claude-code
-claude mcp add --transport http surftap http://127.0.0.1:47831/mcp \
+claude mcp add --transport http surftap http://127.0.0.1:8277/mcp \
   --header "Authorization: Bearer stp_..."
 ```
 

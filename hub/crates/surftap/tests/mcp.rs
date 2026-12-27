@@ -82,7 +82,7 @@ async fn tokens_are_created_listed_and_revoked() {
     let reloaded = Hub::load(HubConfig {
         data_dir: hub.data_dir.path().to_owned(),
         allowed_hosts: vec![],
-        public_url: "ws://127.0.0.1:47831/ws".to_owned(),
+        public_url: "ws://127.0.0.1:8277/ws".to_owned(),
     })
     .unwrap();
     assert_eq!(reloaded.tokens(), listed);

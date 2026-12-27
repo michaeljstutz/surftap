@@ -83,7 +83,7 @@ pub fn write_private(path: &Path, contents: &[u8]) {
 
 /// Starts a hub on an ephemeral port with one paired extension.
 pub async fn spawn_hub(allowed_hosts: &[&str]) -> TestHub {
-    spawn_hub_with(allowed_hosts, "ws://127.0.0.1:47831/ws").await
+    spawn_hub_with(allowed_hosts, "ws://127.0.0.1:8277/ws").await
 }
 
 pub async fn spawn_hub_with(allowed_hosts: &[&str], public_url: &str) -> TestHub {

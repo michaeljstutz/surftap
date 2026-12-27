@@ -9,7 +9,7 @@ vi.mock('wxt/browser', () => ({ browser: fakeBrowser }));
 const hub = {
   hubId: 'h',
   hubPublicKey: 'k',
-  wsUrl: 'ws://127.0.0.1:47831/ws',
+  wsUrl: 'ws://127.0.0.1:8277/ws',
   instanceId: 'i',
   targetKey: 'mac/brave/main',
 };
@@ -56,9 +56,9 @@ describe('popup', () => {
     expect(byId('status').textContent).toBe('Not paired');
 
     const pairing = byId<HTMLTextAreaElement>('pairing-string');
-    change(pairing as unknown as HTMLInputElement, 'ws://192.168.1.5:47831/ws#code');
+    change(pairing as unknown as HTMLInputElement, 'ws://192.168.1.5:8277/ws#code');
     expect(byId('insecure').hidden).toBe(false);
-    change(pairing as unknown as HTMLInputElement, ' ws://127.0.0.1:47831/ws#code ');
+    change(pairing as unknown as HTMLInputElement, ' ws://127.0.0.1:8277/ws#code ');
     expect(byId('insecure').hidden).toBe(true);
 
     change(byId<HTMLInputElement>('machine'), 'a/b');
@@ -73,7 +73,7 @@ describe('popup', () => {
       {
         type: 'pair',
         request: {
-          pairingString: 'ws://127.0.0.1:47831/ws#code',
+          pairingString: 'ws://127.0.0.1:8277/ws#code',
           machine: 'mac',
           profile: 'main',
           alias: undefined,
@@ -118,7 +118,7 @@ describe('popup', () => {
     const { sent, confirm } = await loadPage('popup');
     expect(visible()).toEqual(['paired-view']);
     expect(byId('target').textContent).toBe('mac/brave/main');
-    expect(byId('hub-url').textContent).toBe('ws://127.0.0.1:47831/ws');
+    expect(byId('hub-url').textContent).toBe('ws://127.0.0.1:8277/ws');
     expect(byId('access').textContent).toBe(
       'Locked. Agents ask you first for: write. Only while unlocked: delete. Always allowed: read.',
     );

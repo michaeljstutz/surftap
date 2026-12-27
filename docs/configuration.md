@@ -7,7 +7,7 @@ flag wins over its variable.
 
 | Flag | Variable | Default | Meaning |
 |---|---|---|---|
-| `--bind` | `SURFTAP_BIND` | `127.0.0.1:47831` (`0.0.0.0:47831` in the Docker image) | Address and port the hub listens on. |
+| `--bind` | `SURFTAP_BIND` | `127.0.0.1:8277` (`0.0.0.0:8277` in the Docker image) | Address and port the hub listens on. |
 | `--data-dir` | `SURFTAP_DATA_DIR` | `$XDG_DATA_HOME/surftap`, else `~/.local/share/surftap` (`/data` in the Docker image) | Where the hub keeps its keys and state. |
 | `--allowed-host` | `SURFTAP_ALLOWED_HOSTS` | none | Hostnames accepted in the `Host` header besides `localhost`, `127.0.0.1`, and `[::1]`. Repeat the flag or separate names with commas. |
 | `--public-url` | `SURFTAP_PUBLIC_URL` | `ws://127.0.0.1:<port>/ws` | The `ws://` or `wss://` URL extensions use to reach the hub. It goes into pairing strings, and admin sign-in links use its host and scheme (`wss://` becomes `https://`). |
@@ -30,7 +30,7 @@ data dir. They run on Linux and macOS only:
 
 | Flag | Variable | Default | Meaning |
 |---|---|---|---|
-| `--hub` | `SURFTAP_HUB_URL` | `http://127.0.0.1:47831` | The hub to relay to. This can be a remote `https://` URL. |
+| `--hub` | `SURFTAP_HUB_URL` | `http://127.0.0.1:8277` | The hub to relay to. This can be a remote `https://` URL. |
 | `--token-file` | none | none | A file holding the `stp_` token. Wins over `SURFTAP_TOKEN`. |
 | none | `SURFTAP_TOKEN` | none | The `stp_` token, when no token file is given. |
 

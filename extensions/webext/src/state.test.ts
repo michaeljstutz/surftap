@@ -14,14 +14,14 @@ describe('validName', () => {
 
 describe('insecureHubUrl', () => {
   it('flags plain ws:// to other hosts only', () => {
-    expect(insecureHubUrl('ws://192.168.1.5:47831/ws#X')).toBe(true);
+    expect(insecureHubUrl('ws://192.168.1.5:8277/ws#X')).toBe(true);
     expect(insecureHubUrl('ws://hub.example/ws#X')).toBe(true);
     expect(insecureHubUrl('ws://127.example.org/ws#X')).toBe(true);
     for (const ok of [
-      'ws://127.0.0.1:47831/ws#X',
+      'ws://127.0.0.1:8277/ws#X',
       'ws://127.1.2.3/ws#X',
-      'ws://localhost:47831/ws#X',
-      'ws://[::1]:47831/ws#X',
+      'ws://localhost:8277/ws#X',
+      'ws://[::1]:8277/ws#X',
       'wss://hub.example/ws#X',
       'not a url',
     ]) {

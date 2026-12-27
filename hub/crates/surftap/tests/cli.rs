@@ -19,7 +19,7 @@ fn serve_help_lists_bind_env() {
     assert!(output.status.success(), "exit: {:?}", output.status);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("SURFTAP_BIND"), "{stdout}");
-    assert!(stdout.contains("127.0.0.1:47831"), "{stdout}");
+    assert!(stdout.contains("127.0.0.1:8277"), "{stdout}");
 }
 
 #[test]

@@ -53,7 +53,7 @@ async function fakeHub(behaviors: Behavior[]) {
   const pinned: PinnedHub = {
     hubId: await hubId(hubPublicKey),
     hubPublicKey: base64UrlEncode(hubPublicKey),
-    wsUrl: 'ws://127.0.0.1:47831/ws',
+    wsUrl: 'ws://127.0.0.1:8277/ws',
     instanceId: await instanceId(await rawPublic(extKeys)),
     targetKey: 'laptop/chrome/work',
   };

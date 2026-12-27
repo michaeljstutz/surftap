@@ -36,9 +36,9 @@
       "wsUrl": "wss://hub.example.ts.net/ws"
     },
     {
-      "input": "ws://127.0.0.1:47831/ws#ZZZZ-ZZZZ-ZZZZ-ZZZZ",
+      "input": "ws://127.0.0.1:8277/ws#ZZZZ-ZZZZ-ZZZZ-ZZZZ",
       "secret": "ffffffffffffffffffff",
-      "wsUrl": "ws://127.0.0.1:47831/ws"
+      "wsUrl": "ws://127.0.0.1:8277/ws"
     },
     {
       "error": true,

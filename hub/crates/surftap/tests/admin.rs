@@ -35,7 +35,7 @@ async fn admin_api_refuses_browser_requests() {
         &hub,
         Method::POST,
         "/pairing",
-        &[("origin", "http://localhost:47831")],
+        &[("origin", "http://localhost:8277")],
     )
     .await;
     assert_eq!(response.status(), 403);

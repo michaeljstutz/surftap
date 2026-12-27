@@ -9,7 +9,7 @@ import { FakeChannel } from './testing/fake-channel';
 const META: ExtensionMeta = { extensionVersion: '0.0.0', browser: 'chrome', os: 'linux' };
 const SECRET = Uint8Array.from([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]) as Bytes;
 const REQUEST: PairRequest = {
-  pairingString: `ws://127.0.0.1:47831/ws#${crockford(SECRET)}`,
+  pairingString: `ws://127.0.0.1:8277/ws#${crockford(SECRET)}`,
   machine: 'laptop',
   profile: 'work',
   alias: 'lappy',
@@ -120,7 +120,7 @@ describe('pair', () => {
     let shown = '';
     const pinned = await pair(REQUEST, {
       connect: async (url) => {
-        expect(url).toBe('ws://127.0.0.1:47831/ws');
+        expect(url).toBe('ws://127.0.0.1:8277/ws');
         return hub.channel;
       },
       keyPair: keys,
@@ -138,7 +138,7 @@ describe('pair', () => {
     expect(pinned).toEqual({
       hubId: hub.id,
       hubPublicKey: base64UrlEncode(hub.hubPublicKey),
-      wsUrl: 'ws://127.0.0.1:47831/ws',
+      wsUrl: 'ws://127.0.0.1:8277/ws',
       instanceId: await instanceId(await rawPublic(keys)),
       targetKey: 'laptop/chrome/work',
     });

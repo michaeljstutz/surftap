@@ -119,7 +119,7 @@ async fn login_links_sign_in_once() {
     let hub = spawn_hub(&[]).await;
     let link = login_link(&hub).await;
     assert!(
-        link.url.starts_with("http://127.0.0.1:47831/admin/login#"),
+        link.url.starts_with("http://127.0.0.1:8277/admin/login#"),
         "{}",
         link.url
     );
@@ -375,14 +375,14 @@ async fn sign_out_and_logout_all() {
 
 #[tokio::test]
 async fn the_cli_warns_about_plain_http_links_to_other_hosts() {
-    let hub = spawn_hub_with(&[], "ws://hub.example:47831/ws").await;
+    let hub = spawn_hub_with(&[], "ws://hub.example:8277/ws").await;
     let mut out = Vec::new();
     surftap::client::admin_link(&admin_client(&hub), &mut out)
         .await
         .unwrap();
     let printed = String::from_utf8(out).unwrap();
     assert!(
-        printed.contains("http://hub.example:47831/admin/login#"),
+        printed.contains("http://hub.example:8277/admin/login#"),
         "{printed}"
     );
     assert!(
@@ -409,7 +409,7 @@ async fn pairing_through_the_web_ui() {
         .unwrap()
         .0
         .to_owned();
-    assert!(pairing_string.starts_with("ws://127.0.0.1:47831/ws#"));
+    assert!(pairing_string.starts_with("ws://127.0.0.1:8277/ws#"));
 
     let mut ext = TestExtension::new(60);
     ext.alias = Some("<script>x");

@@ -815,10 +815,10 @@ mod tests {
             "https://hub.example.ts.net/admin/login"
         );
         assert_eq!(
-            admin_url("ws://127.0.0.1:47831/ws?x=1", "/admin")
+            admin_url("ws://127.0.0.1:8277/ws?x=1", "/admin")
                 .unwrap()
                 .as_str(),
-            "http://127.0.0.1:47831/admin"
+            "http://127.0.0.1:8277/admin"
         );
         assert!(admin_url("http://127.0.0.1/ws", "/admin").is_none());
         assert!(admin_url("not a url", "/admin").is_none());
@@ -834,11 +834,11 @@ mod tests {
         };
         let tls = Some("hub.example");
         assert!(same_origin(
-            &headers("http://127.0.0.1:47831", "127.0.0.1:47831"),
+            &headers("http://127.0.0.1:8277", "127.0.0.1:8277"),
             None
         ));
         assert!(same_origin(
-            &headers("http://127.0.0.1:47831", "127.0.0.1:47831"),
+            &headers("http://127.0.0.1:8277", "127.0.0.1:8277"),
             tls
         ));
         assert!(same_origin(
@@ -855,7 +855,7 @@ mod tests {
             None
         ));
         assert!(!same_origin(
-            &headers("https://127.0.0.1:47831", "127.0.0.1:47831"),
+            &headers("https://127.0.0.1:8277", "127.0.0.1:8277"),
             tls
         ));
         assert!(!same_origin(
