@@ -2,7 +2,7 @@ mod common;
 
 use common::{
     admin_client, admin_request, assert_closed, auth, extension_instance_id, extension_key,
-    handshake_as, hello_as, private_tempdir, spawn_hub, write_private,
+    handshake_as, hello_as, private_tempdir, spawn_hub, write_paired_state, write_private,
 };
 use reqwest::Method;
 use surftap::{Hub, HubConfig, TargetSummary};
@@ -346,6 +346,46 @@ async fn target_updates_refuse_unknown_fields() {
         .unwrap();
     assert!(response.status().is_client_error(), "{}", response.status());
     assert_eq!(hub.hub.extensions()[0].display_name, "Mac Mini");
+}
+
+#[tokio::test]
+async fn cli_escapes_what_the_activity_record_holds() {
+    let data_dir = private_tempdir();
+    write_paired_state(data_dir.path());
+    let line = serde_json::json!({
+        "type": "call", "at": 0, "caller": "agent", "instanceId": extension_instance_id(),
+        "target": "mac-mini/brave/main", "tool": "bookmarks_get",
+        "outcome": "done\u{1b}[2J", "finishedAt": 0
+    });
+    write_private(
+        &data_dir.path().join("activity.jsonl"),
+        format!("{line}\n").as_bytes(),
+    );
+    let hub = std::sync::Arc::new(
+        Hub::load(HubConfig {
+            data_dir: data_dir.path().to_owned(),
+            allowed_hosts: vec![],
+            public_url: "ws://127.0.0.1:1/ws".to_owned(),
+        })
+        .unwrap(),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(surftap::serve_with_shutdown(
+        listener,
+        hub,
+        std::future::pending(),
+    ));
+    let client =
+        surftap::client::AdminClient::from_data_dir(&format!("http://{addr}"), data_dir.path())
+            .unwrap();
+    let mut out = Vec::new();
+    surftap::client::list_activity(&client, 10, &mut out)
+        .await
+        .unwrap();
+    let listing = String::from_utf8(out).unwrap();
+    assert!(!listing.contains('\u{1b}'), "{listing:?}");
+    assert!(listing.contains("done\\u{1b}[2J"), "{listing:?}");
 }
 
 #[tokio::test]

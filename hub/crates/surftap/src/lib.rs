@@ -13,6 +13,7 @@ use surftap_protocol::{Access, ExtensionMeta, MAX_BATCH_OPERATIONS, ToolErrorCod
 use tokio::net::TcpListener;
 use tokio::sync::{mpsc, oneshot};
 
+mod activity;
 mod admin;
 mod approvals;
 pub mod bridge;
@@ -29,6 +30,7 @@ mod tokens;
 mod web;
 mod ws;
 
+pub use activity::{ActivityEntry, MAX_ENTRIES as MAX_ACTIVITY_ENTRIES};
 pub use admin::{
     LoginLink, PairingRequest, PairingStatus, StartedPairing, TargetSummary, TargetUpdate,
 };
@@ -64,6 +66,7 @@ pub struct Hub {
     pairing: Mutex<pairing::Pairing>,
     sessions: Mutex<web::Sessions>,
     tokens: Mutex<Vec<store::StoredToken>>,
+    activity: Arc<activity::Activity>,
     approvals: approvals::Approvals,
     restore_plans: restore::Plans,
     /// `APPROVAL_HOLD` in milliseconds; tests shorten it.
@@ -180,6 +183,7 @@ impl Hub {
         let admin_key = store::load_or_create_admin_key(&data_dir)?;
         let extensions = store::load_paired_extensions(&data_dir)?;
         let tokens = store::load_tokens(&data_dir)?;
+        let activity = Arc::new(activity::Activity::load(&data_dir)?);
         Ok(Self {
             identity,
             data_dir,
@@ -197,7 +201,8 @@ impl Hub {
             pairing: Mutex::new(pairing::Pairing::default()),
             sessions: Mutex::new(web::Sessions::default()),
             tokens: Mutex::new(tokens),
-            approvals: approvals::Approvals::default(),
+            approvals: approvals::Approvals::new(activity.clone()),
+            activity,
             restore_plans: restore::Plans::default(),
             approval_hold_ms: AtomicU64::new(approvals::APPROVAL_HOLD.as_millis() as u64),
         })
@@ -416,6 +421,30 @@ impl Hub {
         caller_id: &str,
         args: serde_json::Value,
     ) -> Result<CallOutcome, CallError> {
+        let target = self
+            .extension(instance_id)
+            .map_or_else(|| instance_id.to_owned(), |e| e.slug());
+        let started = activity::Started::new(instance_id, target, tool, caller, &args);
+        let result = self
+            .send_call(instance_id, tool, caller, caller_id, args)
+            .await;
+        self.activity.record_call(started, &result);
+        result
+    }
+
+    /// Up to `limit` recorded calls to browsers, newest first.
+    pub fn activity(&self, limit: usize) -> Vec<ActivityEntry> {
+        self.activity.recent(limit)
+    }
+
+    async fn send_call(
+        &self,
+        instance_id: &str,
+        tool: &str,
+        caller: &str,
+        caller_id: &str,
+        args: serde_json::Value,
+    ) -> Result<CallOutcome, CallError> {
         let calls = self
             .online
             .lock()
@@ -619,6 +648,7 @@ mod tests {
             pairing: Mutex::new(pairing::Pairing::default()),
             sessions: Mutex::new(web::Sessions::default()),
             tokens: Mutex::new(Vec::new()),
+            activity: Arc::default(),
             approvals: approvals::Approvals::default(),
             restore_plans: restore::Plans::default(),
             approval_hold_ms: AtomicU64::new(approvals::APPROVAL_HOLD.as_millis() as u64),

@@ -787,6 +787,51 @@ async fn mcp_tokens_from_the_web_ui() {
 }
 
 #[tokio::test]
+async fn the_activity_page_lists_recent_calls() {
+    let hub = spawn_hub(&[]).await;
+    let browser = Browser::signed_in(&hub).await;
+    let dashboard = browser.get("/admin").await.text().await.unwrap();
+    assert!(
+        dashboard.contains("href=\"/admin/activity\""),
+        "{dashboard}"
+    );
+    let page = browser.get("/admin/activity").await.text().await.unwrap();
+    assert!(
+        page.contains("No calls to browsers recorded yet."),
+        "{page}"
+    );
+
+    let created = admin_request(&hub, Method::POST, "/tokens/agent", &[]).await;
+    let token = created.json::<surftap::CreatedToken>().await.unwrap().token;
+    let answer: serde_json::Value = reqwest::Client::new()
+        .post(format!("http://{}/mcp", hub.addr))
+        .header("accept", "application/json, text/event-stream")
+        .bearer_auth(token)
+        .json(&serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "bookmarks_get_tree", "arguments": {"target": extension_instance_id()}}
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        answer["error"]["data"]["code"], "target_offline",
+        "{answer}"
+    );
+
+    let page = browser.get("/admin/activity").await.text().await.unwrap();
+    assert!(
+        page.contains(
+            "<td>agent</td><td><code>mac-mini/brave/main</code></td><td><code>bookmarks_get_tree</code></td><td>offline</td>"
+        ),
+        "{page}"
+    );
+}
+
+#[tokio::test]
 async fn snapshots_through_the_web_ui() {
     let hub = spawn_hub(&[]).await;
     let browser = Browser::signed_in(&hub).await;

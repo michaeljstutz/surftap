@@ -6,7 +6,7 @@ use common::{
 };
 use reqwest::Method;
 use serde_json::{Value, json};
-use surftap::{CreatedToken, Hub, HubConfig, TokenSummary};
+use surftap::{ActivityEntry, CreatedToken, Hub, HubConfig, TokenSummary};
 
 async fn create_token(hub: &common::TestHub, name: &str) -> String {
     let response = admin_request(hub, Method::POST, &format!("/tokens/{name}"), &[]).await;
@@ -966,6 +966,113 @@ async fn a_closed_connection_ends_pending_approvals() {
         ended["error"]["data"]["code"], "target_disconnected",
         "{ended}"
     );
+}
+
+async fn activity(hub: &common::TestHub) -> Vec<ActivityEntry> {
+    admin_request(hub, Method::GET, "/activity?limit=10", &[])
+        .await
+        .json()
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn activity_records_calls_and_their_approvals() {
+    let hub = spawn_hub(&[]).await;
+    hub.hub
+        .set_approval_hold(std::time::Duration::from_millis(300));
+    let token = create_token(&hub, "agent").await;
+    assert!(activity(&hub).await.is_empty());
+    let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
+
+    let mut call = Value::Null;
+    approval_flow(&hub, &token, &mut socket, |c| {
+        call = c;
+        None
+    })
+    .await;
+    let waiting = activity(&hub).await;
+    assert_eq!(waiting.len(), 1);
+    let entry = &waiting[0];
+    assert_eq!(
+        (
+            entry.caller.as_str(),
+            entry.target.as_str(),
+            entry.tool.as_str(),
+            entry.outcome.as_str()
+        ),
+        ("agent", "mac-mini/brave/main", "bookmarks_get", "waiting")
+    );
+    assert_eq!(entry.instance_id, extension_instance_id());
+    assert!(entry.request_id.is_some() && entry.finished_at.is_none());
+
+    let mut reply = nodes_result();
+    reply["callId"] = call["callId"].clone();
+    send(&mut socket, reply).await;
+    let mut finished = Vec::new();
+    for _ in 0..100 {
+        finished = activity(&hub).await;
+        if finished[0].outcome != "waiting" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(finished[0].outcome, "done");
+    assert!(finished[0].finished_at >= Some(finished[0].at));
+
+    approval_flow(&hub, &token, &mut socket, |_| {
+        Some(json!({"type": "call_error", "code": "denied", "message": "no"}))
+    })
+    .await;
+    drop(socket);
+    let mut offline = Value::Null;
+    for _ in 0..100 {
+        offline = tool_call(
+            &hub,
+            &token,
+            "bookmarks_get",
+            json!({"target": extension_instance_id(), "ids": ["5"]}),
+        )
+        .await;
+        if offline["error"]["data"]["code"] == "target_offline" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(
+        offline["error"]["data"]["code"], "target_offline",
+        "{offline}"
+    );
+    let outcomes: Vec<String> = activity(&hub)
+        .await
+        .into_iter()
+        .map(|e| e.outcome)
+        .collect();
+    assert_eq!(outcomes.first().map(String::as_str), Some("offline"));
+    assert!(
+        outcomes.ends_with(&["denied".to_owned(), "done".to_owned()]),
+        "{outcomes:?}"
+    );
+
+    let mut out = Vec::new();
+    surftap::client::list_activity(&admin_client(&hub), 10, &mut out)
+        .await
+        .unwrap();
+    let listing = String::from_utf8(out).unwrap();
+    assert!(
+        listing.contains("  offline     agent  mac-mini/brave/main  bookmarks_get"),
+        "{listing}"
+    );
+    assert!(listing.contains("  denied      agent  "), "{listing}");
+    assert_eq!(listing.lines().count(), outcomes.len());
+
+    let reloaded = Hub::load(HubConfig {
+        data_dir: hub.data_dir.path().to_owned(),
+        allowed_hosts: vec![],
+        public_url: "ws://127.0.0.1:1/ws".to_owned(),
+    })
+    .unwrap();
+    assert_eq!(reloaded.activity(10), activity(&hub).await);
 }
 
 #[tokio::test]

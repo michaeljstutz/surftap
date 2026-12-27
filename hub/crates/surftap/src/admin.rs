@@ -10,6 +10,7 @@ use axum::{Json, Router};
 use data_encoding::BASE64URL_NOPAD;
 use serde::{Deserialize, Serialize};
 
+use crate::activity::{ActivityEntry, MAX_ENTRIES};
 use crate::approvals::{APPROVAL_TTL, Waited};
 use crate::diff::{self, SnapshotDiff};
 use crate::restore::{self, RestorePlan};
@@ -110,6 +111,7 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
         )
         .route("/login-links", post(login_link))
         .route("/sessions", delete(logout_all))
+        .route("/activity", get(activity))
         .route("/tokens", get(tokens))
         .route("/tokens/{name}", post(create_token).delete(revoke_token))
         .route("/snapshots", get(snapshots))
@@ -273,6 +275,18 @@ async fn revoke_token(State(hub): State<Arc<Hub>>, Path(name): Path<String>) -> 
             (StatusCode::INTERNAL_SERVER_ERROR, "could not save tokens").into_response()
         }
     }
+}
+
+#[derive(Deserialize)]
+struct ActivityQuery {
+    limit: Option<usize>,
+}
+
+async fn activity(
+    State(hub): State<Arc<Hub>>,
+    Query(query): Query<ActivityQuery>,
+) -> Json<Vec<ActivityEntry>> {
+    Json(hub.activity(query.limit.unwrap_or(100).min(MAX_ENTRIES)))
 }
 
 #[derive(Deserialize)]
