@@ -56,7 +56,7 @@ enum Command {
         #[command(flatten)]
         admin: AdminArgs,
     },
-    /// List or revoke paired browser targets.
+    /// List, rename, alias, or revoke paired browser targets.
     Targets {
         #[command(flatten)]
         admin: AdminArgs,
@@ -120,6 +120,17 @@ impl AdminArgs {
 enum TargetsAction {
     /// List paired targets (the default).
     List,
+    /// Set the name a target is shown under.
+    Rename {
+        instance_id: String,
+        display_name: String,
+    },
+    /// Replace a target's aliases (extra words `surftap_list_targets` finds
+    /// it by); give none to clear them.
+    Alias {
+        instance_id: String,
+        aliases: Vec<String>,
+    },
     /// Revoke a target's key and disconnect it.
     Revoke { instance_id: String },
 }
@@ -248,6 +259,16 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             let mut out = std::io::stdout();
             match action.unwrap_or(TargetsAction::List) {
                 TargetsAction::List => client::list_targets(&client, &mut out).await?,
+                TargetsAction::Rename {
+                    instance_id,
+                    display_name,
+                } => {
+                    client::rename_target(&client, &instance_id, &display_name, &mut out).await?;
+                }
+                TargetsAction::Alias {
+                    instance_id,
+                    aliases,
+                } => client::set_aliases(&client, &instance_id, &aliases, &mut out).await?,
                 TargetsAction::Revoke { instance_id } => {
                     client::revoke_target(&client, &instance_id, &mut out).await?;
                 }

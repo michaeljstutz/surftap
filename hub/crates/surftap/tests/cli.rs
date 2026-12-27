@@ -53,6 +53,8 @@ fn admin_commands_explain_a_missing_data_dir() {
         &["pair"][..],
         &["targets"],
         &["targets", "revoke", "tgt_x"],
+        &["targets", "rename", "tgt_x", "Name"],
+        &["targets", "alias", "tgt_x"],
         &["admin"],
         &["admin", "logout-all"],
     ] {
