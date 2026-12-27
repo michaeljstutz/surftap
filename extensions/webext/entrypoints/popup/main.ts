@@ -144,7 +144,7 @@ function renderPrompt(prompt: PromptInfo): { card: HTMLElement; detail: HTMLElem
   const heading = element('p');
   heading.append(
     element('strong', prompt.caller),
-    ` wants to ${prompt.capability} with `,
+    ` wants to ${prompt.capabilities.join(' and ')} with `,
     element('code', prompt.tool),
   );
   const targets = element('ul');
@@ -174,7 +174,7 @@ function renderPrompt(prompt: PromptInfo): { card: HTMLElement; detail: HTMLElem
   const othersLabel = element('label');
   othersLabel.append(includeOthers, ' Also unlock other gated capabilities');
   othersLabel.className = 'status';
-  const unlockBtn = element('button', 'Approve + unlock');
+  const unlockBtn = element('button', `Approve + unlock ${prompt.capabilities.join(' and ')}`);
   unlockBtn.type = 'button';
   unlockBtn.addEventListener('click', () =>
     decide({

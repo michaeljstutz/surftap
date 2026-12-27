@@ -235,10 +235,77 @@ export class Bookmarks {
     return this.toNode(entry, SHALLOW);
   }
 
-  /** `id` and everything inside it, flat and in tree order. */
-  subtree(id: string): BookmarkNode[] {
+  /** The node with this ID. */
+  node(id: string): BookmarkNode {
+    return this.toNode(this.entry(id), SHALLOW);
+  }
+
+  /** IDs of `id` and everything inside it, in tree order. */
+  ids(id: string): string[] {
     const entry = this.entry(id);
-    return [entry, ...this.descendants(entry)].map((each) => this.toNode(each, SHALLOW));
+    return [entry, ...this.descendants(entry)].map((each) => each.node.id);
+  }
+
+  // Planning a batch applies each change to this reading in place, after the
+  // checks the tools make, touching only the folders and subtree involved.
+  // `flat` does not follow these changes.
+
+  plannedCreate(parentId: string, node: TreeNode, index?: number | null): void {
+    const parent = this.entry(parentId);
+    const children = (parent.node.children ??= []);
+    children.splice(index ?? children.length, 0, node);
+    this.reindex(parent);
+    this.place(node, parent);
+  }
+
+  plannedUpdate(id: string, changes: { title?: string; url?: string }): void {
+    const entry = this.entry(id);
+    Object.assign(entry.node, changes);
+    this.place(entry.node, this.entry(entry.node.parentId!));
+  }
+
+  plannedMove(id: string, parentId: string, index?: number | null): void {
+    const { node } = this.entry(id);
+    const from = this.entry(node.parentId!);
+    from.node.children!.splice(node.index!, 1);
+    this.reindex(from);
+    const to = this.entry(parentId);
+    const children = (to.node.children ??= []);
+    children.splice(index ?? children.length, 0, node);
+    this.reindex(to);
+    this.place(node, to);
+  }
+
+  plannedRemove(id: string): void {
+    const ids = this.ids(id);
+    const { node } = this.entry(id);
+    const parent = this.entry(node.parentId!);
+    parent.node.children!.splice(node.index!, 1);
+    this.reindex(parent);
+    for (const each of ids) {
+      this.entries.delete(each);
+    }
+  }
+
+  private reindex(parent: Entry): void {
+    parent.node.children!.forEach((child, index) => {
+      child.parentId = parent.node.id;
+      child.index = index;
+    });
+  }
+
+  /** Records `node` and everything in it under `parent`, with fresh paths. */
+  private place(node: TreeNode, parent: Entry): void {
+    const entry: Entry = {
+      node,
+      path: `${parent.path}/${escapeTitle(node.title)}`,
+      kind: kindOf(node),
+      top: parent.top,
+    };
+    this.entries.set(node.id, entry);
+    for (const child of node.children ?? []) {
+      this.place(child, entry);
+    }
   }
 
   /**

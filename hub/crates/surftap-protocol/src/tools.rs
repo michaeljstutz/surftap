@@ -269,6 +269,121 @@ pub struct MutationResult {
     pub snapshot_id: Option<String>,
 }
 
+/// `bookmarks_batch` arguments, after the hub removes `target`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BatchArgs {
+    /// Run in order, at most 200.
+    #[schemars(length(min = 1, max = 200))]
+    pub operations: Vec<BatchOp>,
+    /// Check the operations and return the planned changes with paths,
+    /// changing nothing. Needs only read access.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dry_run: Option<bool>,
+    /// Stop at the first operation that fails; `true` by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_on_error: Option<bool>,
+}
+
+/// One step of `bookmarks_batch`. Any `id` or `parentId` may name an earlier
+/// create's `ref` instead of a browser ID.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(
+    tag = "op",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum BatchOp {
+    Create {
+        /// A name such as `$daily` for later operations to use as an ID.
+        #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
+        #[schemars(regex(pattern = r"^\$[A-Za-z0-9_-]{1,64}$"))]
+        reference: Option<String>,
+        parent_id: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u32>,
+    },
+    Update {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        url: Option<String>,
+    },
+    Move {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        index: Option<u32>,
+    },
+    Delete {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recursive: Option<bool>,
+    },
+}
+
+/// What `bookmarks_batch` did or, in a dry run, would do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchResult {
+    /// One per operation attempted, in order; after a failure with
+    /// `stopOnError`, the rest are absent.
+    pub operations: Vec<BatchOutcome>,
+    /// Every operation was applied or, in a dry run, would be.
+    pub complete: bool,
+    /// The snapshot saved before the batch, to restore from. Dry runs and
+    /// batches of only creates do not take one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchOutcome {
+    pub index: u32,
+    pub op: BatchOpKind,
+    pub status: BatchStatus,
+    /// The create's `ref`, if it declared one.
+    #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<String>,
+    /// The node after the operation; for a delete, as it was before. In a
+    /// dry run, a node not yet created has its `ref` or a placeholder as ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub node: Option<BookmarkNode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<BatchError>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BatchOpKind {
+    Create,
+    Update,
+    Move,
+    Delete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BatchStatus {
+    /// A dry run checked it.
+    Planned,
+    Applied,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct BatchError {
+    pub code: ToolErrorCode,
+    pub message: String,
+}
+
 /// `bookmarks_search` matches, in tree order.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SearchResult {
@@ -356,4 +471,6 @@ pub enum ToolErrorCode {
     /// The bookmarks a change would remove changed while its snapshot was
     /// saved, so nothing changed; read them again and retry.
     Conflict,
+    /// A batch has more than 200 operations.
+    BatchTooLarge,
 }

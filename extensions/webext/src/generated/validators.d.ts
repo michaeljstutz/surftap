@@ -14,6 +14,13 @@ export interface Validator<T> {
 }
 
 export declare const Access: Validator<Protocol.Access>;
+export declare const BatchArgs: Validator<Protocol.BatchArgs>;
+export declare const BatchError: Validator<Protocol.BatchError>;
+export declare const BatchOp: Validator<Protocol.BatchOp>;
+export declare const BatchOpKind: Validator<Protocol.BatchOpKind>;
+export declare const BatchOutcome: Validator<Protocol.BatchOutcome>;
+export declare const BatchResult: Validator<Protocol.BatchResult>;
+export declare const BatchStatus: Validator<Protocol.BatchStatus>;
 export declare const BookmarkKind: Validator<Protocol.BookmarkKind>;
 export declare const BookmarkNode: Validator<Protocol.BookmarkNode>;
 export declare const BookmarkRoot: Validator<Protocol.BookmarkRoot>;

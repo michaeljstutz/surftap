@@ -18,10 +18,11 @@ pub use pairing::{
 };
 pub use schema::protocol_schema;
 pub use tools::{
-    Access, BookmarkRoot, Capabilities, Capability, CapabilitySetting, CapabilitySettings,
-    CreateArgs, DeleteArgs, DuplicateGroup, ExportSnapshotArgs, GetArgs, GetChildrenArgs,
-    GetTreeArgs, MoveArgs, MutationResult, NodesResult, Pause, PolicyConfig, RootStorage,
-    SearchArgs, SearchResult, SnapshotData, SnapshotResult, ToolErrorCode, Unlock, UpdateArgs,
+    Access, BatchArgs, BatchError, BatchOp, BatchOpKind, BatchOutcome, BatchResult, BatchStatus,
+    BookmarkRoot, Capabilities, Capability, CapabilitySetting, CapabilitySettings, CreateArgs,
+    DeleteArgs, DuplicateGroup, ExportSnapshotArgs, GetArgs, GetChildrenArgs, GetTreeArgs,
+    MoveArgs, MutationResult, NodesResult, Pause, PolicyConfig, RootStorage, SearchArgs,
+    SearchResult, SnapshotData, SnapshotResult, ToolErrorCode, Unlock, UpdateArgs,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

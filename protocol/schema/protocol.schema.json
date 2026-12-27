@@ -34,6 +34,290 @@
         "settings"
       ]
     },
+    "BatchArgs": {
+      "description": "`bookmarks_batch` arguments, after the hub removes `target`.",
+      "type": "object",
+      "properties": {
+        "dryRun": {
+          "description": "Check the operations and return the planned changes with paths,\nchanging nothing. Needs only read access.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "operations": {
+          "description": "Run in order, at most 200.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BatchOp"
+          },
+          "maxItems": 200,
+          "minItems": 1
+        },
+        "stopOnError": {
+          "description": "Stop at the first operation that fails; `true` by default.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "operations"
+      ]
+    },
+    "BatchError": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ToolErrorCode"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ]
+    },
+    "BatchOp": {
+      "description": "One step of `bookmarks_batch`. Any `id` or `parentId` may name an earlier\ncreate's `ref` instead of a browser ID.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "index": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0
+            },
+            "op": {
+              "type": "string",
+              "const": "create"
+            },
+            "parentId": {
+              "type": "string"
+            },
+            "ref": {
+              "description": "A name such as `$daily` for later operations to use as an ID.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^\\$[A-Za-z0-9_-]{1,64}$"
+            },
+            "title": {
+              "type": "string"
+            },
+            "url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "parentId",
+            "title"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "type": "string",
+              "const": "update"
+            },
+            "title": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "url": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "index": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "maximum": 4294967295,
+              "minimum": 0
+            },
+            "op": {
+              "type": "string",
+              "const": "move"
+            },
+            "parentId": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "id"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": {
+              "type": "string"
+            },
+            "op": {
+              "type": "string",
+              "const": "delete"
+            },
+            "recursive": {
+              "type": [
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "op",
+            "id"
+          ]
+        }
+      ]
+    },
+    "BatchOpKind": {
+      "type": "string",
+      "enum": [
+        "create",
+        "update",
+        "move",
+        "delete"
+      ]
+    },
+    "BatchOutcome": {
+      "type": "object",
+      "properties": {
+        "error": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BatchError"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "index": {
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0
+        },
+        "node": {
+          "description": "The node after the operation; for a delete, as it was before. In a\ndry run, a node not yet created has its `ref` or a placeholder as ID.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BookmarkNode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "op": {
+          "$ref": "#/$defs/BatchOpKind"
+        },
+        "ref": {
+          "description": "The create's `ref`, if it declared one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/BatchStatus"
+        }
+      },
+      "required": [
+        "index",
+        "op",
+        "status"
+      ]
+    },
+    "BatchResult": {
+      "description": "What `bookmarks_batch` did or, in a dry run, would do.",
+      "type": "object",
+      "properties": {
+        "complete": {
+          "description": "Every operation was applied or, in a dry run, would be.",
+          "type": "boolean"
+        },
+        "operations": {
+          "description": "One per operation attempted, in order; after a failure with\n`stopOnError`, the rest are absent.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BatchOutcome"
+          }
+        },
+        "snapshotId": {
+          "description": "The snapshot saved before the batch, to restore from. Dry runs and\nbatches of only creates do not take one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "operations",
+        "complete"
+      ]
+    },
+    "BatchStatus": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "applied",
+            "failed"
+          ]
+        },
+        {
+          "description": "A dry run checked it.",
+          "type": "string",
+          "const": "planned"
+        }
+      ]
+    },
     "BookmarkKind": {
       "type": "string",
       "enum": [
@@ -1425,6 +1709,11 @@
           "description": "The bookmarks a change would remove changed while its snapshot was\nsaved, so nothing changed; read them again and retry.",
           "type": "string",
           "const": "conflict"
+        },
+        {
+          "description": "A batch has more than 200 operations.",
+          "type": "string",
+          "const": "batch_too_large"
         }
       ]
     },
