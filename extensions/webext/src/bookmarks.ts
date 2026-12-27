@@ -18,6 +18,15 @@ import type {
 import { describeRoots, type RootNode } from './roots';
 
 /** The fields of a browser bookmark node the read tools use. */
+/** What a delete would remove, to compare with the browser right before. */
+export interface NodeContent {
+  id: string;
+  title: string;
+  url?: string;
+  /** Absent for the node the delete names. */
+  parentId?: string;
+}
+
 export interface TreeNode extends RootNode {
   parentId?: string;
   index?: number;
@@ -66,7 +75,7 @@ export function protect(tree: TreeNode[], ids: readonly string[]): TreeNode[] {
 /**
  * The tree as the user's policy shows it to agents: protected folders
  * reduced to stand-ins, and each top-level folder carrying the user's
- * override, a hidden one emptied and marked `protected` like them.
+ * override, a hidden one emptied, untitled and marked `protected` like them.
  */
 export function applyPolicy(
   tree: TreeNode[],
@@ -86,7 +95,7 @@ export function applyPolicy(
           return root;
         }
         return override.hidden
-          ? { ...root, override, children: [], protected: true as const }
+          ? { ...root, override, title: '', children: [], protected: true as const }
           : { ...root, override };
       }),
     }),
@@ -322,6 +331,22 @@ export class Bookmarks {
   ids(id: string): string[] {
     const entry = this.entry(id);
     return [entry, ...this.descendants(entry)].map((each) => each.node.id);
+  }
+
+  /** The node at `id` and everything inside it, protected folders left
+   * out: each one's ID, title, URL, and parent, the node's own included. */
+  contents(id: string): NodeContent[] {
+    const walk = (entry: Entry, parentId?: string): NodeContent[] => [
+      {
+        id: entry.node.id,
+        title: entry.node.title,
+        ...(entry.node.url !== undefined && { url: entry.node.url }),
+        ...(parentId !== undefined && { parentId }),
+      },
+      ...this.children(entry).flatMap((child) => walk(child, entry.node.id)),
+    ];
+    const entry = this.entry(id);
+    return walk(entry, entry.node.parentId);
   }
 
   // Planning a batch applies each change to this reading in place, after the

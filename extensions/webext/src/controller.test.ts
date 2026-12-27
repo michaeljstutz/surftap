@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vite-plus/test';
 import type { Connect } from './channel';
 import type { ConnectionStatus } from './connection';
 import { Controller, type ControllerDeps } from './controller';
+import { base64UrlDecode, base64UrlEncode, hubId, hubTranscript, type Bytes } from './handshake';
 import type { PinnedHub } from './pair';
 import type { PairingProgress } from './state';
 import { FakeChannel } from './testing/fake-channel';
@@ -163,17 +164,47 @@ describe('Controller', () => {
   });
 
   it('remembers repair_needed across a worker restart, even without a reason', async () => {
+    // The hub proves itself, then refuses this browser.
+    const generate = async () =>
+      (await crypto.subtle.generateKey('Ed25519', true, ['sign', 'verify'])) as CryptoKeyPair;
+    const hubKeys = await generate();
+    const extKeys = await generate();
+    const hubPublic = new Uint8Array(await crypto.subtle.exportKey('raw', hubKeys.publicKey));
+    const pinned: PinnedHub = {
+      ...HUB,
+      hubId: await hubId(hubPublic as Bytes),
+      hubPublicKey: base64UrlEncode(hubPublic as Bytes),
+    };
     let connects = 0;
     const store = fakeStore(async () => {
       connects++;
       const channel = new FakeChannel();
       channel.onSend = (message) => {
-        if (message.type === 'hello') {
-          channel.push({ type: 'error', code: 'repair_needed', message: '' });
-        }
+        void (async () => {
+          if (message.type === 'hello') {
+            const hubNonce = crypto.getRandomValues(new Uint8Array(32)) as Bytes;
+            const sig = await crypto.subtle.sign(
+              'Ed25519',
+              hubKeys.privateKey,
+              hubTranscript(base64UrlDecode(message.extNonce), hubNonce, message.instanceId),
+            );
+            channel.push({
+              type: 'hello_ack',
+              protocolVersion: 2,
+              hubId: pinned.hubId,
+              hubVersion: '0.0.0',
+              hubNonce: base64UrlEncode(hubNonce),
+              hubSig: base64UrlEncode(new Uint8Array(sig) as Bytes),
+            });
+          } else if (message.type === 'auth') {
+            channel.push({ type: 'error', code: 'repair_needed', message: '' });
+          }
+        })();
       };
       return channel;
     });
+    store.state.hub = pinned;
+    store.state.keyPair = extKeys;
     await new Controller(store.deps).start();
     await until(() => store.state.connection?.state === 'repair_needed');
     expect(store.state.repairNeeded).toBe('the hub no longer trusts this browser');

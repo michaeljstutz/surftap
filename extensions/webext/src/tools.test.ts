@@ -115,8 +115,8 @@ describe('dispatch', () => {
     const checked: Capability[] = [];
     const events: string[] = [];
     const gated = testDispatch(tools, {
-      requireAccess: async (capability) => {
-        checked.push(capability);
+      requireAccess: async (capabilities) => {
+        checked.push(...capabilities);
         throw new AccessDenied('approval_required', 'unlock first');
       },
       started: (c) => {
@@ -320,14 +320,20 @@ describe('dispatch for tools that need several capabilities', () => {
     ]);
     const dispatch = createDispatch(tools, {
       prompts,
-      requireAccess: async (capability, approved) => {
-        checks.push(approved === undefined ? [capability] : [capability, approved]);
-        const setting = settings[capability];
-        if (setting === 'not_offered') {
-          throw new AccessDenied('not_offered', `no ${capability}`);
+      requireAccess: async (capabilities, approved) => {
+        checks.push(approved === undefined ? [capabilities] : [capabilities, approved]);
+        let ask: AccessDenied | undefined;
+        for (const capability of capabilities) {
+          const setting = settings[capability];
+          if (setting === 'not_offered') {
+            throw new AccessDenied('not_offered', `no ${capability}`);
+          }
+          if (setting === 'prompt' && !approved) {
+            ask ??= new AccessDenied('approval_required', 'ask');
+          }
         }
-        if (setting === 'prompt' && !approved) {
-          throw new AccessDenied('approval_required', 'ask');
+        if (ask) {
+          throw ask;
         }
       },
       unlock: async (duration, scope) => {
@@ -346,13 +352,11 @@ describe('dispatch for tools that need several capabilities', () => {
     expect(prompts.list()[0]!.capabilities).toEqual(['write', 'delete']);
     prompts.decide(pending[0]!.requestId, { type: 'approve' });
     expect(await reply).toMatchObject({ type: 'call_result', result: 'done' });
+    // Each check covers both capabilities in one reading.
     expect(checks).toEqual([
-      ['write'],
-      ['delete'],
-      ['write', true],
-      ['delete', true],
-      ['write', true],
-      ['delete', true],
+      [['write', 'delete']],
+      [['write', 'delete'], true],
+      [['write', 'delete'], true],
     ]);
   });
 
@@ -530,7 +534,7 @@ describe('getCapabilities', () => {
           { id: '4', title: 'Managed bookmarks', folderType: 'managed' },
           {
             id: '2',
-            title: 'Other bookmarks',
+            title: '',
             folderType: 'other',
             syncing: false,
             override: { id: '2', hidden: true },

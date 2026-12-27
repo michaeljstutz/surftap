@@ -202,6 +202,70 @@ describe('popup', () => {
     ]);
   });
 
+  it('lists every operation of a batch, folding away all but the first ten', async () => {
+    await fakeBrowser.storage.local.set({ hub });
+    const operations = Array.from({ length: 12 }, (_, i) => ({
+      op: 'update',
+      fields: [
+        { key: 'id', value: String(i) },
+        { key: 'title', value: `T${i}` },
+      ],
+    }));
+    const text = (i: number) => `updateid: ${i}title: T${i}`;
+    await fakeBrowser.storage.session.set({
+      prompts: [
+        prompt({
+          tool: 'bookmarks_batch',
+          capabilities: ['write'],
+          targets: ['12 operations: 12 update'],
+          operations,
+        }),
+      ],
+    });
+    await loadPage('popup');
+    const card = byId('prompts').querySelector('section')!;
+    expect(card.textContent).toContain('12 operations: 12 update');
+    const [shown, folded] = [...card.querySelectorAll('ol')];
+    expect([...shown!.querySelectorAll('li')].map((li) => li.textContent)).toEqual(
+      operations.slice(0, 10).map((_, i) => text(i)),
+    );
+    expect(card.querySelector('details summary')!.textContent).toBe(
+      'Show all 12 operations (2 more)',
+    );
+    expect(folded!.start).toBe(11);
+    expect([...folded!.querySelectorAll('li')].map((li) => li.textContent)).toEqual([
+      text(10),
+      text(11),
+    ]);
+  });
+
+  it('shows each batch value in full, with the site of a URL beside it', async () => {
+    await fakeBrowser.storage.local.set({ hub });
+    const url = `https://docs.rs/${'x'.repeat(300)}?to=b`;
+    await fakeBrowser.storage.session.set({
+      prompts: [
+        prompt({
+          tool: 'bookmarks_batch',
+          capabilities: ['write'],
+          targets: ['1 operation: 1 update'],
+          operations: [
+            {
+              op: 'update',
+              fields: [
+                { key: 'id', value: '7' },
+                { key: 'url', value: url, site: 'https://docs.rs' },
+              ],
+            },
+          ],
+        }),
+      ],
+    });
+    await loadPage('popup');
+    const item = byId('prompts').querySelector('ol li')!;
+    expect([...item.querySelectorAll('code')].map((code) => code.textContent)).toEqual(['7', url]);
+    expect(item.querySelector('.site')!.textContent).toBe(' (site https://docs.rs)');
+  });
+
   it('asks again before approving a large change', async () => {
     await fakeBrowser.storage.local.set({ hub });
     const large = {

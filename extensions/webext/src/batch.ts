@@ -4,7 +4,7 @@
 // saves one snapshot (unless it only creates),
 // checks access before each step, and applies the steps in order, mapping
 // each create's `ref` to the ID the browser gives it.
-import { Bookmarks, type TreeNode } from './bookmarks';
+import { Bookmarks, type NodeContent, type TreeNode } from './bookmarks';
 import { InvalidArgs, parse, ToolError } from './errors';
 import {
   checkCreate,
@@ -22,6 +22,7 @@ import type {
   BatchResult,
   BookmarkNode,
   Capability,
+  PolicyConfig,
 } from './protocol';
 import { validate } from './protocol';
 import type { LargeChange } from './prompts';
@@ -45,6 +46,9 @@ interface Step {
   browserIndex?: number;
   /** For a delete: the planned IDs of everything inside the node then. */
   inside?: string[];
+  /** For a delete: the node and everything inside it as planned, with
+   * planned IDs, to check nothing changed right before deleting. */
+  contents?: NodeContent[];
 }
 
 function checkSize(args: unknown): void {
@@ -121,10 +125,23 @@ function failure(error: unknown) {
 }
 
 /** Plans `operations` against a copy of `tree`, throwing for the first one
- * that could not run. */
+ * that could not run, or once the planned nodes pass what a result may hold,
+ * before building the rest. */
 function plan(tree: TreeNode[], operations: BatchOp[]): Step[] {
   const bookmarks = new Bookmarks(structuredClone(tree));
   const refs = new Set<string>();
+  let bytes = 0;
+  const counted = (step: Step): Step => {
+    // Each node's JSON plus its separating comma in the result.
+    bytes += utf8Bytes(step.node) + 1;
+    if (bytes > MAX_RESULT_NODE_BYTES) {
+      throw new ToolError(
+        'batch_too_large',
+        `the result would hold more than ${MAX_RESULT_NODE_BYTES / 2 ** 20} MiB of bookmarks, more than the hub accepts; split the batch`,
+      );
+    }
+    return step;
+  };
   const known = (id: string) => {
     if (id.startsWith('$') && !refs.has(id)) {
       throw new InvalidArgs(`${id} is not the ref of an earlier create`);
@@ -134,54 +151,110 @@ function plan(tree: TreeNode[], operations: BatchOp[]): Step[] {
 
   return operations.map((op, i): Step => {
     try {
-      switch (op.op) {
-        case 'create': {
-          checkCreate(bookmarks, { ...op, parentId: known(op.parentId) });
-          if (op.ref != null && refs.has(op.ref)) {
-            throw new InvalidArgs(`ref ${op.ref} is used twice`);
-          }
-          // Not a browser ID or a valid ref, so it cannot clash with either.
-          const planned = op.ref ?? `$#${i}`;
-          if (op.ref != null) {
-            refs.add(op.ref);
-          }
-          const node: TreeNode = {
-            id: planned,
-            title: op.title,
-            ...(op.url != null ? { url: op.url } : { children: [] }),
-          };
-          bookmarks.plannedCreate(op.parentId, node, op.index);
-          return { op, planned, node: bookmarks.node(planned) };
-        }
-        case 'update': {
-          checkUpdate(bookmarks, { ...op, id: known(op.id) });
-          bookmarks.plannedUpdate(op.id, {
-            ...(op.title != null && { title: op.title }),
-            ...(op.url != null && { url: op.url }),
-          });
-          return { op, node: bookmarks.node(op.id) };
-        }
-        case 'move': {
-          const { destination, browserIndex } = checkMove(bookmarks, {
-            ...op,
-            id: known(op.id),
-            ...(op.parentId != null && { parentId: known(op.parentId) }),
-          });
-          bookmarks.plannedMove(op.id, destination.id, op.index);
-          return { op, browserIndex, node: bookmarks.node(op.id) };
-        }
-        case 'delete': {
-          const node = checkDelete(bookmarks, { ...op, id: known(op.id) });
-          const inside = bookmarks.ids(op.id).slice(1);
-          bookmarks.plannedRemove(op.id);
-          return { op, node, inside };
-        }
-      }
+      return counted(planOne(op, i));
     } catch (error) {
       const code = error instanceof ToolError ? error.code : 'internal';
       throw new ToolError(code, `operations[${i}] (${op.op}): ${message(error)}`);
     }
   });
+
+  function planOne(op: BatchOp, i: number): Step {
+    switch (op.op) {
+      case 'create': {
+        checkCreate(bookmarks, { ...op, parentId: known(op.parentId) });
+        if (op.ref != null && refs.has(op.ref)) {
+          throw new InvalidArgs(`ref ${op.ref} is used twice`);
+        }
+        // Not a browser ID or a valid ref, so it cannot clash with either.
+        const planned = op.ref ?? `$#${i}`;
+        if (op.ref != null) {
+          refs.add(op.ref);
+        }
+        const node: TreeNode = {
+          id: planned,
+          title: op.title,
+          ...(op.url != null ? { url: op.url } : { children: [] }),
+        };
+        bookmarks.plannedCreate(op.parentId, node, op.index);
+        return { op, planned, node: bookmarks.node(planned) };
+      }
+      case 'update': {
+        checkUpdate(bookmarks, { ...op, id: known(op.id) });
+        bookmarks.plannedUpdate(op.id, {
+          ...(op.title != null && { title: op.title }),
+          ...(op.url != null && { url: op.url }),
+        });
+        return { op, node: bookmarks.node(op.id) };
+      }
+      case 'move': {
+        const { destination, browserIndex } = checkMove(bookmarks, {
+          ...op,
+          id: known(op.id),
+          ...(op.parentId != null && { parentId: known(op.parentId) }),
+        });
+        bookmarks.plannedMove(op.id, destination.id, op.index);
+        return { op, browserIndex, node: bookmarks.node(op.id) };
+      }
+      case 'delete': {
+        const node = checkDelete(bookmarks, { ...op, id: known(op.id) });
+        const contents = bookmarks.contents(op.id);
+        const inside = contents.slice(1).map((each) => each.id);
+        bookmarks.plannedRemove(op.id);
+        return { op, node, inside, contents };
+      }
+    }
+  }
+}
+
+/** Throws unless every existing node the step changes, or puts something
+ * in, is still outside the folders the user protects or hides now: sync may
+ * have moved it, or a folder holding it, into one since the plan, and the
+ * user may have protected one since. */
+async function outsideProtected(
+  step: Step,
+  prepared: Prepared,
+  real: (id: string) => string,
+  ids: ReadonlyMap<string, string>,
+  { protectedFolders = [], rootOverrides = [] }: Partial<PolicyConfig>,
+  writes: BookmarkWrites,
+): Promise<void> {
+  const protectedIds = new Set([
+    ...protectedFolders,
+    ...rootOverrides.filter((each) => each.hidden).map((each) => each.id),
+  ]);
+  if (!protectedIds.size) {
+    return;
+  }
+  const { op } = step;
+  // A delete takes everything inside too, which `prepare` checked is what
+  // the plan expects; none of it may have been protected since.
+  if (op.op === 'delete') {
+    const inside = step.inside!.map((each) => (each.startsWith('$') ? ids.get(each) : each));
+    if (inside.some((each) => each !== undefined && protectedIds.has(each))) {
+      throw new ToolError(
+        'conflict',
+        `${step.node.path} now holds a protected folder, so the batch did not delete it`,
+      );
+    }
+  }
+  const touched = [prepared.id];
+  if (op.op === 'move' && op.parentId != null) {
+    touched.push(real(op.parentId));
+  }
+  for (const id of touched) {
+    const seen = new Set<string>();
+    for (let at: string | undefined = id; at != null && !seen.has(at);) {
+      if (protectedIds.has(at)) {
+        throw new ToolError(
+          'conflict',
+          `${step.node.path} is now inside a protected folder, so the batch did not change it`,
+        );
+      }
+      seen.add(at);
+      const [node] = await writes.get(at);
+      at = node?.parentId;
+    }
+  }
 }
 
 /** Every ID in a browser subtree below its top node. */
@@ -189,7 +262,26 @@ function insideOf(node: TreeNode): string[] {
   return (node.children ?? []).flatMap((child) => [child.id, ...insideOf(child)]);
 }
 
-export function batchTool(getTree: () => Promise<TreeNode[]>, writes: BookmarkWrites): Tool {
+/** A browser subtree's nodes by ID, each with its title, URL, and parent. */
+function contentsOf(node: TreeNode, parentId?: string, into = new Map<string, NodeContent>()) {
+  into.set(node.id, {
+    id: node.id,
+    title: node.title,
+    ...(node.url !== undefined && { url: node.url }),
+    ...(parentId !== undefined && { parentId }),
+  });
+  for (const child of node.children ?? []) {
+    contentsOf(child, node.id, into);
+  }
+  return into;
+}
+
+export function batchTool(
+  getTree: () => Promise<TreeNode[]>,
+  writes: BookmarkWrites,
+  /** The user's folder policy as it is now. */
+  getPolicy: () => Promise<Partial<PolicyConfig>>,
+): Tool {
   return {
     capability: capabilities,
     check: (args) => {
@@ -217,15 +309,9 @@ export function batchTool(getTree: () => Promise<TreeNode[]>, writes: BookmarkWr
       checkSize(args);
       const { operations, dryRun, stopOnError = true }: BatchArgs = parse(validate.BatchArgs, args);
       const tree = await getTree();
+      // A result the hub would refuse is lost after the changes are made, so
+      // planning refuses one before anything changes.
       const steps = plan(tree, operations);
-      // A result the hub would refuse is lost after the changes are made.
-      const bytes = utf8Bytes(steps.map((step) => step.node));
-      if (bytes > MAX_RESULT_NODE_BYTES) {
-        throw new ToolError(
-          'batch_too_large',
-          `the result would hold ${Math.ceil(bytes / 2 ** 20)} MiB of bookmarks, more than the hub accepts; split the batch`,
-        );
-      }
       if (dryRun) {
         return {
           operations: steps.map((step, index) => outcome(step, index, 'planned', step.node)),
@@ -324,12 +410,25 @@ export function batchTool(getTree: () => Promise<TreeNode[]>, writes: BookmarkWr
         }
       };
 
+      // The fields earlier steps wrote, as the browser stored them: it may
+      // normalize a URL, which a later delete then expects. Only fields a
+      // step wrote, so a sync edit to another field still shows.
+      const applied = new Map<string, Stored>();
       for (const [index, step] of steps.entries()) {
         const fail = (error: unknown) =>
           results.push(outcome(step, index, 'failed', undefined, failure(error)));
+        // Until an update succeeds, its fields are not what an earlier step
+        // wrote, whichever way it fails.
+        if (step.op.op === 'update') {
+          const stored = applied.get(ids.get(step.op.id) ?? step.op.id);
+          for (const field of Object.keys(changes(step.op))) {
+            delete stored?.[field as keyof Stored];
+          }
+        }
         let prepared: Prepared;
         try {
-          prepared = await prepare(step, writes, real, ids, diverged, before.firefox);
+          prepared = await prepare(step, writes, real, ids, applied, diverged, before.firefox);
+          await outsideProtected(step, prepared, real, ids, await getPolicy(), writes);
         } catch (error) {
           fail(error);
           await diverge();
@@ -359,6 +458,17 @@ export function batchTool(getTree: () => Promise<TreeNode[]>, writes: BookmarkWr
           continue;
         }
         const id = returned?.id ?? prepared.id;
+        if (returned && (step.op.op === 'create' || step.op.op === 'update')) {
+          const written =
+            step.op.op === 'create' ? ['title', 'url'] : Object.keys(changes(step.op));
+          const stored = applied.get(id) ?? {};
+          for (const field of written as (keyof Stored)[]) {
+            if (returned[field] !== undefined) {
+              stored[field] = returned[field];
+            }
+          }
+          applied.set(id, stored);
+        }
         switch (step.op.op) {
           case 'create': {
             const node: TreeNode = {
@@ -396,6 +506,12 @@ export function batchTool(getTree: () => Promise<TreeNode[]>, writes: BookmarkWr
 
 type UpdateOp = Extract<BatchOp, { op: 'update' }>;
 
+/** A node's fields as the browser stored them when a step wrote them. */
+interface Stored {
+  title?: string;
+  url?: string;
+}
+
 function changes(op: UpdateOp): { title?: string; url?: string } {
   return {
     ...(op.title != null && { title: op.title }),
@@ -417,6 +533,8 @@ async function prepare(
   writes: BookmarkWrites,
   real: (id: string) => string,
   ids: Map<string, string>,
+  /** Titles and URLs earlier steps stored, as the browser returned them. */
+  applied: ReadonlyMap<string, Stored>,
   /** An earlier step failed, so the plan's positions may be wrong. */
   diverged: boolean,
   firefox: boolean,
@@ -449,7 +567,32 @@ async function prepare(
         step.inside!.map((each) => (each.startsWith('$') ? ids.get(each) : each)),
       );
       const found = insideOf(actual!);
-      if (found.length !== expected.size || found.some((each) => !expected.has(each))) {
+      const differs = () => {
+        if (found.length !== expected.size || found.some((each) => !expected.has(each))) {
+          return true;
+        }
+        // A title or URL changed since the snapshot (by sync, say) would be
+        // in neither the snapshot nor the browser once deleted.
+        // The node's own parent too: sync may have moved it, perhaps into a
+        // protected folder, which the batch must not delete from.
+        const browser = contentsOf(actual!, actual!.parentId);
+        const mapped = (each: string) => (each.startsWith('$') ? ids.get(each) : each);
+        return step.contents!.some((want) => {
+          const id = mapped(want.id) ?? want.id;
+          const have = browser.get(id);
+          // A step that stored this node said what the browser made of it.
+          const stored = applied.get(id);
+          const title = stored?.title ?? want.title;
+          const url = stored?.url ?? want.url;
+          return (
+            have === undefined ||
+            have.title !== title ||
+            have.url !== url ||
+            (want.parentId !== undefined && have.parentId !== mapped(want.parentId))
+          );
+        });
+      };
+      if (differs()) {
         throw new ToolError(
           'conflict',
           `${step.node.path} does not hold what the batch planned to delete, so it was not deleted`,

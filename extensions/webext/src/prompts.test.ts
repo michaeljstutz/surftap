@@ -3,6 +3,7 @@ import type { ToolCall } from './connection';
 import { ToolError } from './errors';
 import {
   canonicalJson,
+  describeBatch,
   describeTargets,
   MAX_PROMPTS,
   PROMPT_TTL_MS,
@@ -60,6 +61,58 @@ describe('describeTargets', () => {
     const lines = describeTargets(args);
     expect(lines).toHaveLength(11);
     expect(lines.at(-1)).toBe('and 3 more');
+  });
+});
+
+describe('describeBatch', () => {
+  it('counts every batch and lists each operation with its values in full', () => {
+    const long = `https://docs.rs/${'x'.repeat(200)}`;
+    const { targets, operations } = describeBatch({
+      operations: [
+        { op: 'update', id: '5', title: 'Rust, url: https://fake.test/' },
+        { op: 'update', id: '7', url: `${long}?to=a` },
+        { op: 'update', id: '8', url: `${long}?to=b` },
+        { op: 'delete', id: '6', recursive: true },
+      ],
+      stopOnError: false,
+    });
+    expect(targets).toEqual(['4 operations: 3 update, 1 delete', 'keeps going after a failure']);
+    expect(operations).toEqual([
+      // A title cannot pass for another field.
+      {
+        op: 'update',
+        fields: [
+          { key: 'id', value: '5' },
+          { key: 'title', value: 'Rust, url: https://fake.test/' },
+        ],
+      },
+      // URLs differing past any preview stay apart, with their site shown.
+      {
+        op: 'update',
+        fields: [
+          { key: 'id', value: '7' },
+          { key: 'url', value: `${long}?to=a`, site: 'https://docs.rs' },
+        ],
+      },
+      {
+        op: 'update',
+        fields: [
+          { key: 'id', value: '8' },
+          { key: 'url', value: `${long}?to=b`, site: 'https://docs.rs' },
+        ],
+      },
+      {
+        op: 'delete',
+        fields: [
+          { key: 'id', value: '6' },
+          { key: 'recursive', value: 'true' },
+        ],
+      },
+    ]);
+    expect(describeBatch({ operations: [], dryRun: true }).targets).toEqual([
+      '0 operations: ',
+      'dry run: changes nothing',
+    ]);
   });
 });
 
@@ -168,6 +221,26 @@ describe('Prompts', () => {
     expect(() => request(call({ i: 'one more' }))).toThrow(
       expect.objectContaining({ code: 'too_many_pending' }),
     );
+  });
+
+  it('limits how much the waiting prompts hold together', () => {
+    const { request } = setup();
+    const batchCall = (n: number) =>
+      call(
+        { operations: [{ op: 'create', parentId: '1', title: String(n).repeat(3 << 20) }] },
+        'agent',
+        'bookmarks_batch',
+      );
+    request(batchCall(1));
+    request(batchCall(2));
+    expect(() => request(batchCall(3))).toThrow(
+      expect.objectContaining({
+        code: 'too_many_pending',
+        message: expect.stringContaining('8 MiB'),
+      }),
+    );
+    // Smaller requests still fit beside them.
+    expect(request(call({ small: true }))).toBeDefined();
   });
 
   it('cancels every prompt', async () => {

@@ -116,6 +116,10 @@ export function fakeBrowser(firefox = false) {
       renumber(root);
     }),
     getSubTree: vi.fn(async (id) => [structuredClone(find(id)!)]),
+    get: vi.fn(async (id) => {
+      const { children: _, ...node } = structuredClone(find(id)!);
+      return [node];
+    }),
   };
   const getTree = async () => [structuredClone(root)];
   return { writes, getTree, insert };
@@ -152,8 +156,14 @@ export function setup({
     onSave(browser);
     return { snapshotId: `snap_${saved.length}`, folderCount: 0, bookmarkCount: 0 };
   };
-  const requireAccess = vi.fn(access);
-  const dispatch = createDispatch(bundledTools(countedTree, writes), {
+  // Checks each capability with `access`, stopping at the first refusal.
+  const requireAccess = vi.fn(async (capabilities: readonly Capability[], approved?: boolean) => {
+    for (const capability of capabilities) {
+      await access(capability, approved);
+    }
+  });
+  const policy = async () => ({ protectedFolders: protectedIds, rootOverrides });
+  const dispatch = createDispatch(bundledTools(countedTree, writes, policy), {
     requireAccess,
     ...(prompts && { prompts }),
   });

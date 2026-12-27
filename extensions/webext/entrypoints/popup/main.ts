@@ -7,7 +7,7 @@ import {
   type AccessState,
   type PauseOption,
 } from '../../src/access';
-import type { Approval, Decision, LargeChange, PromptInfo } from '../../src/prompts';
+import type { Approval, BatchLine, Decision, LargeChange, PromptInfo } from '../../src/prompts';
 import { UNLOCK_DURATIONS, type UnlockDuration } from '../../src/protocol';
 import {
   describeConnection,
@@ -130,6 +130,53 @@ function renderPrompts(prompts: PromptInfo[]): void {
   );
 }
 
+/** Operations shown before the rest fold away. */
+const SHOWN_OPERATIONS = 10;
+
+/** One operation: its kind, then each argument with its full value on a
+ * line of its own, and a URL's site apart from it. */
+function renderOperation({ op, fields }: BatchLine): HTMLElement {
+  const li = element('li');
+  li.append(element('strong', op));
+  for (const { key, value, site } of fields) {
+    const line = element('div');
+    line.append(`${key}: `, element('code', value));
+    if (site) {
+      const origin = element('span', ` (site ${site})`);
+      origin.className = 'site';
+      line.append(origin);
+    }
+    li.append(line);
+  }
+  return li;
+}
+
+/** Every operation of a batch: the first few, then the rest behind a toggle,
+ * so the user can read all of them before approving. */
+function renderOperations(operations: BatchLine[]): HTMLElement {
+  const list = (lines: BatchLine[], start: number) => {
+    const ol = element('ol');
+    ol.start = start;
+    ol.className = 'operations';
+    ol.append(...lines.map(renderOperation));
+    return ol;
+  };
+  const wrapper = element('div');
+  wrapper.append(list(operations.slice(0, SHOWN_OPERATIONS), 1));
+  if (operations.length > SHOWN_OPERATIONS) {
+    const more = element('details');
+    more.append(
+      element(
+        'summary',
+        `Show all ${operations.length.toLocaleString()} operations (${(operations.length - SHOWN_OPERATIONS).toLocaleString()} more)`,
+      ),
+      list(operations.slice(SHOWN_OPERATIONS), SHOWN_OPERATIONS + 1),
+    );
+    wrapper.append(more);
+  }
+  return wrapper;
+}
+
 function renderPrompt(prompt: PromptInfo): { card: HTMLElement; detail: HTMLElement } {
   const card = element('section');
   card.className = 'card';
@@ -212,6 +259,9 @@ function renderPrompt(prompt: PromptInfo): { card: HTMLElement; detail: HTMLElem
   unlockRow.className = 'controls';
   unlockRow.append(duration, unlockBtn);
   card.append(heading, targets);
+  if (prompt.operations?.length) {
+    card.append(renderOperations(prompt.operations));
+  }
   if (prompt.large) {
     const summary = element('p', describeLarge(prompt.large));
     summary.className = 'warning';

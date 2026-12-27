@@ -78,12 +78,27 @@
       .card p {
         margin: 0 0 6px;
       }
-      .card ul {
+      .card ul,
+      .card ol {
         font-family: ui-monospace, monospace;
         font-size: 11px;
         margin: 0 0 6px;
         padding-left: 16px;
         word-break: break-all;
+      }
+      .card details ol {
+        max-height: 240px;
+        overflow-y: auto;
+      }
+      .card ol code {
+        overflow-wrap: anywhere;
+      }
+      .card ol .site {
+        color: #555;
+      }
+      .card summary {
+        cursor: pointer;
+        margin-bottom: 6px;
       }
       .card label {
         display: inline;

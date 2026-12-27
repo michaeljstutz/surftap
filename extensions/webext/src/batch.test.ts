@@ -61,7 +61,7 @@ describe('bookmarks_batch', () => {
     expect(writes.move).not.toHaveBeenCalled();
     expect(saved).toEqual([]);
     // At the gate, and again after the size check.
-    expect(requireAccess.mock.calls).toEqual([['read'], ['read']]);
+    expect(requireAccess.mock.calls).toEqual([[['read']], [['read']]]);
   });
 
   it('applies operations in order, giving refs the IDs the browser chose', async () => {
@@ -166,8 +166,30 @@ describe('bookmarks_batch', () => {
     }));
     expect(await call('bookmarks_batch', { operations })).toMatchObject({
       code: 'batch_too_large',
-      message: expect.stringContaining('13 MiB'),
+      message: expect.stringContaining('more than 12 MiB'),
     });
+    expect(writes.create).not.toHaveBeenCalled();
+  });
+
+  it('stops planning once the result passes its budget, before building the rest', async () => {
+    const { call, writes } = setup();
+    // A deep folder's long path repeats in every node created inside it.
+    const long = 'p'.repeat(60_000);
+    const operations = [
+      { op: 'create', ref: '$a', parentId: '2', title: long },
+      { op: 'create', ref: '$b', parentId: '$a', title: long },
+      ...Array.from({ length: 4998 }, () => ({
+        op: 'create',
+        parentId: '$b',
+        title: 'x',
+        url: 'https://example.com/',
+      })),
+    ];
+    const reply = await call('bookmarks_batch', { operations });
+    expect(reply).toMatchObject({ code: 'batch_too_large' });
+    // About 120 KB of path per node: the budget runs out near operation 100.
+    const index = Number(/operations\[(\d+)\]/.exec((reply as { message: string }).message)![1]);
+    expect(index).toBeLessThan(200);
     expect(writes.create).not.toHaveBeenCalled();
   });
 
@@ -267,6 +289,18 @@ describe('bookmarks_batch', () => {
     });
     await vi.waitFor(() => expect(pending).toHaveLength(1));
     expect(prompts.list()[0]!.large).toMatchObject({ operations: 1, delete: 1, removed: 61 });
+    expect(prompts.list()[0]).toMatchObject({
+      targets: ['1 operation: 1 delete'],
+      operations: [
+        {
+          op: 'delete',
+          fields: [
+            { key: 'id', value: big },
+            { key: 'recursive', value: 'true' },
+          ],
+        },
+      ],
+    });
     prompts.decide(pending[0]!, { type: 'approve', confirmed: true });
     expect(await reply).toMatchObject({ result: { complete: true } });
     expect(writes.removeTree).toHaveBeenCalledWith(big);
@@ -480,6 +514,327 @@ describe('bookmarks_batch', () => {
     expect(writes.remove).not.toHaveBeenCalled();
     expect(writes.removeTree).not.toHaveBeenCalled();
     expect(await titles('6')).toEqual(['Docs']);
+  });
+
+  it('does not delete a bookmark edited after the snapshot, which it would lose', async () => {
+    const { call, writes } = setup();
+    const update = vi.mocked(writes.update).getMockImplementation()!;
+    // Sync changes the bookmark's URL while the batch runs; its ID stays.
+    vi.mocked(writes.update).mockImplementationOnce(async (id, changes) => {
+      await update('7', { url: 'https://synced.test/' });
+      return update(id, changes);
+    });
+    expect(
+      await call('bookmarks_batch', {
+        operations: [
+          { op: 'update', id: '5', title: 'Rust lang' },
+          { op: 'delete', id: '7' },
+        ],
+      }),
+    ).toMatchObject({
+      result: {
+        complete: false,
+        operations: [
+          { status: 'applied' },
+          {
+            status: 'failed',
+            error: {
+              code: 'conflict',
+              message:
+                '/bar/Dev/Docs does not hold what the batch planned to delete, so it was not deleted',
+            },
+          },
+        ],
+      },
+    });
+    expect(writes.remove).not.toHaveBeenCalled();
+  });
+
+  it('does not delete a bookmark moved elsewhere after the snapshot', async () => {
+    const { call, writes } = setup();
+    const move = vi.mocked(writes.move).getMockImplementation()!;
+    // Sync moves the bookmark, say into a folder the user protects.
+    vi.mocked(writes.update).mockImplementationOnce(async (id) => {
+      await move('7', { parentId: '2' });
+      return (await writes.getSubTree(id))[0]!;
+    });
+    expect(
+      await call('bookmarks_batch', {
+        operations: [
+          { op: 'update', id: '5', title: 'Rust lang' },
+          { op: 'delete', id: '7' },
+        ],
+      }),
+    ).toMatchObject({
+      result: {
+        complete: false,
+        operations: [{ status: 'applied' }, { status: 'failed', error: { code: 'conflict' } }],
+      },
+    });
+    expect(writes.remove).not.toHaveBeenCalled();
+  });
+
+  it('changes nothing that sync moved, folder and all, into a hidden folder', async () => {
+    const { call, writes } = setup({ rootOverrides: [{ id: '2', hidden: true }] });
+    const move = vi.mocked(writes.move).getMockImplementation()!;
+    // Sync moves the folder holding the targets; each keeps its own parent.
+    vi.mocked(writes.update).mockImplementationOnce(async (id) => {
+      await move('6', { parentId: '2' });
+      return (await writes.getSubTree(id))[0]!;
+    });
+    const conflict = { status: 'failed', error: { code: 'conflict' } };
+    expect(
+      await call('bookmarks_batch', {
+        operations: [
+          { op: 'update', id: '5', title: 'Rust lang' },
+          { op: 'update', id: '7', title: 'Hidden now' },
+          { op: 'create', parentId: '6', title: 'New', url: 'https://new.test/' },
+          { op: 'move', id: '5', parentId: '6' },
+          { op: 'delete', id: '7' },
+        ],
+        stopOnError: false,
+      }),
+    ).toMatchObject({
+      result: {
+        complete: false,
+        operations: [{ status: 'applied' }, conflict, conflict, conflict, conflict],
+      },
+    });
+    expect(writes.update).toHaveBeenCalledTimes(1);
+    expect(writes.create).not.toHaveBeenCalled();
+    // The sync move above bypasses the mock; the batch's move never ran.
+    expect(writes.move).not.toHaveBeenCalled();
+    expect(writes.remove).not.toHaveBeenCalled();
+  });
+
+  it('changes nothing in a protected folder that sync moved out of a hidden one', async () => {
+    const protectedIds: string[] = [];
+    const { call, writes } = setup({ protectedIds, rootOverrides: [{ id: '2', hidden: true }] });
+    const move = vi.mocked(writes.move).getMockImplementation()!;
+    const create = vi.mocked(writes.create).getMockImplementation()!;
+    // Folder P sits in the hidden root, so the tree agents see leaves it out.
+    const p = await create({ parentId: '2', title: 'P' });
+    protectedIds.push(p.id);
+    vi.mocked(writes.update).mockImplementationOnce(async (id) => {
+      await move(p.id, { parentId: '1' });
+      await move('7', { parentId: p.id });
+      return (await writes.getSubTree(id))[0]!;
+    });
+    expect(
+      await call('bookmarks_batch', {
+        operations: [
+          { op: 'update', id: '5', title: 'Rust lang' },
+          { op: 'update', id: '7', title: 'Protected now' },
+        ],
+      }),
+    ).toMatchObject({
+      result: {
+        complete: false,
+        operations: [{ status: 'applied' }, { status: 'failed', error: { code: 'conflict' } }],
+      },
+    });
+    expect(writes.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('changes nothing in a folder the user protects while the batch runs', async () => {
+    const protectedIds: string[] = [];
+    const { call, writes } = setup({ protectedIds });
+    const update = vi.mocked(writes.update).getMockImplementation()!;
+    vi.mocked(writes.update).mockImplementationOnce(async (id, changes) => {
+      protectedIds.push('6');
+      return update(id, changes);
+    });
+    expect(
+      await call('bookmarks_batch', {
+        operations: [
+          { op: 'update', id: '5', title: 'Rust lang' },
+          { op: 'update', id: '7', title: 'Protected now' },
+        ],
+      }),
+    ).toMatchObject({
+      result: {
+        operations: [{ status: 'applied' }, { status: 'failed', error: { code: 'conflict' } }],
+      },
+    });
+    expect(writes.update).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads no ancestors when nothing is protected or hidden', async () => {
+    const { call, writes } = setup();
+    expect(
+      await call('bookmarks_batch', {
+        operations: [
+          { op: 'create', ref: '$a', parentId: '1', title: 'A' },
+          { op: 'create', parentId: '$a', title: 'B', url: 'https://b.test/' },
+          { op: 'update', id: '5', title: 'Rust lang' },
+        ],
+      }),
+    ).toMatchObject({ result: { complete: true } });
+    expect(writes.get).not.toHaveBeenCalled();
+  });
+
+  it('deletes what an earlier step stored as the browser normalized it', async () => {
+    const { call, writes } = setup();
+    const update = vi.mocked(writes.update).getMockImplementation()!;
+    // Like Chromium, the browser adds the slash an origin-only URL lacks.
+    vi.mocked(writes.update).mockImplementation(async (id, changes) =>
+      update(id, { ...changes, ...(changes.url && { url: `${changes.url}/` }) }),
+    );
+    expect(
+      await call('bookmarks_batch', {
+        operations: [
+          { op: 'update', id: '7', url: 'https://example.com' },
+          { op: 'delete', id: '6', recursive: true },
+        ],
+      }),
+    ).toMatchObject({ result: { complete: true } });
+    expect(writes.removeTree).toHaveBeenCalledWith('6');
+  });
+
+  it('still refuses a delete when sync changes what an earlier step stored', async () => {
+    const { call, writes } = setup();
+    const update = vi.mocked(writes.update).getMockImplementation()!;
+    vi.mocked(writes.update).mockImplementationOnce(async (id, changes) => {
+      const stored = await update(id, changes);
+      await update('7', { url: 'https://synced.test/' });
+      return stored;
+    });
+    expect(
+      await call('bookmarks_batch', {
+        operations: [
+          { op: 'update', id: '7', url: 'https://example.com/' },
+          { op: 'delete', id: '6', recursive: true },
+        ],
+      }),
+    ).toMatchObject({
+      result: {
+        operations: [{ status: 'applied' }, { status: 'failed', error: { code: 'conflict' } }],
+      },
+    });
+    expect(writes.removeTree).not.toHaveBeenCalled();
+  });
+
+  it('does not delete a folder holding one the user protects while the batch runs', async () => {
+    const protectedIds: string[] = [];
+    const { call, writes } = setup({ protectedIds });
+    const create = vi.mocked(writes.create).getMockImplementation()!;
+    const f = await create({ parentId: '2', title: 'F' });
+    const p = await create({ parentId: f.id, title: 'P' });
+    const update = vi.mocked(writes.update).getMockImplementation()!;
+    vi.mocked(writes.update).mockImplementationOnce(async (id, changes) => {
+      protectedIds.push(p.id);
+      return update(id, changes);
+    });
+    expect(
+      await call('bookmarks_batch', {
+        operations: [
+          { op: 'update', id: '5', title: 'Rust lang' },
+          { op: 'delete', id: f.id, recursive: true },
+        ],
+      }),
+    ).toMatchObject({
+      result: {
+        operations: [{ status: 'applied' }, { status: 'failed', error: { code: 'conflict' } }],
+      },
+    });
+    expect(writes.removeTree).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['renames it', { op: 'update', id: '7', title: 'Renamed' }],
+    ['moves it', { op: 'move', id: '7', parentId: '6', index: 0 }],
+  ])('does not delete a bookmark sync edited before a step that %s', async (_, op) => {
+    const { call, writes } = setup();
+    const update = vi.mocked(writes.update).getMockImplementation()!;
+    // Sync changes the URL after the snapshot, before the step below.
+    vi.mocked(writes.update).mockImplementationOnce(async (id, changes) => {
+      const stored = await update(id, changes);
+      await update('7', { url: 'https://synced.test/' });
+      return stored;
+    });
+    expect(
+      await call('bookmarks_batch', {
+        operations: [
+          { op: 'update', id: '5', title: 'Rust lang' },
+          op,
+          { op: 'delete', id: '6', recursive: true },
+        ],
+      }),
+    ).toMatchObject({
+      result: {
+        operations: [
+          { status: 'applied' },
+          { status: 'applied' },
+          { status: 'failed', error: { code: 'conflict' } },
+        ],
+      },
+    });
+    expect(writes.removeTree).not.toHaveBeenCalled();
+  });
+
+  it('does not delete what a failed update meant to change, whatever an earlier one wrote', async () => {
+    let failRead = false;
+    const { call, writes } = setup({ protectedIds: ['3'] });
+    const get = vi.mocked(writes.get).getMockImplementation()!;
+    vi.mocked(writes.get).mockImplementation(async (id) => {
+      if (failRead) {
+        failRead = false;
+        throw new Error('the browser could not read bookmarks');
+      }
+      return get(id);
+    });
+    const update = vi.mocked(writes.update).getMockImplementation()!;
+    vi.mocked(writes.update).mockImplementationOnce(async (id, changes) => {
+      failRead = true; // The second update's check fails before it writes.
+      return update(id, changes);
+    });
+    expect(
+      await call('bookmarks_batch', {
+        operations: [
+          { op: 'update', id: '7', title: 'A' },
+          { op: 'update', id: '7', title: 'B' },
+          { op: 'delete', id: '7' },
+        ],
+        stopOnError: false,
+      }),
+    ).toMatchObject({
+      result: {
+        operations: [
+          { status: 'applied' },
+          { status: 'failed' },
+          { status: 'failed', error: { code: 'conflict' } },
+        ],
+      },
+    });
+    expect(writes.remove).not.toHaveBeenCalled();
+  });
+
+  it('deletes a bookmark an earlier step moved as planned', async () => {
+    const { call, writes } = setup();
+    expect(
+      await call('bookmarks_batch', {
+        operations: [
+          { op: 'create', ref: '$f', parentId: '2', title: 'Archive' },
+          { op: 'move', id: '7', parentId: '$f' },
+          { op: 'delete', id: '7' },
+        ],
+      }),
+    ).toMatchObject({ result: { complete: true } });
+    expect(writes.remove).toHaveBeenCalledWith('7');
+  });
+
+  it('deletes a folder whose contents earlier steps changed as planned', async () => {
+    const { call, writes } = setup();
+    expect(
+      await call('bookmarks_batch', {
+        operations: [
+          { op: 'update', id: '7', title: 'Renamed' },
+          { op: 'create', ref: '$n', parentId: '6', title: 'New', url: 'https://new.test/' },
+          { op: 'delete', id: '6', recursive: true },
+        ],
+      }),
+    ).toMatchObject({ result: { complete: true } });
+    expect(writes.removeTree).toHaveBeenCalledWith('6');
   });
 
   it('reports a step that ran as applied after earlier failures, as the tree ends up', async () => {

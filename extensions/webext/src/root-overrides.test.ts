@@ -76,7 +76,7 @@ describe('top-level folder overrides', () => {
     expect(capabilities.roots).toEqual([
       {
         id: '4',
-        title: 'Vendor',
+        title: '',
         path: '/menu',
         role: 'menu',
         readOnly: false,
@@ -84,6 +84,26 @@ describe('top-level folder overrides', () => {
         hidden: true,
       },
     ]);
-    expect(capabilities.warnings).toEqual(['root "Vendor" (4) is overridden: role menu, hidden']);
+    expect(capabilities.warnings).toEqual(['root (4) is overridden: role menu, hidden']);
+    expect(JSON.stringify(capabilities)).not.toContain('Vendor');
+  });
+
+  it('keep their titles out of snapshots and unknown-root warnings', async () => {
+    const tree: TreeNode[] = [
+      {
+        id: '0',
+        title: '',
+        children: [{ id: '9', title: 'Secret project', children: [] }],
+      },
+    ];
+    const shown = applyPolicy(tree, { rootOverrides: [{ id: '9', hidden: true }] });
+    expect(JSON.stringify(shown)).not.toContain('Secret project');
+    const capabilities = await getCapabilities(
+      {},
+      async () => shown,
+      async () => ({ policy: DEFAULT_POLICY }),
+    );
+    expect(JSON.stringify(capabilities)).not.toContain('Secret project');
+    expect(capabilities.warnings).toContain('unknown root (9) is read-only');
   });
 });

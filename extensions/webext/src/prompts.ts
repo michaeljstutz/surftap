@@ -6,6 +6,9 @@ import type { Capability, UnlockDuration } from './protocol';
 
 export const PROMPT_TTL_MS = 10 * 60_000;
 export const MAX_PROMPTS = 5;
+/** What the waiting prompts may hold together, as JSON: they are kept in
+ * session storage for the popup, which allows 10 MiB in all. */
+export const MAX_PROMPT_BYTES = 8 << 20;
 const MAX_TARGET_LINES = 10;
 const MAX_LINE_CHARS = 120;
 
@@ -20,6 +23,13 @@ export interface LargeChange {
   removed: number;
 }
 
+/** One batch operation as the approval card shows it. */
+export interface BatchLine {
+  op: string;
+  /** Each argument and its full value, in the order given. */
+  fields: { key: string; value: string; /** A URL's origin. */ site?: string }[];
+}
+
 /** What the popup shows on an approval card. */
 export interface PromptInfo {
   requestId: string;
@@ -29,8 +39,11 @@ export interface PromptInfo {
   /** Everything the call needs, least to most sensitive; an unlock from
    * the card covers these unless it includes the others too. */
   capabilities: Capability[];
-  /** One line per argument, shortened. */
+  /** One line per argument, shortened; for a batch, its counts. */
   targets: string[];
+  /** For a batch: every operation with its values in full, so the user can
+   * read all of them before approving. */
+  operations?: BatchLine[];
   /** Set when approving needs a second, confirming click. */
   large?: LargeChange;
   /** SHA-256 of the tool and its arguments, hex; empty until computed. */
@@ -57,6 +70,8 @@ export interface Prompt {
 
 interface Entry extends Prompt {
   key: string;
+  /** The size of `info` as JSON. */
+  bytes: number;
   /** Ends the prompt with a decision or an error; later calls do nothing. */
   settle(outcome: Decision | ToolError): void;
 }
@@ -94,6 +109,47 @@ export function describeTargets(args: unknown): string[] {
   return lines.length > MAX_TARGET_LINES
     ? [...lines.slice(0, MAX_TARGET_LINES), `and ${lines.length - MAX_TARGET_LINES} more`]
     : lines;
+}
+
+/** A batch's counts and options, and every operation with its values in
+ * full, so no operation or part of a value hides behind another. */
+export function describeBatch(args: unknown): { targets: string[]; operations: BatchLine[] } {
+  const {
+    operations = [],
+    dryRun,
+    stopOnError,
+  } = (args ?? {}) as {
+    operations?: Record<string, unknown>[];
+    dryRun?: boolean | null;
+    stopOnError?: boolean | null;
+  };
+  const counts = (['create', 'update', 'move', 'delete'] as const)
+    .map((kind) => [kind, operations.filter((op) => op.op === kind).length] as const)
+    .filter(([, n]) => n > 0)
+    .map(([kind, n]) => `${n.toLocaleString()} ${kind}`);
+  const targets = [
+    `${operations.length.toLocaleString()} operation${operations.length === 1 ? '' : 's'}: ${counts.join(', ')}`,
+  ];
+  if (dryRun) {
+    targets.push('dry run: changes nothing');
+  }
+  if (stopOnError === false) {
+    targets.push('keeps going after a failure');
+  }
+  const field = (key: string, v: unknown): BatchLine['fields'][number] => {
+    const value = typeof v === 'string' ? v : JSON.stringify(v);
+    const site = key === 'url' ? URL.parse(value)?.origin : undefined;
+    return site && site !== 'null' ? { key, value, site } : { key, value };
+  };
+  return {
+    targets,
+    operations: operations.map((op) => ({
+      op: String(op.op),
+      fields: Object.entries(op)
+        .filter(([key, v]) => key !== 'op' && v !== null && v !== undefined)
+        .map(([key, v]) => field(key, v)),
+    })),
+  };
 }
 
 async function sha256Hex(text: string): Promise<string> {
@@ -157,6 +213,27 @@ export class Prompts {
       );
     }
     const requestId = crypto.randomUUID();
+    const info: PromptInfo = {
+      requestId,
+      caller: call.caller,
+      tool: call.tool,
+      capabilities,
+      ...(call.tool === 'bookmarks_batch'
+        ? describeBatch(call.args)
+        : { targets: describeTargets(call.args) }),
+      ...(large && { large }),
+      digest: '',
+      expiresAt: this.now() + PROMPT_TTL_MS,
+    };
+    // The digest added later is a fixed 64 characters.
+    const bytes = new TextEncoder().encode(JSON.stringify(info)).length + 64;
+    const held = [...this.entries.values()].reduce((sum, entry) => sum + entry.bytes, 0);
+    if (held + bytes > MAX_PROMPT_BYTES) {
+      throw new ToolError(
+        'too_many_pending',
+        `the requests waiting for approval would hold more than ${MAX_PROMPT_BYTES >> 20} MiB, more than the browser can show; wait for the user to decide, or split the request`,
+      );
+    }
     let settle!: (decision: Decision | ToolError) => void;
     const decision = new Promise<Decision>((resolve, reject) => {
       settle = (d) => {
@@ -184,16 +261,8 @@ export class Prompts {
     outcome.catch(() => {});
     const entry: Entry = {
       key,
-      info: {
-        requestId,
-        caller: call.caller,
-        tool: call.tool,
-        capabilities,
-        targets: describeTargets(call.args),
-        ...(large && { large }),
-        digest: '',
-        expiresAt: this.now() + PROMPT_TTL_MS,
-      },
+      bytes,
+      info,
       outcome,
       settle,
     };

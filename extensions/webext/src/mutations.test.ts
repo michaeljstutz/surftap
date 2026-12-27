@@ -291,6 +291,6 @@ describe('mutation tools', () => {
     });
     expect(saved).toHaveLength(1);
     expect(writes.remove).not.toHaveBeenCalled();
-    expect(requireAccess.mock.calls).toEqual([['delete'], ['delete', false]]);
+    expect(requireAccess.mock.calls).toEqual([[['delete']], [['delete'], false]]);
   });
 });

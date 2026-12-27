@@ -35,7 +35,7 @@
         },
         {
           "id": "2",
-          "title": "Other bookmarks",
+          "title": "",
           "path": "/other",
           "role": "other",
           "storage": "local",
@@ -46,7 +46,7 @@
         }
       ],
       "warnings": [
-        "root \"Other bookmarks\" (2) is overridden: hidden"
+        "root (2) is overridden: hidden"
       ],
       "access": {
         "settings": {

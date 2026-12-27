@@ -25,6 +25,9 @@ export interface BookmarkWrites {
   removeTree: (id: string) => Promise<void>;
   /** A read, so a batch can check a folder just before deleting it. */
   getSubTree: (id: string) => Promise<TreeNode[]>;
+  /** A read of one node without its children, so a batch can check where
+   * a node is just before changing it. */
+  get: (id: string) => Promise<TreeNode[]>;
 }
 
 export const browserWrites: BookmarkWrites = {
@@ -34,6 +37,7 @@ export const browserWrites: BookmarkWrites = {
   remove: (id) => browser.bookmarks.remove(id),
   removeTree: (id) => browser.bookmarks.removeTree(id),
   getSubTree: (id) => browser.bookmarks.getSubTree(id),
+  get: (id) => browser.bookmarks.get(id),
 };
 
 function checkUrl(url: string): void {
