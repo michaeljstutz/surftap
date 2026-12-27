@@ -21,6 +21,7 @@ mod filter;
 mod mcp;
 mod netscape;
 mod pairing;
+mod restore;
 mod snapshots;
 mod store;
 mod tokens;
@@ -61,6 +62,7 @@ pub struct Hub {
     sessions: Mutex<web::Sessions>,
     tokens: Mutex<Vec<store::StoredToken>>,
     approvals: approvals::Approvals,
+    restore_plans: restore::Plans,
     /// `APPROVAL_HOLD` in milliseconds; tests shorten it.
     approval_hold_ms: AtomicU64,
 }
@@ -193,6 +195,7 @@ impl Hub {
             sessions: Mutex::new(web::Sessions::default()),
             tokens: Mutex::new(tokens),
             approvals: approvals::Approvals::default(),
+            restore_plans: restore::Plans::default(),
             approval_hold_ms: AtomicU64::new(approvals::APPROVAL_HOLD.as_millis() as u64),
         })
     }
@@ -607,6 +610,7 @@ mod tests {
             sessions: Mutex::new(web::Sessions::default()),
             tokens: Mutex::new(Vec::new()),
             approvals: approvals::Approvals::default(),
+            restore_plans: restore::Plans::default(),
             approval_hold_ms: AtomicU64::new(approvals::APPROVAL_HOLD.as_millis() as u64),
         }
     }

@@ -259,6 +259,35 @@ describe('dispatch with prompts', () => {
     expect(prompts.list()).toEqual([]);
   });
 
+  it('asks before every change the hub admin starts, even in an unlock window', async () => {
+    const prompts = new Prompts(() => {});
+    const runs: unknown[] = [];
+    const tools = new Map<string, Tool>([
+      ['reader', { capability: 'read', run: async () => 'read it' }],
+      ['writer', { capability: 'write', run: async (args) => runs.push(args) }],
+    ]);
+    const deps: DispatchDeps = { prompts, requireAccess: allow };
+    const dispatch = createDispatch(tools, deps);
+    const pending: string[] = [];
+    const admin = (c: ToolCall): ToolCall => ({ ...c, caller: 'SurfTap admin', callerId: 'admin' });
+    const run = (c: ToolCall) => dispatch(c, (p) => pending.push(p.requestId));
+
+    expect(await run(admin(call('reader')))).toMatchObject({ result: 'read it' });
+    expect(await run(call('writer', 1))).toMatchObject({ type: 'call_result' });
+    expect(pending).toEqual([]);
+    const reply = run(admin(call('writer', 2)));
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    expect(runs).toEqual([1]);
+    prompts.decide(pending[0]!, { type: 'approve' });
+    expect(await reply).toMatchObject({ type: 'call_result' });
+    expect(runs).toEqual([1, 2]);
+
+    const unprompted = testDispatch(tools, { requireAccess: allow });
+    expect(await unprompted(admin(call('writer', 3)))).toMatchObject({
+      code: 'approval_required',
+    });
+  });
+
   it('fails with approval_required when no prompts are available', async () => {
     const dispatch = testDispatch(
       new Map<string, Tool>([['reader', { capability: 'read', run: async () => 1 }]]),

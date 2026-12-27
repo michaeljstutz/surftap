@@ -73,7 +73,7 @@ enum Command {
         #[command(subcommand)]
         action: Option<AdminAction>,
     },
-    /// List, show, export, or compare bookmark snapshots.
+    /// List, show, export, compare, or restore bookmark snapshots.
     Snapshots {
         #[command(flatten)]
         admin: AdminArgs,
@@ -146,6 +146,16 @@ enum SnapshotsAction {
     /// `to`, compare with the browser's bookmarks now, which it may ask you
     /// to approve.
     Diff { from: String, to: Option<String> },
+    /// Put the browser's bookmarks back as they were in a snapshot:
+    /// recreate deleted items, move items back, and revert renames and URL
+    /// changes. Nothing is deleted. Shows the plan first; the browser asks
+    /// you to approve it.
+    Restore {
+        snapshot_id: String,
+        /// Apply without asking here (the browser still asks).
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 fn parse_ws_url(value: &str) -> Result<String, String> {
@@ -264,6 +274,16 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 }
                 SnapshotsAction::Export { snapshot_id } => {
                     client::export_snapshot(&client, &snapshot_id, &mut out).await?;
+                }
+                SnapshotsAction::Restore { snapshot_id, yes } => {
+                    client::restore_snapshot(
+                        &client,
+                        &snapshot_id,
+                        yes,
+                        &mut std::io::stdin().lock(),
+                        &mut out,
+                    )
+                    .await?;
                 }
                 SnapshotsAction::Diff { from, to } => {
                     let mut err = std::io::stderr();
