@@ -9,6 +9,7 @@ use data_encoding::BASE64URL_NOPAD;
 use reqwest::{Method, StatusCode};
 
 use crate::admin::{LoginLink, PairingRequest, PairingStatus, StartedPairing, TargetSummary};
+use crate::diff::{self, SnapshotDiff};
 use crate::snapshots::{SnapshotSummary, StoredSnapshot};
 use crate::store::{open_data_dir, read_admin_key};
 use crate::tokens::{CreatedToken, TokenSummary, valid_token_name};
@@ -375,6 +376,155 @@ pub async fn show_snapshot(
     }
 }
 
+async fn snapshot(client: &AdminClient, id: &str) -> Result<StoredSnapshot, Error> {
+    let response = client
+        .call(Method::GET, &format!("/snapshots/{}", url_component(id)))
+        .await?;
+    match response.status() {
+        StatusCode::OK => Ok(response.json().await?),
+        StatusCode::NOT_FOUND => Err(format!("no snapshot {id}").into()),
+        _ => Err(http_error(response).await),
+    }
+}
+
+/// Prints a snapshot as a Netscape bookmark file, which browsers import.
+pub async fn export_snapshot(
+    client: &AdminClient,
+    id: &str,
+    out: &mut impl Write,
+) -> Result<(), Error> {
+    let response = client
+        .call(
+            Method::GET,
+            &format!("/snapshots/{}/export", url_component(id)),
+        )
+        .await?;
+    match response.status() {
+        StatusCode::OK => {
+            out.write_all(&response.bytes().await?)?;
+            Ok(())
+        }
+        StatusCode::NOT_FOUND => Err(format!("no snapshot {id}").into()),
+        _ => Err(http_error(response).await),
+    }
+}
+
+/// Prints what changed from snapshot `from` to `to`. Without `to`, the
+/// browser `from` came from first saves a snapshot of its bookmarks now,
+/// which it may ask the user to approve; `from` is read first, since saving
+/// the new one may remove it under retention.
+pub async fn diff_snapshots(
+    client: &AdminClient,
+    from: &str,
+    to: Option<&str>,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> Result<(), Error> {
+    let Some(to) = to else {
+        let before = snapshot(client, from).await?;
+        let instance_id = &before.summary.instance_id;
+        writeln!(
+            err,
+            "Asking {instance_id} for its bookmarks now; approve the request in that browser if it asks."
+        )?;
+        let taken: surftap_protocol::SnapshotResult = client
+            .json(
+                Method::POST,
+                &format!("/targets/{}/snapshot", url_component(instance_id)),
+            )
+            .await?;
+        let now = snapshot(client, &taken.snapshot_id).await?;
+        if now.summary.instance_id != before.summary.instance_id {
+            return Err(
+                format!("{instance_id} answered with a snapshot of another browser").into(),
+            );
+        }
+        write_diff(&diff::diff(&before, &now), out)?;
+        return Ok(());
+    };
+    let response = client
+        .call(
+            Method::GET,
+            &format!(
+                "/snapshots/{}/diff/{}",
+                url_component(from),
+                url_component(to)
+            ),
+        )
+        .await?;
+    if !response.status().is_success() {
+        return Err(http_error(response).await);
+    }
+    let diff: SnapshotDiff = response.json().await?;
+    write_diff(&diff, out)?;
+    Ok(())
+}
+
+/// Bookmark text with control characters escaped, so a title cannot move
+/// the cursor or forge lines in the terminal.
+fn shown(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            let escaped: Vec<char> = if c.is_control() {
+                c.escape_default().collect()
+            } else {
+                vec![c]
+            };
+            escaped
+        })
+        .collect()
+}
+
+fn write_diff(diff: &SnapshotDiff, out: &mut impl Write) -> io::Result<()> {
+    writeln!(out, "From {} to {}", diff.from, diff.to)?;
+    if diff.removed.is_empty()
+        && diff.added.is_empty()
+        && diff.moved.is_empty()
+        && diff.changed.is_empty()
+    {
+        return writeln!(out, "No changes.");
+    }
+    for (heading, items) in [("Removed", &diff.removed), ("Added", &diff.added)] {
+        if items.is_empty() {
+            continue;
+        }
+        writeln!(out, "{heading} ({}):", items.len())?;
+        for item in items {
+            let detail = match (&item.url, item.inside) {
+                (Some(url), _) => format!("  {}", shown(url)),
+                (None, 0) => String::new(),
+                (None, n) => format!("  ({n} inside)"),
+            };
+            writeln!(out, "  {}{detail}", shown(&item.path))?;
+        }
+    }
+    if !diff.moved.is_empty() {
+        writeln!(out, "Moved ({}):", diff.moved.len())?;
+        for moved in &diff.moved {
+            writeln!(
+                out,
+                "  {} -> {}",
+                shown(&moved.from_path),
+                shown(&moved.to_path)
+            )?;
+        }
+    }
+    if !diff.changed.is_empty() {
+        writeln!(out, "Changed ({}):", diff.changed.len())?;
+        for changed in &diff.changed {
+            let mut parts = Vec::new();
+            if let Some(title) = &changed.title {
+                parts.push(format!("title {:?} -> {:?}", title.from, title.to));
+            }
+            if let Some(url) = &changed.url {
+                parts.push(format!("url {} -> {}", shown(&url.from), shown(&url.to)));
+            }
+            writeln!(out, "  {}  {}", shown(&changed.path), parts.join("; "))?;
+        }
+    }
+    Ok(())
+}
+
 /// Percent-encodes everything but unreserved characters.
 fn url_component(text: &str) -> String {
     text.bytes()
@@ -428,6 +578,53 @@ fn unix_time(secs: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::unix_time;
+
+    #[test]
+    fn diff_output_escapes_control_characters() {
+        use crate::diff::{Change, Changed, DiffItem, Moved, SnapshotDiff};
+        use surftap_protocol::BookmarkKind;
+        let evil = "/bar/A\u{1b}[2J\rB\nRemoved (9):";
+        let diff = SnapshotDiff {
+            from: "snap_a".into(),
+            to: "snap_b".into(),
+            removed: vec![DiffItem {
+                id: "5".into(),
+                kind: BookmarkKind::Bookmark,
+                title: "A".into(),
+                url: Some("https://a/\u{1b}]8;;x".into()),
+                path: evil.into(),
+                inside: 0,
+            }],
+            added: Vec::new(),
+            moved: vec![Moved {
+                id: "6".into(),
+                kind: BookmarkKind::Bookmark,
+                title: "B".into(),
+                from_path: evil.into(),
+                to_path: "/other/B".into(),
+            }],
+            changed: vec![Changed {
+                id: "7".into(),
+                kind: BookmarkKind::Bookmark,
+                path: evil.into(),
+                title: Some(Change {
+                    from: "a\n".into(),
+                    to: "b".into(),
+                }),
+                url: None,
+            }],
+        };
+        let mut out = Vec::new();
+        super::write_diff(&diff, &mut out).unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert!(!text.contains(['\u{1b}', '\r']), "{text:?}");
+        // One line per heading and item, no forged ones.
+        assert_eq!(text.lines().count(), 7, "{text}");
+        assert!(
+            text.contains("/bar/A\\u{1b}[2J\\rB\\nRemoved (9):"),
+            "{text}"
+        );
+    }
 
     #[test]
     fn unix_time_formats_utc() {

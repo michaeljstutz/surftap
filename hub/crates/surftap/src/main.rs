@@ -73,7 +73,7 @@ enum Command {
         #[command(subcommand)]
         action: Option<AdminAction>,
     },
-    /// List or show bookmark snapshots saved before changes.
+    /// List, show, export, or compare bookmark snapshots.
     Snapshots {
         #[command(flatten)]
         admin: AdminArgs,
@@ -140,6 +140,12 @@ enum SnapshotsAction {
     },
     /// Print a snapshot as JSON.
     Show { snapshot_id: String },
+    /// Print a snapshot as an HTML bookmark file that browsers import.
+    Export { snapshot_id: String },
+    /// Show what changed between two snapshots of one browser. Without
+    /// `to`, compare with the browser's bookmarks now, which it may ask you
+    /// to approve.
+    Diff { from: String, to: Option<String> },
 }
 
 fn parse_ws_url(value: &str) -> Result<String, String> {
@@ -255,6 +261,14 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
                 }
                 SnapshotsAction::Show { snapshot_id } => {
                     client::show_snapshot(&client, &snapshot_id, &mut out).await?;
+                }
+                SnapshotsAction::Export { snapshot_id } => {
+                    client::export_snapshot(&client, &snapshot_id, &mut out).await?;
+                }
+                SnapshotsAction::Diff { from, to } => {
+                    let mut err = std::io::stderr();
+                    client::diff_snapshots(&client, &from, to.as_deref(), &mut out, &mut err)
+                        .await?;
                 }
             }
         }

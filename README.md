@@ -153,13 +153,23 @@ request; it expires or you deny it.
 `bookmarks_export_snapshot` saves the browser's whole tree on the hub, and
 `bookmarks_update`, `bookmarks_move`, `bookmarks_delete`, and any batch that
 does more than create save one before changing anything; if the hub cannot save it, nothing changes. Each browser keeps its newest 50
-snapshots plus the first of each day for 14 days. List and view them with:
+snapshots plus the first of each day for 14 days. List, view, export, and
+compare them with:
 
 ```bash
 surftap snapshots                          # newest first, every browser
 surftap snapshots list --target <instanceId>
 surftap snapshots show <snapshotId>        # the full snapshot as JSON
+surftap snapshots export <snapshotId> > bookmarks.html
+surftap snapshots diff <from> [<to>]       # removed, added, moved, changed
 ```
+
+`export` writes the HTML bookmark file every major browser imports
+(managed bookmarks are left out). `diff` matches bookmarks by ID, so both
+snapshots must be of the same browser; without `<to>` it compares with that
+browser's bookmarks now, which the hub asks the browser for as
+`SurfTap admin`. That request needs `read` access like any other, so the
+browser may ask you to approve it.
 
 ## Documentation
 

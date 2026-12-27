@@ -10,9 +10,11 @@ use axum::{Json, Router};
 use data_encoding::BASE64URL_NOPAD;
 use serde::{Deserialize, Serialize};
 
-use crate::Hub;
+use crate::approvals::{APPROVAL_TTL, Waited};
+use crate::diff::{self, SnapshotDiff};
 use crate::snapshots::{self, SnapshotSummary, StoredSnapshot};
 use crate::tokens::{CreatedToken, TokenError, TokenSummary};
+use crate::{CallError, CallOutcome, Hub, netscape};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -106,7 +108,10 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
         .route("/tokens", get(tokens))
         .route("/tokens/{name}", post(create_token).delete(revoke_token))
         .route("/snapshots", get(snapshots))
+        .route("/targets/{instance_id}/snapshot", post(take_snapshot))
         .route("/snapshots/{id}", get(snapshot))
+        .route("/snapshots/{id}/export", get(export_snapshot))
+        .route("/snapshots/{from}/diff/{to}", get(diff_snapshots))
         .route_layer(middleware::from_fn_with_state(hub, require_admin))
 }
 
@@ -259,17 +264,131 @@ async fn snapshots(State(hub): State<Arc<Hub>>, Query(query): Query<SnapshotQuer
     }
 }
 
-async fn snapshot(State(hub): State<Arc<Hub>>, Path(id): Path<String>) -> Response {
+/// The snapshot `id`, or the response to send instead.
+async fn read_snapshot(hub: &Hub, id: String) -> Result<StoredSnapshot, Response> {
     let dir = hub.data_dir.clone();
     let read = tokio::task::spawn_blocking(move || snapshots::read(&dir, &id)).await;
     match read.map_err(std::io::Error::other).and_then(|r| r) {
-        Ok(Some(snapshot)) => Json::<StoredSnapshot>(snapshot).into_response(),
-        Ok(None) => (StatusCode::NOT_FOUND, "no such snapshot").into_response(),
+        Ok(Some(snapshot)) => Ok(snapshot),
+        Ok(None) => Err((StatusCode::NOT_FOUND, "no such snapshot").into_response()),
         Err(err) => {
             tracing::error!(%err, "could not read a snapshot");
-            (
+            Err((
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "could not read the snapshot",
+            )
+                .into_response())
+        }
+    }
+}
+
+async fn snapshot(State(hub): State<Arc<Hub>>, Path(id): Path<String>) -> Response {
+    match read_snapshot(&hub, id).await {
+        Ok(snapshot) => Json(snapshot).into_response(),
+        Err(response) => response,
+    }
+}
+
+/// A browser-importable HTML file, sent as a download.
+async fn export_snapshot(State(hub): State<Arc<Hub>>, Path(id): Path<String>) -> Response {
+    let snapshot = match read_snapshot(&hub, id).await {
+        Ok(snapshot) => snapshot,
+        Err(response) => return response,
+    };
+    let filename = format!("surftap-{}.html", snapshot.summary.snapshot_id);
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8".to_owned()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{filename}\""),
+            ),
+            // Bookmark titles are the browser's data; never render them here.
+            (header::CONTENT_SECURITY_POLICY, "sandbox".to_owned()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
+        ],
+        netscape::to_html(&snapshot.nodes),
+    )
+        .into_response()
+}
+
+async fn diff_snapshots(
+    State(hub): State<Arc<Hub>>,
+    Path((from, to)): Path<(String, String)>,
+) -> Response {
+    let from = match read_snapshot(&hub, from).await {
+        Ok(snapshot) => snapshot,
+        Err(response) => return response,
+    };
+    let to = match read_snapshot(&hub, to).await {
+        Ok(snapshot) => snapshot,
+        Err(response) => return response,
+    };
+    if from.summary.instance_id != to.summary.instance_id {
+        return (
+            StatusCode::BAD_REQUEST,
+            "the snapshots are of different browsers",
+        )
+            .into_response();
+    }
+    Json::<SnapshotDiff>(diff::diff(&from, &to)).into_response()
+}
+
+/// How hub-started calls name themselves on the browser's approval card.
+const ADMIN_CALLER: &str = "SurfTap admin";
+/// Not a token ID (those start with `tok_`), so only these calls can
+/// collect the answers to their own approvals.
+const ADMIN_CALLER_ID: &str = "admin";
+
+/// Asks the browser for a snapshot of its bookmarks now. It needs the
+/// browser's `read` access like any read, so it may wait for the user to
+/// approve it there, for as long as the prompt stays open.
+async fn take_snapshot(State(hub): State<Arc<Hub>>, Path(instance_id): Path<String>) -> Response {
+    if hub.extension(&instance_id).is_none() {
+        return (StatusCode::NOT_FOUND, "no such target").into_response();
+    }
+    let args = serde_json::json!({ "note": "requested from the admin" });
+    let answer = match hub
+        .call(
+            &instance_id,
+            "bookmarks_export_snapshot",
+            ADMIN_CALLER,
+            ADMIN_CALLER_ID,
+            args,
+        )
+        .await
+    {
+        Ok(CallOutcome::Done(result)) => Ok(result),
+        Ok(CallOutcome::Pending(id)) => {
+            match hub.approvals.wait(&id, ADMIN_CALLER_ID, APPROVAL_TTL).await {
+                Waited::Done(result) => result,
+                Waited::Pending { .. } | Waited::Unknown => Err(CallError::Timeout),
+            }
+        }
+        Err(err) => Err(err),
+    };
+    let result = answer.and_then(|value| {
+        serde_json::from_value::<surftap_protocol::SnapshotResult>(value)
+            .map_err(|_| CallError::Malformed)
+    });
+    match result {
+        Ok(result) => Json(result).into_response(),
+        Err(CallError::Offline) => (StatusCode::CONFLICT, "the browser is offline").into_response(),
+        Err(CallError::Failed { message, .. }) => (
+            StatusCode::CONFLICT,
+            format!("the browser refused: {message}"),
+        )
+            .into_response(),
+        Err(CallError::Timeout) => (
+            StatusCode::GATEWAY_TIMEOUT,
+            "the browser did not answer in time",
+        )
+            .into_response(),
+        Err(err) => {
+            tracing::warn!(?err, %instance_id, "a requested snapshot failed");
+            (
+                StatusCode::BAD_GATEWAY,
+                "the browser could not send a snapshot",
             )
                 .into_response()
         }
