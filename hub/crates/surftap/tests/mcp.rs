@@ -1073,6 +1073,281 @@ async fn export_snapshot_saves_what_the_browser_sends() {
     );
 }
 
+/// Plays an extension answering a snapshot call with `nodes`, after asking
+/// the user first when `ask`. Returns the call and the saved snapshot's ID.
+async fn send_snapshot(socket: &mut common::Socket, nodes: Value, ask: bool) -> (Value, String) {
+    let call = recv(socket).await;
+    let id = call["callId"].clone();
+    if ask {
+        send(
+            socket,
+            json!({"type": "call_pending", "callId": id, "requestId": "r1", "expiresAt": "2026-12-26T12:10:00.000Z"}),
+        )
+        .await;
+    }
+    let data = json!({"nodes": nodes}).to_string();
+    send(
+        socket,
+        json!({"type": "snapshot_part", "callId": id, "data": data, "last": true}),
+    )
+    .await;
+    let saved = recv(socket).await;
+    assert_eq!(saved["type"], "snapshot_saved", "{saved}");
+    send(
+        socket,
+        json!({"type": "call_result", "callId": id, "result": saved["snapshot"]}),
+    )
+    .await;
+    (
+        call,
+        saved["snapshot"]["snapshotId"].as_str().unwrap().to_owned(),
+    )
+}
+
+fn folder(id: &str, parent: &str, title: &str, path: &str) -> Value {
+    json!({"id": id, "parentId": parent, "index": 0, "kind": "folder", "title": title, "path": path})
+}
+
+fn bookmark(id: &str, parent: &str, title: &str, path: &str) -> Value {
+    json!({"id": id, "parentId": parent, "index": 0, "kind": "bookmark", "title": title, "url": format!("https://{id}.example/"), "path": path})
+}
+
+#[tokio::test]
+async fn comparing_with_the_browser_keeps_a_baseline_retention_removes() {
+    let hub = spawn_hub(&[]).await;
+    let token = create_token(&hub, "agent").await;
+    let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
+    let nodes = json!([
+        folder("1", "0", "Bar", "/bar"),
+        bookmark("5", "1", "Rust", "/bar/Rust")
+    ]);
+    // The day's first snapshot is kept regardless; the baseline after it
+    // is not once 50 newer ones exist.
+    let mut ids = Vec::new();
+    for _ in 0..51 {
+        let request = tool_call(
+            &hub,
+            &token,
+            "bookmarks_export_snapshot",
+            json!({"target": extension_instance_id()}),
+        );
+        let ((_, id), _) = tokio::join!(send_snapshot(&mut socket, nodes.clone(), false), request);
+        ids.push(id);
+        // Distinct milliseconds keep the IDs in the order they were taken.
+        tokio::time::sleep(std::time::Duration::from_millis(2)).await;
+    }
+    let baseline = &ids[1];
+    let client = admin_client(&hub);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let now = json!([folder("1", "0", "Bar", "/bar")]);
+    let (diffed, _) = tokio::join!(
+        surftap::client::diff_snapshots(&client, baseline, None, &mut out, &mut err),
+        send_snapshot(&mut socket, now, false),
+    );
+    diffed.unwrap();
+    let out = String::from_utf8(out).unwrap();
+    assert!(
+        out.contains("Removed (1):\n  /bar/Rust  https://5.example/\n"),
+        "{out}"
+    );
+    let gone = admin_request(&hub, Method::GET, &format!("/snapshots/{baseline}"), &[]).await;
+    assert_eq!(gone.status(), 404, "retention removed the baseline");
+}
+
+/// Saves a copy of snapshot `id` as another browser's; returns its ID.
+fn copy_to_other_browser(hub: &common::TestHub, id: &str) -> String {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+    let root = hub.data_dir.path().join("snapshots");
+    let file = std::fs::read(
+        root.join(extension_instance_id())
+            .join(format!("{id}.json.gz")),
+    )
+    .unwrap();
+    let mut json = Vec::new();
+    flate2::read::GzDecoder::new(file.as_slice())
+        .read_to_end(&mut json)
+        .unwrap();
+    let mut snapshot: Value = serde_json::from_slice(&json).unwrap();
+    let copy = format!("{}_other", &id[..18]);
+    snapshot["snapshotId"] = json!(copy);
+    snapshot["instanceId"] = json!("tgt_other");
+    let dir = root.join("tgt_other");
+    std::fs::create_dir(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(snapshot.to_string().as_bytes()).unwrap();
+    let path = dir.join(format!("{copy}.json.gz"));
+    std::fs::write(&path, encoder.finish().unwrap()).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    copy
+}
+
+#[tokio::test]
+async fn snapshots_compare_with_the_browser_now_and_export() {
+    let hub = spawn_hub(&[]).await;
+    let token = create_token(&hub, "agent").await;
+    let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
+    let mut bar = folder("1", "0", "Bookmarks bar", "/bar");
+    bar["role"] = json!("bar");
+    let before = json!([
+        bar,
+        bookmark("5", "1", "Rust", "/bar/Rust"),
+        folder("6", "1", "Dev", "/bar/Dev"),
+        bookmark("7", "6", "Docs", "/bar/Dev/Docs"),
+    ]);
+    let request = tool_call(
+        &hub,
+        &token,
+        "bookmarks_export_snapshot",
+        json!({"target": extension_instance_id()}),
+    );
+    let ((_, from), _) = tokio::join!(send_snapshot(&mut socket, before, false), request);
+
+    let client = admin_client(&hub);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let now = json!([
+        bar,
+        bookmark("5", "1", "Rust Lang", "/bar/Rust Lang"),
+        bookmark("8", "1", "New", "/bar/New"),
+    ]);
+    let (diffed, (call, to)) = tokio::join!(
+        surftap::client::diff_snapshots(&client, &from, None, &mut out, &mut err),
+        send_snapshot(&mut socket, now, true),
+    );
+    diffed.unwrap();
+    // The hub asks under its own name, through the browser's usual gate.
+    assert_eq!(call["tool"], "bookmarks_export_snapshot");
+    assert_eq!(call["caller"], "SurfTap admin");
+    assert_eq!(call["callerId"], "admin");
+    assert_eq!(call["args"], json!({"note": "requested from the admin"}));
+    assert!(
+        String::from_utf8(err)
+            .unwrap()
+            .contains("approve the request in that browser")
+    );
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        format!(
+            "From {from} to {to}
+Removed (1):
+  /bar/Dev  (1 inside)
+Added (1):
+  /bar/New  https://8.example/
+Changed (1):
+  /bar/Rust Lang  title \"Rust\" -> \"Rust Lang\"
+"
+        )
+    );
+
+    // Two saved snapshots compare without asking the browser.
+    let mut out = Vec::new();
+    surftap::client::diff_snapshots(&client, &to, Some(&to), &mut out, &mut Vec::new())
+        .await
+        .unwrap();
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        format!("From {to} to {to}\nNo changes.\n")
+    );
+
+    let mut html = Vec::new();
+    surftap::client::export_snapshot(&client, &from, &mut html)
+        .await
+        .unwrap();
+    let html = String::from_utf8(html).unwrap();
+    assert!(
+        html.starts_with("<!DOCTYPE NETSCAPE-Bookmark-file-1>"),
+        "{html}"
+    );
+    assert!(html.contains("<DT><H3 PERSONAL_TOOLBAR_FOLDER=\"true\">Bookmarks bar</H3>"));
+    assert!(html.contains("<DT><A HREF=\"https://7.example/\">Docs</A>"));
+    let response =
+        admin_request(&hub, Method::GET, &format!("/snapshots/{from}/export"), &[]).await;
+    assert_eq!(response.headers()["content-security-policy"], "sandbox");
+    assert!(
+        response.headers()["content-disposition"]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment;")
+    );
+
+    // The CLI waits while the browser asks the user, and their refusal
+    // reaches it.
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let (diffed, _) = tokio::join!(
+        async {
+            let started = std::time::Instant::now();
+            let diffed =
+                surftap::client::diff_snapshots(&client, &from, None, &mut out, &mut err).await;
+            assert!(started.elapsed() >= std::time::Duration::from_millis(500));
+            diffed
+        },
+        async {
+            let call = recv(&mut socket).await;
+            send(
+                &mut socket,
+                json!({"type": "call_pending", "callId": call["callId"], "requestId": "r2", "expiresAt": "2026-12-26T12:10:00.000Z"}),
+            )
+            .await;
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            send(
+                &mut socket,
+                json!({"type": "call_error", "callId": call["callId"], "code": "denied", "message": "the user denied this request"}),
+            )
+            .await;
+        },
+    );
+    let message = diffed.unwrap_err().to_string();
+    assert!(
+        message.contains("the browser refused: the user denied this request"),
+        "{message}"
+    );
+
+    // Snapshots of different browsers do not compare: their IDs differ.
+    let other = copy_to_other_browser(&hub, &to);
+    let response = admin_request(
+        &hub,
+        Method::GET,
+        &format!("/snapshots/{from}/diff/{other}"),
+        &[],
+    )
+    .await;
+    assert_eq!(response.status(), 400);
+    // Nor when the browser answers with another browser's snapshot.
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let (diffed, _) = tokio::join!(
+        surftap::client::diff_snapshots(&client, &from, None, &mut out, &mut err),
+        async {
+            let call = recv(&mut socket).await;
+            send(
+                &mut socket,
+                json!({"type": "call_result", "callId": call["callId"], "result": {
+                    "snapshotId": other, "folderCount": 1, "bookmarkCount": 1
+                }}),
+            )
+            .await;
+        },
+    );
+    let message = diffed.unwrap_err().to_string();
+    assert!(
+        message.contains("a snapshot of another browser"),
+        "{message}"
+    );
+
+    for (path, status) in [
+        ("/targets/tgt_nope/snapshot", 404),
+        ("/snapshots/snap_nope/export", 404),
+    ] {
+        let method = if path.starts_with("/targets") {
+            Method::POST
+        } else {
+            Method::GET
+        };
+        let response = admin_request(&hub, method, path, &[]).await;
+        assert_eq!(response.status(), status, "{path}");
+    }
+}
+
 #[tokio::test]
 async fn mutations_forward_and_snapshot_under_their_own_name() {
     let hub = spawn_hub(&[]).await;
