@@ -1154,6 +1154,165 @@ async fn comparing_with_the_browser_keeps_a_baseline_retention_removes() {
     assert_eq!(gone.status(), 404, "retention removed the baseline");
 }
 
+#[tokio::test]
+async fn restores_run_as_one_batch_the_browser_approves() {
+    let hub = spawn_hub(&[]).await;
+    let token = create_token(&hub, "agent").await;
+    let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
+    let mut bar = folder("1", "0", "Bookmarks bar", "/bar");
+    bar["role"] = json!("bar");
+    let then = json!([
+        bar,
+        bookmark("5", "1", "Rust", "/bar/Rust"),
+        folder("6", "1", "Dev", "/bar/Dev"),
+        bookmark("7", "6", "Docs", "/bar/Dev/Docs"),
+    ]);
+    let request = tool_call(
+        &hub,
+        &token,
+        "bookmarks_export_snapshot",
+        json!({"target": extension_instance_id()}),
+    );
+    let ((_, snapshot), _) = tokio::join!(send_snapshot(&mut socket, then, false), request);
+    let now = json!([
+        bar,
+        bookmark("5", "1", "Rust Lang", "/bar/Rust Lang"),
+        bookmark("8", "1", "New", "/bar/New"),
+    ]);
+    let expected = json!([
+        {"op": "update", "id": "5", "title": "Rust"},
+        {"op": "create", "ref": "$r1", "parentId": "1", "title": "Dev"},
+        {"op": "create", "parentId": "$r1", "title": "Docs", "url": "https://7.example/"},
+    ]);
+
+    let client = admin_client(&hub);
+    let (mut out, mut yes) = (Vec::new(), "y\n".as_bytes());
+    let (restored, batch_snapshot) = tokio::join!(
+        surftap::client::restore_snapshot(&client, &snapshot, false, &mut yes, &mut out),
+        async {
+            let (call, _) = send_snapshot(&mut socket, now.clone(), true).await;
+            assert_eq!(call["args"], json!({"note": "before planning a restore"}));
+            // The batch, under the admin's name, through the usual gate.
+            let call = recv(&mut socket).await;
+            assert_eq!(call["tool"], "bookmarks_batch");
+            assert_eq!(call["caller"], "SurfTap admin");
+            assert_eq!(call["callerId"], "admin");
+            assert_eq!(call["args"], json!({"operations": expected}));
+            let id = call["callId"].clone();
+            send(
+                &mut socket,
+                json!({"type": "call_pending", "callId": id, "requestId": "r9", "expiresAt": "2026-12-26T12:10:00.000Z"}),
+            )
+            .await;
+            let data = json!({"nodes": now}).to_string();
+            send(
+                &mut socket,
+                json!({"type": "snapshot_part", "callId": id, "data": data, "last": true}),
+            )
+            .await;
+            let saved = recv(&mut socket).await;
+            assert_eq!(saved["type"], "snapshot_saved", "{saved}");
+            let snapshot_id = saved["snapshot"]["snapshotId"].clone();
+            send(
+                &mut socket,
+                json!({"type": "call_result", "callId": id, "result": {
+                    "operations": [
+                        {"index": 0, "op": "update", "status": "applied"},
+                        {"index": 1, "op": "create", "status": "applied", "ref": "$r1"},
+                        {"index": 2, "op": "create", "status": "failed", "error": {"code": "internal", "message": "the browser said no"}}
+                    ],
+                    "complete": false,
+                    "snapshotId": snapshot_id
+                }}),
+            )
+            .await;
+            snapshot_id.as_str().unwrap().to_owned()
+        },
+    );
+    assert!(
+        restored
+            .unwrap_err()
+            .to_string()
+            .contains("the restore did not finish")
+    );
+    let out = String::from_utf8(out).unwrap();
+    assert!(
+        out.contains(&format!("Restoring {snapshot} over the bookmarks now (")),
+        "{out}"
+    );
+    for line in [
+        "  update  /bar/Rust Lang  title \"Rust\"\n",
+        "  create  /bar/Dev  (folder)\n",
+        "  create  /bar/Dev/Docs  https://7.example/\n",
+        "Keeping 1 items added since the snapshot.\n",
+        "Apply these 3 changes? [y/N] ",
+        "Applied 2 of 3 changes.\n",
+        "Failed at /bar/Dev/Docs: the browser said no\n",
+    ] {
+        assert!(out.contains(line), "missing {line:?} in {out}");
+    }
+    assert!(out.contains(&format!(
+        "before the restore are in snapshot {batch_snapshot}."
+    )));
+
+    // Declining sends nothing to the browser.
+    let (mut out, mut no) = (Vec::new(), "n\n".as_bytes());
+    let (declined, _) = tokio::join!(
+        surftap::client::restore_snapshot(&client, &snapshot, false, &mut no, &mut out),
+        send_snapshot(&mut socket, now.clone(), false),
+    );
+    declined.unwrap();
+    assert!(
+        String::from_utf8(out)
+            .unwrap()
+            .ends_with("Nothing changed.\n")
+    );
+
+    // What the browser says comes back escaped.
+    let (mut out, mut yes) = (Vec::new(), "y\n".as_bytes());
+    let (refused, _) = tokio::join!(
+        surftap::client::restore_snapshot(&client, &snapshot, false, &mut yes, &mut out),
+        async {
+            send_snapshot(&mut socket, now.clone(), false).await;
+            let call = recv(&mut socket).await;
+            send(
+                &mut socket,
+                json!({"type": "call_error", "callId": call["callId"], "code": "denied", "message": "no\u{1b}[2J"}),
+            )
+            .await;
+        },
+    );
+    let refused = refused.unwrap_err().to_string();
+    assert!(
+        refused.contains("409") && refused.contains(r"no\u{1b}[2J"),
+        "{refused}"
+    );
+
+    // A plan applies once, refused or not.
+    let plan_path = format!("/snapshots/{snapshot}/restore");
+    let (planned, _) = tokio::join!(
+        admin_request(&hub, Method::POST, &plan_path, &[]),
+        send_snapshot(&mut socket, now, false),
+    );
+    let plan: Value = planned.json().await.unwrap();
+    let apply = format!("/restores/{}", plan["planId"].as_str().unwrap());
+    let (refused, _) = tokio::join!(admin_request(&hub, Method::POST, &apply, &[]), async {
+        let call = recv(&mut socket).await;
+        send(
+            &mut socket,
+            json!({"type": "call_error", "callId": call["callId"], "code": "denied", "message": "the user denied this request"}),
+        )
+        .await;
+    });
+    assert_eq!(refused.status(), 409);
+    assert_eq!(
+        admin_request(&hub, Method::POST, &apply, &[])
+            .await
+            .status(),
+        404
+    );
+}
+
 /// Saves a copy of snapshot `id` as another browser's; returns its ID.
 fn copy_to_other_browser(hub: &common::TestHub, id: &str) -> String {
     use std::io::{Read, Write};

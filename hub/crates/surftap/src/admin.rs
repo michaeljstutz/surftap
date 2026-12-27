@@ -12,9 +12,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::approvals::{APPROVAL_TTL, Waited};
 use crate::diff::{self, SnapshotDiff};
+use crate::restore::{self, RestorePlan};
 use crate::snapshots::{self, SnapshotSummary, StoredSnapshot};
 use crate::tokens::{CreatedToken, TokenError, TokenSummary};
 use crate::{CallError, CallOutcome, Hub, netscape};
+use surftap_protocol::{BatchResult, MAX_BATCH_OPERATIONS, SnapshotResult};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,6 +114,8 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
         .route("/snapshots/{id}", get(snapshot))
         .route("/snapshots/{id}/export", get(export_snapshot))
         .route("/snapshots/{from}/diff/{to}", get(diff_snapshots))
+        .route("/snapshots/{id}/restore", post(plan_restore))
+        .route("/restores/{plan_id}", post(apply_restore))
         .route_layer(middleware::from_fn_with_state(hub, require_admin))
 }
 
@@ -340,22 +344,17 @@ const ADMIN_CALLER: &str = "SurfTap admin";
 /// collect the answers to their own approvals.
 const ADMIN_CALLER_ID: &str = "admin";
 
-/// Asks the browser for a snapshot of its bookmarks now. It needs the
-/// browser's `read` access like any read, so it may wait for the user to
-/// approve it there, for as long as the prompt stays open.
-async fn take_snapshot(State(hub): State<Arc<Hub>>, Path(instance_id): Path<String>) -> Response {
-    if hub.extension(&instance_id).is_none() {
-        return (StatusCode::NOT_FOUND, "no such target").into_response();
-    }
-    let args = serde_json::json!({ "note": "requested from the admin" });
+/// Runs `tool` in the browser as the admin and waits for its answer,
+/// including while the browser asks the user, for as long as the prompt
+/// stays open.
+async fn admin_call<R: serde::de::DeserializeOwned>(
+    hub: &Hub,
+    instance_id: &str,
+    tool: &str,
+    args: serde_json::Value,
+) -> Result<R, Response> {
     let answer = match hub
-        .call(
-            &instance_id,
-            "bookmarks_export_snapshot",
-            ADMIN_CALLER,
-            ADMIN_CALLER_ID,
-            args,
-        )
+        .call(instance_id, tool, ADMIN_CALLER, ADMIN_CALLER_ID, args)
         .await
     {
         Ok(CallOutcome::Done(result)) => Ok(result),
@@ -367,31 +366,120 @@ async fn take_snapshot(State(hub): State<Arc<Hub>>, Path(instance_id): Path<Stri
         }
         Err(err) => Err(err),
     };
-    let result = answer.and_then(|value| {
-        serde_json::from_value::<surftap_protocol::SnapshotResult>(value)
-            .map_err(|_| CallError::Malformed)
-    });
-    match result {
-        Ok(result) => Json(result).into_response(),
-        Err(CallError::Offline) => (StatusCode::CONFLICT, "the browser is offline").into_response(),
-        Err(CallError::Failed { message, .. }) => (
+    let result = answer
+        .and_then(|value| serde_json::from_value::<R>(value).map_err(|_| CallError::Malformed));
+    result.map_err(|err| match err {
+        CallError::Offline => (StatusCode::CONFLICT, "the browser is offline").into_response(),
+        CallError::Failed { message, .. } => (
             StatusCode::CONFLICT,
             format!("the browser refused: {message}"),
         )
             .into_response(),
-        Err(CallError::Timeout) => (
+        CallError::Timeout => (
             StatusCode::GATEWAY_TIMEOUT,
             "the browser did not answer in time",
         )
             .into_response(),
-        Err(err) => {
-            tracing::warn!(?err, %instance_id, "a requested snapshot failed");
-            (
-                StatusCode::BAD_GATEWAY,
-                "the browser could not send a snapshot",
-            )
-                .into_response()
+        err => {
+            tracing::warn!(?err, %instance_id, tool, "an admin call to the browser failed");
+            (StatusCode::BAD_GATEWAY, "the browser call failed").into_response()
         }
+    })
+}
+
+/// Asks the browser for a snapshot of its bookmarks now. It needs the
+/// browser's `read` access like any read, so it may wait for the user to
+/// approve it there.
+async fn take_snapshot(State(hub): State<Arc<Hub>>, Path(instance_id): Path<String>) -> Response {
+    if hub.extension(&instance_id).is_none() {
+        return (StatusCode::NOT_FOUND, "no such target").into_response();
+    }
+    let args = serde_json::json!({ "note": "requested from the admin" });
+    match admin_call::<SnapshotResult>(&hub, &instance_id, "bookmarks_export_snapshot", args).await
+    {
+        Ok(result) => Json(result).into_response(),
+        Err(response) => response,
+    }
+}
+
+/// Works out the batch that restores snapshot `id`: takes a snapshot of the
+/// browser's bookmarks now (which it may ask the user to approve), compares,
+/// and keeps the plan for `apply_restore`.
+async fn plan_restore(State(hub): State<Arc<Hub>>, Path(id): Path<String>) -> Response {
+    let snapshot = match read_snapshot(&hub, id).await {
+        Ok(snapshot) => snapshot,
+        Err(response) => return response,
+    };
+    let instance_id = snapshot.summary.instance_id.clone();
+    if hub.extension(&instance_id).is_none() {
+        return (
+            StatusCode::CONFLICT,
+            "the snapshot's browser is no longer paired",
+        )
+            .into_response();
+    }
+    let args = serde_json::json!({ "note": "before planning a restore" });
+    let taken: SnapshotResult =
+        match admin_call(&hub, &instance_id, "bookmarks_export_snapshot", args).await {
+            Ok(taken) => taken,
+            Err(response) => return response,
+        };
+    let now = match read_snapshot(&hub, taken.snapshot_id).await {
+        Ok(now) => now,
+        Err(response) => return response,
+    };
+    if now.summary.instance_id != instance_id {
+        return (
+            StatusCode::BAD_GATEWAY,
+            "the browser answered with a snapshot of another browser",
+        )
+            .into_response();
+    }
+    let (steps, skipped, kept) = match restore::plan(&snapshot, &now) {
+        Ok(planned) => planned,
+        Err(message) => return (StatusCode::UNPROCESSABLE_ENTITY, message).into_response(),
+    };
+    if steps.len() > MAX_BATCH_OPERATIONS {
+        return (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!(
+                "restoring needs {} changes, more than one batch holds ({MAX_BATCH_OPERATIONS})",
+                steps.len()
+            ),
+        )
+            .into_response();
+    }
+    let operations = steps.iter().map(|step| step.op.clone()).collect();
+    let plan_id = hub.restore_plans.hold(&instance_id, operations);
+    Json(RestorePlan {
+        plan_id,
+        instance_id,
+        snapshot_id: snapshot.summary.snapshot_id,
+        basis_id: now.summary.snapshot_id,
+        steps,
+        skipped,
+        kept,
+    })
+    .into_response()
+}
+
+/// Applies a plan from `plan_restore` once, as one batch the browser asks
+/// the user to approve; the batch saves its own snapshot first.
+async fn apply_restore(State(hub): State<Arc<Hub>>, Path(plan_id): Path<String>) -> Response {
+    let Some((instance_id, operations)) = hub.restore_plans.take(&plan_id) else {
+        return (
+            StatusCode::NOT_FOUND,
+            "no such plan; plan the restore again",
+        )
+            .into_response();
+    };
+    if operations.is_empty() {
+        return (StatusCode::CONFLICT, "nothing to restore").into_response();
+    }
+    let args = serde_json::json!({ "operations": operations });
+    match admin_call::<BatchResult>(&hub, &instance_id, "bookmarks_batch", args).await {
+        Ok(result) => Json(result).into_response(),
+        Err(response) => response,
     }
 }
 

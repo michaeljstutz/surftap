@@ -10,9 +10,11 @@ use reqwest::{Method, StatusCode};
 
 use crate::admin::{LoginLink, PairingRequest, PairingStatus, StartedPairing, TargetSummary};
 use crate::diff::{self, SnapshotDiff};
+use crate::restore::RestorePlan;
 use crate::snapshots::{SnapshotSummary, StoredSnapshot};
 use crate::store::{open_data_dir, read_admin_key};
 use crate::tokens::{CreatedToken, TokenSummary, valid_token_name};
+use surftap_protocol::{BatchOp, BatchResult, BatchStatus};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 
@@ -96,7 +98,7 @@ fn is_loopback(url: &reqwest::Url) -> bool {
 async fn http_error(response: reqwest::Response) -> Error {
     let status = response.status();
     let body = response.text().await.unwrap_or_default();
-    format!("hub returned {status}: {body}").into()
+    format!("hub returned {status}: {}", shown(&body)).into()
 }
 
 /// Opens a pairing session, prints the pairing string, and asks the operator
@@ -457,6 +459,133 @@ pub async fn diff_snapshots(
     }
     let diff: SnapshotDiff = response.json().await?;
     write_diff(&diff, out)?;
+    Ok(())
+}
+
+/// Restores snapshot `id`: the hub compares it with the browser's bookmarks
+/// now (which the browser may ask the user to approve), this prints the
+/// plan, and after `yes` or a typed "y" the hub sends it as one batch for
+/// the browser to approve.
+pub async fn restore_snapshot(
+    client: &AdminClient,
+    id: &str,
+    yes: bool,
+    input: &mut impl BufRead,
+    out: &mut impl Write,
+) -> Result<(), Error> {
+    writeln!(
+        out,
+        "Asking the browser for its bookmarks now; approve the request in that browser if it asks."
+    )?;
+    let response = client
+        .call(
+            Method::POST,
+            &format!("/snapshots/{}/restore", url_component(id)),
+        )
+        .await?;
+    let plan: RestorePlan = match response.status() {
+        StatusCode::OK => response.json().await?,
+        StatusCode::NOT_FOUND => return Err(format!("no snapshot {id}").into()),
+        _ => return Err(http_error(response).await),
+    };
+    write_plan(&plan, out)?;
+    if plan.steps.is_empty() {
+        writeln!(out, "Nothing to restore.")?;
+        return Ok(());
+    }
+    if !yes {
+        write!(out, "Apply these {} changes? [y/N] ", plan.steps.len())?;
+        out.flush()?;
+        let mut answer = String::new();
+        input.read_line(&mut answer)?;
+        if !matches!(answer.trim(), "y" | "Y" | "yes") {
+            writeln!(out, "Nothing changed.")?;
+            return Ok(());
+        }
+    }
+    writeln!(
+        out,
+        "Sending the restore to {}; approve it in that browser.",
+        plan.instance_id
+    )?;
+    let result: BatchResult = client
+        .json(
+            Method::POST,
+            &format!("/restores/{}", url_component(&plan.plan_id)),
+        )
+        .await?;
+    let applied = result
+        .operations
+        .iter()
+        .filter(|o| o.status == BatchStatus::Applied)
+        .count();
+    writeln!(out, "Applied {applied} of {} changes.", plan.steps.len())?;
+    for failed in result
+        .operations
+        .iter()
+        .filter(|o| o.status == BatchStatus::Failed)
+    {
+        if let (Some(step), Some(error)) = (plan.steps.get(failed.index as usize), &failed.error) {
+            writeln!(
+                out,
+                "Failed at {}: {}",
+                shown(&step.path),
+                shown(&error.message)
+            )?;
+        }
+    }
+    if let Some(snapshot_id) = result.snapshot_id {
+        writeln!(
+            out,
+            "The bookmarks before the restore are in snapshot {}.",
+            shown(&snapshot_id)
+        )?;
+    }
+    if !result.complete {
+        return Err("the restore did not finish; see above for what was applied".into());
+    }
+    Ok(())
+}
+
+fn write_plan(plan: &RestorePlan, out: &mut impl Write) -> io::Result<()> {
+    writeln!(
+        out,
+        "Restoring {} over the bookmarks now ({}):",
+        plan.snapshot_id, plan.basis_id
+    )?;
+    for step in &plan.steps {
+        let path = shown(&step.path);
+        let now = step.now_path.as_deref().map(shown).unwrap_or_default();
+        match &step.op {
+            BatchOp::Create { url: Some(url), .. } => {
+                writeln!(out, "  create  {path}  {}", shown(url))?;
+            }
+            BatchOp::Create { .. } => writeln!(out, "  create  {path}  (folder)")?,
+            BatchOp::Move { .. } => writeln!(out, "  move    {now} -> {path}")?,
+            BatchOp::Update { title, url, .. } => {
+                let mut parts = Vec::new();
+                if let Some(title) = title {
+                    parts.push(format!("title {title:?}"));
+                }
+                if let Some(url) = url {
+                    parts.push(format!("url {}", shown(url)));
+                }
+                writeln!(out, "  update  {now}  {}", parts.join("; "))?;
+            }
+            BatchOp::Delete { .. } => writeln!(out, "  delete  {now}")?,
+        }
+    }
+    for skipped in &plan.skipped {
+        writeln!(
+            out,
+            "  skip    {}  ({})",
+            shown(&skipped.path),
+            skipped.reason
+        )?;
+    }
+    if plan.kept > 0 {
+        writeln!(out, "Keeping {} items added since the snapshot.", plan.kept)?;
+    }
     Ok(())
 }
 

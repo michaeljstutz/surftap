@@ -56,6 +56,9 @@ export interface DispatchDeps {
   unlock?(duration: UnlockDuration, scope?: readonly Capability[]): Promise<unknown>;
 }
 
+/** The caller ID the hub gives calls its admin starts. */
+const ADMIN_CALLER_ID = 'admin';
+
 /** Builds the dispatcher over `tools`, so tests can supply fakes. */
 export function createDispatch(tools: ReadonlyMap<string, Tool>, deps: DispatchDeps): Dispatch {
   return async (call, onPending, saveSnapshot = noSnapshots) => {
@@ -122,13 +125,18 @@ export function createDispatch(tools: ReadonlyMap<string, Tool>, deps: DispatchD
       if (tool.confirm && !ask && !large) {
         ask = await gate();
       }
-      if (large && !deps.prompts) {
+      // A change the hub's admin starts always prompts, even in an unlock
+      // window: the user approves each one.
+      const admin = call.callerId === ADMIN_CALLER_ID && needs.some((c) => c !== 'read');
+      if ((large || admin) && !deps.prompts) {
         throw new AccessDenied(
           'approval_required',
-          'this change is large enough to need the user to confirm it',
+          large
+            ? 'this change is large enough to need the user to confirm it'
+            : 'a change the hub admin starts needs the user to approve it',
         );
       }
-      if (ask || large) {
+      if (ask || large || admin) {
         const prompt = deps.prompts!.request(
           call,
           needs,

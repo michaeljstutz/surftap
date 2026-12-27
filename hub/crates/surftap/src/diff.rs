@@ -180,7 +180,7 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    fn snapshot(id: &str, nodes: Vec<BookmarkNode>) -> StoredSnapshot {
+    pub(crate) fn snapshot(id: &str, nodes: Vec<BookmarkNode>) -> StoredSnapshot {
         StoredSnapshot {
             version: 1,
             summary: SnapshotSummary {
