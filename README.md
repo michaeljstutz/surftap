@@ -70,14 +70,18 @@ Run the CLI on the hub's host, as the hub's user (in Docker,
 
 ```bash
 surftap pair                       # prints a pairing string, then asks you to confirm the code
-surftap targets                    # lists paired browsers and whether they are online
+surftap targets                    # lists paired browsers, whether they are online, and their names
+surftap targets rename <instanceId> "Studio Mac"
+surftap targets alias <instanceId> desk studio   # replaces the aliases; give none to clear them
 surftap targets revoke <instanceId>
 ```
 
 Paste the pairing string into the extension popup with a machine and profile
 name (and an optional alias), check that the popup and the CLI show the same
-code, then approve it. The extension keeps its key in the browser and
-reconnects on its own; **Forget hub** in the popup deletes the key and the
+code, then approve it. `surftap_list_targets` matches a search against each
+target's slug, display name, and aliases. An alias must not name another
+target, and a target has at most 8. The extension keeps its key in the
+browser and reconnects on its own; **Forget hub** in the popup deletes the key and the
 pinned hub, so the browser has to pair again.
 
 The CLI reads `admin.key` from the data dir and talks to the hub at
