@@ -542,6 +542,59 @@ async fn overlapping_calls_get_their_own_answers() {
     }
 }
 
+#[tokio::test]
+async fn a_browser_with_too_many_calls_in_flight_refuses_more() {
+    const MAX_IN_FLIGHT: usize = 64;
+    let hub = spawn_hub(&[]).await;
+    let token = create_token(&hub, "agent").await;
+    let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
+    let target = extension_instance_id();
+
+    // Identical calls each hold a place, as repeated approval requests do.
+    let held: Vec<_> = (0..MAX_IN_FLIGHT)
+        .map(|_| mcp(&hub, Some(&token), &[], capabilities_call(&target)))
+        .collect();
+    let held = futures_util::future::join_all(held);
+    let rest = async {
+        let mut calls = Vec::new();
+        for _ in 0..MAX_IN_FLIGHT {
+            calls.push(recv(&mut socket).await);
+        }
+        let busy: Value = mcp(&hub, Some(&token), &[], capabilities_call(&target))
+            .await
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(busy["error"]["data"]["code"], "target_busy", "{busy}");
+        for call in &calls {
+            send(
+                &mut socket,
+                json!({"type": "call_error", "callId": call["callId"], "code": "internal", "message": "done"}),
+            )
+            .await;
+        }
+    };
+    let (held, ()) = tokio::join!(held, rest);
+    for response in held {
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(body["error"]["data"]["code"], "internal", "{body}");
+    }
+
+    // Finished calls free their places.
+    let again = mcp(&hub, Some(&token), &[], capabilities_call(&target));
+    let extension = async {
+        let call = recv(&mut socket).await;
+        send(
+            &mut socket,
+            json!({"type": "call_error", "callId": call["callId"], "code": "internal", "message": "done"}),
+        )
+        .await;
+    };
+    let (again, ()) = tokio::join!(again, extension);
+    let body: Value = again.json().await.unwrap();
+    assert_eq!(body["error"]["data"]["code"], "internal", "{body}");
+}
+
 /// Calls `tool` with `arguments` on the test extension, which checks what
 /// arrives and answers with `answer`.
 async fn browser_tool(tool: &str, arguments: Value, forwarded: Value, answer: Value) -> Value {

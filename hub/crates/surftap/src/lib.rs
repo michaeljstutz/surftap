@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::io;
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -36,8 +35,8 @@ pub use admin::{
 };
 pub use pairing::{APPROVAL_TIMEOUT, MAX_PAIRING_FAILURES, PAIRING_TTL};
 pub use store::{
-    DataDirLock, HubIdentity, PairedExtension, default_data_dir, lock_data_dir, open_data_dir,
-    read_admin_key,
+    ADMIN_SOCKET_FILE, DataDirLock, HubIdentity, PairedExtension, default_data_dir, lock_data_dir,
+    open_data_dir, read_admin_key,
 };
 pub use tokens::{CreatedToken, TOKEN_PREFIX, TokenError, TokenSummary};
 pub use web::{LOGIN_LINK_TTL, SESSION_TTL};
@@ -136,6 +135,8 @@ pub enum CallError {
     Timeout,
     /// The connection closed before the extension answered.
     Disconnected,
+    /// The connection already had as many calls in flight as it may.
+    Busy,
     /// Results sent in parts on this connection passed the shared size limit.
     TooLarge,
     /// The answer, sent in parts, was not valid JSON.
@@ -561,7 +562,6 @@ struct HealthResponse {
 pub fn build_router(hub: Arc<Hub>) -> Router {
     let protected = Router::new()
         .route("/ws", get(ws::upgrade))
-        .nest("/admin/api", admin::router(hub.clone()))
         .merge(mcp::router(hub.clone()))
         .merge(web::router(hub.clone()))
         .route_layer(middleware::from_fn_with_state(
@@ -573,6 +573,13 @@ pub fn build_router(hub: Arc<Hub>) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .merge(protected)
+}
+
+/// The admin API the CLI uses, served only on the data dir's Unix socket.
+pub fn build_admin_router(hub: Arc<Hub>) -> Router {
+    Router::new()
+        .nest("/admin/api", admin::router(hub.clone()))
+        .with_state(hub)
 }
 
 async fn healthz() -> Json<HealthResponse> {
@@ -591,13 +598,33 @@ pub async fn serve_with_shutdown<F>(
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    // Peer addresses let the admin API refuse non-loopback clients.
-    axum::serve(
-        listener,
-        build_router(hub).into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown)
-    .await
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    tokio::spawn(async move {
+        shutdown.await;
+        let _ = stop.send(true);
+    });
+    let until_stopped = |mut stopped: tokio::sync::watch::Receiver<bool>| async move {
+        let _ = stopped.wait_for(|stop| *stop).await;
+    };
+    #[cfg(unix)]
+    let admin = {
+        let (socket, bound) = store::bind_admin_socket(&hub.data_dir)?;
+        let data_dir = hub.data_dir.clone();
+        let served = axum::serve(socket, build_admin_router(hub.clone()))
+            .with_graceful_shutdown(until_stopped(stopped.clone()));
+        async move {
+            let result = served.await;
+            store::remove_admin_socket(&data_dir, bound);
+            result
+        }
+    };
+    #[cfg(not(unix))]
+    let admin = async { Ok(()) };
+    let web = axum::serve(listener, build_router(hub))
+        .with_graceful_shutdown(until_stopped(stopped))
+        .into_future();
+    let (admin, web) = tokio::join!(admin, web);
+    admin.and(web)
 }
 
 /// Installs process-wide SIGINT/SIGTERM handlers now and returns a future that

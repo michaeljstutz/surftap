@@ -313,6 +313,7 @@ fn code(err: &CallError) -> String {
         CallError::Offline => "offline".to_owned(),
         CallError::Timeout => "timeout".to_owned(),
         CallError::Disconnected => "disconnected".to_owned(),
+        CallError::Busy => "busy".to_owned(),
         CallError::TooLarge => "too_large".to_owned(),
         CallError::Malformed => "malformed".to_owned(),
         CallError::Failed { code, .. } => serde_json::to_value(code)

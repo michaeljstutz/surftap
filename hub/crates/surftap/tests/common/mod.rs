@@ -101,19 +101,41 @@ pub async fn spawn_hub_with(allowed_hosts: &[&str], public_url: &str) -> TestHub
     let addr = listener.local_addr().unwrap();
     let (tx, rx) = oneshot::channel::<()>();
     let server_hub = hub.clone();
-    tokio::spawn(async move {
+    let mut task = tokio::spawn(async move {
         surftap::serve_with_shutdown(listener, server_hub, async {
             let _ = rx.await;
         })
         .await
-        .unwrap();
     });
+    wait_for_admin_socket(data_dir.path(), &mut task).await;
     TestHub {
         addr,
         hub,
         data_dir,
         shutdown: Some(tx),
     }
+}
+
+/// Waits for the hub serving `data_dir` to bind its admin socket, failing
+/// promptly if the server `task` ends first or never binds it.
+pub async fn wait_for_admin_socket<T: std::fmt::Debug>(
+    data_dir: &Path,
+    task: &mut tokio::task::JoinHandle<T>,
+) {
+    let socket = data_dir.join(surftap::ADMIN_SOCKET_FILE);
+    for _ in 0..1000 {
+        if socket.exists() {
+            return;
+        }
+        if task.is_finished() {
+            panic!(
+                "the hub stopped before binding its admin socket: {:?}",
+                task.await
+            );
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("the hub never bound {}", socket.display());
 }
 
 pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
@@ -188,11 +210,15 @@ pub async fn expect_error(socket: &mut Socket, code: &str) {
 }
 
 pub fn admin_client(hub: &TestHub) -> surftap::client::AdminClient {
-    surftap::client::AdminClient::from_data_dir(
-        &format!("http://{}", hub.addr),
-        hub.data_dir.path(),
-    )
-    .unwrap()
+    surftap::client::AdminClient::from_data_dir(hub.data_dir.path()).unwrap()
+}
+
+/// An HTTP client connected to the hub's admin socket.
+pub fn admin_http(hub: &TestHub) -> reqwest::Client {
+    reqwest::Client::builder()
+        .unix_socket(hub.data_dir.path().join(surftap::ADMIN_SOCKET_FILE))
+        .build()
+        .unwrap()
 }
 
 /// Raw admin API request with the hub's admin key plus `headers`.
@@ -203,8 +229,8 @@ pub async fn admin_request(
     headers: &[(&str, &str)],
 ) -> reqwest::Response {
     let key = fs::read(hub.data_dir.path().join("admin.key")).unwrap();
-    let mut request = reqwest::Client::new()
-        .request(method, format!("http://{}/admin/api{path}", hub.addr))
+    let mut request = admin_http(hub)
+        .request(method, format!("http://localhost/admin/api{path}"))
         .bearer_auth(BASE64URL_NOPAD.encode(&key));
     for (name, value) in headers {
         request = request.header(*name, *value);

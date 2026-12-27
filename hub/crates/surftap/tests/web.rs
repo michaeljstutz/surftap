@@ -16,6 +16,8 @@ struct Browser {
     http: reqwest::Client,
     base: String,
     cookie: Option<String>,
+    /// The `Host` this browser uses instead of the hub's address.
+    host: Option<String>,
 }
 
 impl Browser {
@@ -27,7 +29,24 @@ impl Browser {
                 .unwrap(),
             base: format!("http://{}", hub.addr),
             cookie: None,
+            host: None,
         }
+    }
+
+    /// Signed in through `origin`, sending its host as `Host`.
+    async fn signed_in_at(hub: &TestHub, origin: &str) -> Self {
+        let mut browser = Self::new(hub);
+        browser.host = Some(origin.split_once("://").unwrap().1.to_owned());
+        let response = browser
+            .request(Method::POST, "/admin/login")
+            .header(header::ORIGIN, origin)
+            .form(&[("token", login_token(hub).await)])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NO_CONTENT, "{origin}");
+        browser.cookie = Some(session_cookie(&response));
+        browser
     }
 
     async fn signed_in(hub: &TestHub) -> Self {
@@ -56,7 +75,10 @@ impl Browser {
     }
 
     fn request(&self, method: Method, path: &str) -> reqwest::RequestBuilder {
-        let request = self.http.request(method, format!("{}{path}", self.base));
+        let mut request = self.http.request(method, format!("{}{path}", self.base));
+        if let Some(host) = &self.host {
+            request = request.header(header::HOST, host);
+        }
         match &self.cookie {
             Some(cookie) => request.header(header::COOKIE, cookie),
             None => request,
@@ -165,16 +187,10 @@ async fn tls_public_urls_get_secure_cookies() {
 #[tokio::test]
 async fn plain_http_warning_ignores_scheme_case() {
     let hub = spawn_hub_with(&["hub.example"], "WS://hub.example/ws").await;
-    let html = Browser::signed_in(&hub)
+    let html = Browser::signed_in_at(&hub, "http://hub.example")
         .await
-        .request(Method::GET, "/admin")
-        .header(header::HOST, "hub.example")
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
+        .page("/admin")
+        .await;
     assert!(html.contains("plain HTTP"), "{html}");
 }
 
@@ -246,7 +262,7 @@ async fn writes_must_be_same_origin() {
 #[tokio::test]
 async fn admin_pages_apply_the_host_allowlist() {
     let hub = spawn_hub(&["hub.example"]).await;
-    let browser = Browser::signed_in(&hub).await;
+    let browser = Browser::signed_in_at(&hub, "http://hub.example").await;
     let response = browser
         .request(Method::GET, "/admin")
         .header(header::HOST, "evil.example")
@@ -256,16 +272,65 @@ async fn admin_pages_apply_the_host_allowlist() {
     assert_eq!(response.status(), 403);
 
     // A non-loopback host over plain HTTP gets a warning.
-    let html = browser
-        .request(Method::GET, "/admin")
-        .header(header::HOST, "hub.example")
+    let html = browser.page("/admin").await;
+    assert!(html.contains("plain HTTP"), "{html}");
+}
+
+#[tokio::test]
+async fn sessions_only_work_at_the_host_they_signed_in_at() {
+    let hub = spawn_hub(&["hub.example"]).await;
+    let browser = Browser::signed_in(&hub).await;
+    assert_eq!(browser.get("/admin").await.status(), 200);
+    let port = hub.addr.port();
+    // Cookies are shared across ports and loopback names; the session is not.
+    for host in [
+        format!("127.0.0.1:{}", port ^ 1),
+        "127.0.0.1".to_owned(),
+        format!("localhost:{port}"),
+        "hub.example".to_owned(),
+    ] {
+        let response = browser
+            .request(Method::GET, "/admin")
+            .header(header::HOST, &host)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 401, "{host}");
+    }
+    assert_eq!(browser.get("/admin").await.status(), 200);
+}
+
+#[tokio::test]
+async fn writes_need_the_scheme_the_page_was_served_over() {
+    let hub = spawn_hub_with(&["hub.example.ts.net"], "wss://hub.example.ts.net/ws").await;
+    let login = |origin: &'static str| {
+        let hub = &hub;
+        async move {
+            let mut browser = Browser::new(hub);
+            browser.host = Some("hub.example.ts.net".to_owned());
+            browser
+                .request(Method::POST, "/admin/login")
+                .header(header::ORIGIN, origin)
+                .form(&[("token", login_token(hub).await)])
+                .send()
+                .await
+                .unwrap()
+                .status()
+        }
+    };
+    assert_eq!(login("http://hub.example.ts.net").await, 403);
+    assert_eq!(login("https://hub.example.ts.net").await, 204);
+
+    // Loopback is plain HTTP, even with a TLS public URL.
+    let loopback = Browser::new(&hub)
+        .request(Method::POST, "/admin/login")
+        .header(header::ORIGIN, format!("https://{}", hub.addr))
+        .form(&[("token", login_token(&hub).await)])
         .send()
         .await
-        .unwrap()
-        .text()
-        .await
         .unwrap();
-    assert!(html.contains("plain HTTP"), "{html}");
+    assert_eq!(loopback.status(), 403);
+    Browser::signed_in(&hub).await;
 }
 
 #[tokio::test]

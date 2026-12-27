@@ -15,6 +15,9 @@ const STATE_TMP_FILE: &str = "state.json.tmp";
 const TOKENS_FILE: &str = "tokens.json";
 const TOKENS_TMP_FILE: &str = "tokens.json.tmp";
 const LOCK_FILE: &str = "hub.lock";
+/// The admin API's socket, in the data dir so only its owner can reach it.
+pub const ADMIN_SOCKET_FILE: &str = "admin.sock";
+const ADMIN_SOCKET_TMP_FILE: &str = "admin.sock.new";
 
 /// `SURFTAP_DATA_DIR` (via the CLI), else `$XDG_DATA_HOME/surftap`, else
 /// `~/.local/share/surftap`.
@@ -48,6 +51,84 @@ pub fn open_data_dir(data_dir: &Path) -> io::Result<PathBuf> {
     let resolved = fs::canonicalize(data_dir)?;
     check_private(&resolved, &fs::metadata(&resolved)?, 0o022)?;
     Ok(resolved)
+}
+
+/// Binds the admin API socket in the resolved `data_dir`, owner-only,
+/// replacing one a stopped hub left behind. The caller holds the data dir
+/// lock or its own private data dir, so no live hub's socket is replaced.
+/// Returns the listener and the socket file's device and inode, for
+/// `remove_admin_socket`.
+#[cfg(unix)]
+pub(crate) fn bind_admin_socket(
+    data_dir: &Path,
+) -> io::Result<(tokio::net::UnixListener, (u64, u64))> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let path = data_dir.join(ADMIN_SOCKET_FILE);
+    // Bound and made owner-only under another name, then renamed into
+    // place, so the CLI never finds it with the umask's mode.
+    let fresh = data_dir.join(ADMIN_SOCKET_TMP_FILE);
+    clear_stale_socket(&path)?;
+    clear_stale_socket(&fresh)?;
+    if fs::symlink_metadata(&fresh).is_ok() {
+        fs::remove_file(&fresh)?;
+    }
+    let listener = tokio::net::UnixListener::bind(&fresh).map_err(|err| {
+        io::Error::new(
+            err.kind(),
+            format!(
+                "cannot create the admin socket {} (a shorter data dir path may help): {err}",
+                fresh.display()
+            ),
+        )
+    })?;
+    fs::set_permissions(&fresh, fs::Permissions::from_mode(0o600))?;
+    fs::rename(&fresh, &path)?;
+    let metadata = fs::symlink_metadata(&path)?;
+    Ok((listener, (metadata.dev(), metadata.ino())))
+}
+
+/// Fails if something other than a socket is at `path`; a socket there is
+/// one a stopped hub left behind.
+#[cfg(unix)]
+fn clear_stale_socket(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::FileTypeExt;
+    match fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.file_type().is_socket() => Ok(()),
+        Ok(_) => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("{} exists and is not a socket", path.display()),
+        )),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+/// Removes the admin socket `bind_admin_socket` made, and nothing that has
+/// replaced it since.
+#[cfg(unix)]
+pub(crate) fn remove_admin_socket(data_dir: &Path, bound: (u64, u64)) {
+    use std::os::unix::fs::MetadataExt;
+    let path = data_dir.join(ADMIN_SOCKET_FILE);
+    if fs::symlink_metadata(&path).is_ok_and(|m| (m.dev(), m.ino()) == bound) {
+        let _ = fs::remove_file(path);
+    }
+}
+
+/// The admin API socket in an opened data dir, checked to be a socket
+/// only this user can use, so the admin key goes to no one else.
+#[cfg(unix)]
+pub(crate) fn admin_socket(data_dir: &Path) -> io::Result<PathBuf> {
+    use std::os::unix::fs::FileTypeExt;
+    let path = data_dir.join(ADMIN_SOCKET_FILE);
+    let metadata = fs::symlink_metadata(&path)?;
+    if !metadata.file_type().is_socket() {
+        return Err(permission_denied(format!(
+            "{} is not a socket",
+            path.display()
+        )));
+    }
+    check_private(&path, &metadata, 0o077)?;
+    Ok(path)
 }
 
 /// Held for as long as a hub serves from a data dir.

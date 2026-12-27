@@ -39,6 +39,10 @@ static NEXT_CONNECTION_ID: AtomicU64 = AtomicU64::new(1);
 /// Calls queued for one connection before `Hub::call` waits for room.
 const CALL_QUEUE: usize = 32;
 
+/// Calls one connection may have sent and not yet finished, including those
+/// held for approval; more are refused rather than sent.
+pub(crate) const MAX_IN_FLIGHT: usize = 64;
+
 type Reply = oneshot::Sender<Result<CallOutcome, CallError>>;
 type Registered = (
     String,
@@ -142,6 +146,10 @@ async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
                 // Forget calls whose callers gave up, so an extension that
                 // never answers cannot grow the maps.
                 forget_abandoned(&hub, &mut pending, &mut approving, &mut parts, &mut rejected);
+                if pending.len() + approving.len() >= MAX_IN_FLIGHT {
+                    let _ = call.reply.send(Err(CallError::Busy));
+                    continue;
+                }
                 let call_id = allocate_call_id(
                     |id| pending.contains_key(&id) || approving.contains_key(&id),
                     &mut next_call_id,
@@ -409,9 +417,10 @@ async fn handshake(
     let ext_nonce = decode_fixed::<32>(&ext_nonce).ok_or_else(|| {
         HandshakeError::new(ErrorCode::InvalidMessage, "extNonce must be 32 bytes")
     })?;
-    let extension = hub.extension(&instance_id).ok_or_else(|| {
-        HandshakeError::new(ErrorCode::RepairNeeded, "unknown instance; pair again")
-    })?;
+    // The hub proves itself even to an instance it does not know, and refuses
+    // it only after that, so the extension can tell a real refusal from an
+    // impostor on this port.
+    let extension = hub.extension(&instance_id);
 
     let mut hub_nonce = [0u8; 32];
     getrandom::fill(&mut hub_nonce).expect("OS random number generator unavailable");
@@ -439,6 +448,9 @@ async fn handshake(
     };
     let ext_sig = decode_fixed::<64>(&ext_sig)
         .ok_or_else(|| HandshakeError::new(ErrorCode::InvalidMessage, "extSig must be 64 bytes"))?;
+    let extension = extension.ok_or_else(|| {
+        HandshakeError::new(ErrorCode::RepairNeeded, "unknown instance; pair again")
+    })?;
     extension
         .public_key
         .verify_strict(

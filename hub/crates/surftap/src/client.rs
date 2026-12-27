@@ -15,6 +15,8 @@ use crate::admin::{
 use crate::diff::{self, SnapshotDiff};
 use crate::restore::RestorePlan;
 use crate::snapshots::{SnapshotSummary, StoredSnapshot};
+#[cfg(unix)]
+use crate::store::admin_socket;
 use crate::store::{open_data_dir, read_admin_key};
 use crate::tokens::{CreatedToken, TokenSummary, valid_token_name};
 use surftap_protocol::{BatchOp, BatchResult, BatchStatus};
@@ -25,30 +27,46 @@ type Error = Box<dyn std::error::Error + Send + Sync>;
 
 pub struct AdminClient {
     base: String,
+    /// The admin socket's path, for error messages.
+    socket: String,
     bearer: String,
     http: reqwest::Client,
 }
 
 impl AdminClient {
-    /// Reads the admin key from the hub's data dir; the CLI must run as the
-    /// hub's user on the hub's host (or inside its container).
-    pub fn from_data_dir(hub_url: &str, data_dir: &Path) -> Result<Self, Error> {
-        require_loopback(hub_url)?;
+    /// Reads the admin key from the hub's data dir and talks to the hub over
+    /// the data dir's admin socket; the CLI must run as the hub's user on the
+    /// hub's host (or inside its container).
+    pub fn from_data_dir(data_dir: &Path) -> Result<Self, Error> {
         let data_dir = open_data_dir(data_dir)
             .map_err(|err| format!("cannot open data dir {}: {err}", data_dir.display()))?;
         let key = read_admin_key(&data_dir).map_err(|err| {
             format!("cannot read the admin key (has the hub started with this data dir?): {err}")
         })?;
+        Self::over_socket(&data_dir, &key)
+    }
+
+    #[cfg(unix)]
+    fn over_socket(data_dir: &Path, key: &[u8; 32]) -> Result<Self, Error> {
+        let socket = admin_socket(data_dir).map_err(|err| {
+            format!(
+                "cannot use the hub's admin socket (is the hub running with this data dir?): {err}"
+            )
+        })?;
         Ok(Self {
-            base: format!("{}/admin/api", hub_url.trim_end_matches('/')),
-            bearer: format!("Bearer {}", BASE64URL_NOPAD.encode(&key)),
-            // The bearer key must only reach the local hub: no proxies from
-            // the environment, no redirects.
+            base: "http://localhost/admin/api".to_owned(),
+            socket: socket.display().to_string(),
+            bearer: format!("Bearer {}", BASE64URL_NOPAD.encode(key)),
             http: reqwest::Client::builder()
-                .no_proxy()
+                .unix_socket(socket)
                 .redirect(reqwest::redirect::Policy::none())
                 .build()?,
         })
+    }
+
+    #[cfg(not(unix))]
+    fn over_socket(_data_dir: &Path, _key: &[u8; 32]) -> Result<Self, Error> {
+        Err("the admin commands need a Unix socket, so they run only on Linux and macOS".into())
     }
 
     async fn call(&self, method: Method, path: &str) -> Result<reqwest::Response, Error> {
@@ -79,7 +97,7 @@ impl AdminClient {
         request
             .send()
             .await
-            .map_err(|err| format!("cannot reach the hub at {}: {err}", self.base).into())
+            .map_err(|err| format!("cannot reach the hub at {}: {err}", self.socket).into())
     }
 
     async fn json<T: serde::de::DeserializeOwned>(
@@ -93,19 +111,6 @@ impl AdminClient {
         }
         Ok(response.json().await?)
     }
-}
-
-/// The admin key never leaves the host, so the hub URL must be loopback.
-fn require_loopback(hub_url: &str) -> Result<(), Error> {
-    let url =
-        reqwest::Url::parse(hub_url).map_err(|err| format!("invalid hub URL {hub_url}: {err}"))?;
-    if url.scheme() != "http" || !is_loopback(&url) {
-        return Err(format!(
-            "hub URL must be http:// on loopback (the admin key never leaves this host): {hub_url}"
-        )
-        .into());
-    }
-    Ok(())
 }
 
 pub(crate) fn is_loopback(url: &reqwest::Url) -> bool {

@@ -548,6 +548,13 @@ fn call_error(slug: &str, err: CallError) -> ErrorData {
             format!("{slug} disconnected before answering"),
             Some(json!({ "code": "target_disconnected" })),
         ),
+        CallError::Busy => ErrorData::internal_error(
+            format!(
+                "{slug} already has {} calls in progress; retry once some finish or their approvals are answered",
+                crate::ws::MAX_IN_FLIGHT
+            ),
+            Some(json!({ "code": "target_busy" })),
+        ),
         CallError::TooLarge => ErrorData::internal_error(
             format!(
                 "{slug}'s answers in progress passed 16 MiB; narrow the request (maxDepth, includeBookmarks: false, or a folderId), or retry once other calls to it finish"
