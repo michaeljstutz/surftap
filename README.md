@@ -89,7 +89,11 @@ Tailscale, start the hub with `SURFTAP_PUBLIC_URL` (for example
 ## Admin web UI
 
 The hub serves a small admin UI at `/admin` for pairing browsers, renaming
-them, editing their aliases, revoking them, and managing MCP tokens. There is no password: sign in
+them, editing their aliases, revoking them, and managing MCP tokens. Each
+browser's snapshot pages list its snapshots and show their bookmarks, and
+can take a snapshot now, compare two snapshots or one with the browser now,
+download one as an HTML bookmark file, and plan and apply a restore, with
+the same rules as the `surftap snapshots` commands below. There is no password: sign in
 with a one-time link printed on the hub's host.
 
 ```bash
