@@ -3,9 +3,9 @@ mod common;
 use std::time::Duration;
 
 use common::{
-    TestExtension, TestHub, admin_client, admin_request, assert_closed, connect,
-    extension_instance_id, extension_key, handshake_as, pairing_secret, recv, send, spawn_hub,
-    spawn_hub_with,
+    TestExtension, TestHub, admin_client, admin_request, assert_closed, bookmark, connect,
+    extension_instance_id, extension_key, folder, handshake_as, pairing_secret, recv, send,
+    send_snapshot, spawn_hub, spawn_hub_with,
 };
 use reqwest::{Method, StatusCode, header};
 use serde_json::{Value, json};
@@ -784,4 +784,256 @@ async fn mcp_tokens_from_the_web_ui() {
     assert!(hub.hub.tokens().is_empty());
     let missing = browser.post("/admin/tokens/claude-code/revoke", &[]).await;
     assert_eq!(missing.status(), 404);
+}
+
+#[tokio::test]
+async fn snapshots_through_the_web_ui() {
+    let hub = spawn_hub(&[]).await;
+    let browser = Browser::signed_in(&hub).await;
+    let (mut socket, ready) = handshake_as(&hub, &extension_key()).await;
+    assert_eq!(ready["type"], "ready");
+    let target = extension_instance_id();
+    let list = format!("/admin/snapshots?target={target}");
+    assert!(
+        browser
+            .page("/admin")
+            .await
+            .contains(&format!("href=\"{list}\""))
+    );
+    let html = browser.page(&list).await;
+    assert!(html.contains("No snapshots.") && html.contains("Take a snapshot now"));
+
+    let mut evil = bookmark("5", "1", "<b>Rust</b>", "/bar/<b>Rust</b>");
+    evil["url"] = json!("javascript:alert(1)");
+    let mut bar = folder("1", "0", "", "/bar");
+    bar["role"] = json!("bar");
+    let then = json!([
+        bar.clone(),
+        evil,
+        folder("6", "1", "Dev", "/bar/Dev"),
+        bookmark("7", "6", "Docs", "/bar/Dev/Docs"),
+    ]);
+    let take = format!("/admin/targets/{target}/snapshot");
+    let (response, (call, first)) = tokio::join!(
+        browser.post(&take, &[]),
+        send_snapshot(&mut socket, then, true),
+    );
+    assert_eq!(call["caller"], "SurfTap admin");
+    assert_eq!(response.status(), 303);
+    let shown = format!("/admin/snapshots/{first}");
+    assert_eq!(location(&response), shown);
+
+    // Bookmark text is escaped, and URLs are never links.
+    let html = browser.page(&shown).await;
+    assert!(
+        html.contains("<li>&lt;b&gt;Rust&lt;/b&gt; <code>javascript:alert(1)</code></li>"),
+        "{html}"
+    );
+    assert!(!html.contains("<b>Rust") && !html.contains("href=\"javascript"));
+    assert!(html.contains("<summary>/bar</summary>") && html.contains("<summary>Dev</summary>"));
+    assert!(html.contains("Plan a restore") && !html.contains("Compare with <select"));
+    assert!(
+        browser
+            .page(&list)
+            .await
+            .contains(&format!("href=\"{shown}\""))
+    );
+
+    let response = browser.get(&format!("{shown}/export")).await;
+    assert_eq!(response.status(), 200);
+    assert!(
+        response
+            .headers()
+            .get_all(header::CONTENT_SECURITY_POLICY)
+            .iter()
+            .any(|policy| policy == "sandbox")
+    );
+    assert!(
+        response.headers()[header::CONTENT_DISPOSITION]
+            .to_str()
+            .unwrap()
+            .starts_with("attachment")
+    );
+    assert!(
+        response
+            .text()
+            .await
+            .unwrap()
+            .starts_with("<!DOCTYPE NETSCAPE-Bookmark-file-1>")
+    );
+
+    // Comparing with the browser now takes a snapshot first.
+    let now = json!([bar, bookmark("5", "1", "Rust Lang", "/bar/Rust Lang"),]);
+    let compare_now = format!("{shown}/compare-now");
+    let (response, (_, second)) = tokio::join!(
+        browser.post(&compare_now, &[]),
+        send_snapshot(&mut socket, now.clone(), false),
+    );
+    assert_eq!(response.status(), 200);
+    let html = response.text().await.unwrap();
+    for part in [
+        "<h2>Removed (1)</h2><ul><li>/bar/Dev (1 inside)</li></ul>",
+        "<h2>Changed (1)</h2>",
+        "title &ldquo;&lt;b&gt;Rust&lt;/b&gt;&rdquo; &rarr; &ldquo;Rust Lang&rdquo;",
+    ] {
+        assert!(html.contains(part), "missing {part:?} in {html}");
+    }
+    // The older snapshot comes first either way.
+    let html = browser
+        .page(&format!("/admin/snapshots/{second}/diff?to={first}"))
+        .await;
+    assert!(
+        html.contains(&format!("From <a href=\"{shown}\">")),
+        "{html}"
+    );
+    assert!(
+        browser
+            .page(&shown)
+            .await
+            .contains(&format!("<option value=\"{second}\">"))
+    );
+
+    // A restore shows its plan, then applies it once.
+    let plan = format!("{shown}/restore");
+    let (response, _) = tokio::join!(
+        browser.post(&plan, &[]),
+        send_snapshot(&mut socket, now, false),
+    );
+    assert_eq!(response.status(), 200);
+    let html = response.text().await.unwrap();
+    for part in [
+        "<li>Update /bar/Rust Lang: title &ldquo;&lt;b&gt;Rust&lt;/b&gt;&rdquo;</li>",
+        "<li>Create folder /bar/Dev</li>",
+        "<li>Create /bar/Dev/Docs <code>https://7.example/</code></li>",
+        "<li>/bar/&lt;b&gt;Rust&lt;/b&gt;: only an http or https URL can be put back</li>",
+        "Apply 3 changes",
+    ] {
+        assert!(html.contains(part), "missing {part:?} in {html}");
+    }
+    let apply = html
+        .split("action=\"")
+        .map(|rest| rest.split('"').next().unwrap())
+        .find(|action| action.starts_with("/admin/restores/"))
+        .unwrap()
+        .to_owned();
+    let (response, _) = tokio::join!(browser.post(&apply, &[]), async {
+        let call = recv(&mut socket).await;
+        assert_eq!(call["tool"], "bookmarks_batch");
+        assert_eq!(call["callerId"], "admin");
+        assert_eq!(call["args"]["operations"].as_array().unwrap().len(), 3);
+        send(
+            &mut socket,
+            json!({"type": "call_result", "callId": call["callId"], "result": {
+                "operations": [
+                    {"index": 0, "op": "update", "status": "applied"},
+                    {"index": 1, "op": "create", "status": "applied", "ref": "$r1"},
+                    {"index": 2, "op": "create", "status": "failed", "error": {"code": "internal", "message": "<i>no</i>"}}
+                ],
+                "complete": false
+            }}),
+        )
+        .await;
+    });
+    assert_eq!(response.status(), 409);
+    let html = response.text().await.unwrap();
+    for part in [
+        "Applied 2 of 3 changes.",
+        "The restore did not finish.",
+        "<li>/bar/Dev/Docs: &lt;i&gt;no&lt;/i&gt;</li>",
+    ] {
+        assert!(html.contains(part), "missing {part:?} in {html}");
+    }
+    let response = browser.post(&apply, &[]).await;
+    assert_eq!(response.status(), 404);
+    assert!(
+        response
+            .text()
+            .await
+            .unwrap()
+            .contains("plan the restore again")
+    );
+
+    // Failures from the browser come back as pages.
+    drop(socket);
+    for _ in 0..200 {
+        if !hub.hub.is_online(&target) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let response = browser.post(&take, &[]).await;
+    assert_eq!(response.status(), 409);
+    assert!(
+        response
+            .text()
+            .await
+            .unwrap()
+            .contains("the browser is offline")
+    );
+    assert_eq!(
+        browser.get("/admin/snapshots/snap_nope").await.status(),
+        404
+    );
+}
+
+#[tokio::test]
+async fn web_snapshots_keep_their_baseline_and_check_the_browser_answer() {
+    let hub = spawn_hub(&[]).await;
+    let browser = Browser::signed_in(&hub).await;
+    let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
+    let take = format!("/admin/targets/{}/snapshot", extension_instance_id());
+    let mut bar = folder("1", "0", "", "/bar");
+    bar["role"] = json!("bar");
+    let nodes = json!([bar, bookmark("5", "1", "Rust", "/bar/Rust")]);
+
+    // The day's first snapshot is kept regardless; the second is not once
+    // 50 newer ones exist.
+    let mut ids = Vec::new();
+    for _ in 0..51 {
+        let ((_, id), _) = tokio::join!(
+            send_snapshot(&mut socket, nodes.clone(), false),
+            browser.post(&take, &[])
+        );
+        ids.push(id);
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    let compare_now = format!("/admin/snapshots/{}/compare-now", ids[1]);
+    let changed = json!([nodes[0], bookmark("5", "1", "Rust Lang", "/bar/Rust Lang")]);
+    let (response, _) = tokio::join!(
+        browser.post(&compare_now, &[]),
+        send_snapshot(&mut socket, changed, false)
+    );
+    assert_eq!(response.status(), 200);
+    let html = response.text().await.unwrap();
+    assert!(html.contains("<h2>Changed (1)</h2>"), "{html}");
+    let gone = format!("/admin/snapshots/{}", ids[1]);
+    assert!(
+        html.contains(&format!("From <code>{}</code> (no longer stored)", ids[1])),
+        "{html}"
+    );
+    assert!(!html.contains(&format!("href=\"{gone}\"")), "{html}");
+    assert_eq!(browser.get(&gone).await.status(), 404);
+
+    // An answer naming a snapshot the hub did not take for this browser.
+    for wrong in ["../tokens", "snap_1798243260000_aaaaaaaa"] {
+        let (response, _) = tokio::join!(browser.post(&take, &[]), async {
+            let call = recv(&mut socket).await;
+            let id = call["callId"].clone();
+            let data = json!({"nodes": nodes}).to_string();
+            send(
+                &mut socket,
+                json!({"type": "snapshot_part", "callId": id, "data": data, "last": true}),
+            )
+            .await;
+            let mut saved = recv(&mut socket).await["snapshot"].clone();
+            saved["snapshotId"] = json!(wrong);
+            send(
+                &mut socket,
+                json!({"type": "call_result", "callId": id, "result": saved}),
+            )
+            .await;
+        });
+        assert_eq!(response.status(), 502, "{wrong}");
+        assert!(response.headers().get(header::LOCATION).is_none());
+    }
 }

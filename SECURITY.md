@@ -103,7 +103,8 @@ allows it. The hub
 writes each as a gzipped file readable only by its user, under
 `snapshots/<instanceId>/` in the data dir, keeps the newest 50 per browser
 plus the first of each day for 14 days, and shows them only through the admin
-API and `surftap snapshots`. The admin can ask a browser for a snapshot (to
+API, `surftap snapshots`, and the signed-in admin web UI. The web UI escapes
+bookmark titles and URLs and shows URLs as text, never as links. The admin can ask a browser for a snapshot (to
 compare against its bookmarks now); the request goes through that browser's
 `read` gate like any call and shows on the card as `SurfTap admin`. Its
 caller ID is outside the namespace token IDs use, so no token can collect

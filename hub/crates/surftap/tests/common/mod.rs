@@ -9,7 +9,7 @@ use std::time::Duration;
 use data_encoding::BASE64URL_NOPAD;
 use ed25519_dalek::SigningKey;
 use futures_util::{SinkExt, StreamExt};
-use serde_json::Value;
+use serde_json::{Value, json};
 use surftap::{Hub, HubConfig};
 use tempfile::TempDir;
 use tokio::net::TcpStream;
@@ -406,4 +406,43 @@ pub async fn auth(socket: &mut Socket, key: &SigningKey, ack: &Value) -> Value {
     )
     .await;
     recv(socket).await
+}
+
+/// Answers the next call, a snapshot request, with `nodes`; `ask` sends
+/// `call_pending` first. Returns the call and the saved snapshot's ID.
+pub async fn send_snapshot(socket: &mut Socket, nodes: Value, ask: bool) -> (Value, String) {
+    let call = recv(socket).await;
+    let id = call["callId"].clone();
+    if ask {
+        send(
+            socket,
+            json!({"type": "call_pending", "callId": id, "requestId": "r1", "expiresAt": "2026-12-26T12:10:00.000Z"}),
+        )
+        .await;
+    }
+    let data = json!({"nodes": nodes}).to_string();
+    send(
+        socket,
+        json!({"type": "snapshot_part", "callId": id, "data": data, "last": true}),
+    )
+    .await;
+    let saved = recv(socket).await;
+    assert_eq!(saved["type"], "snapshot_saved", "{saved}");
+    send(
+        socket,
+        json!({"type": "call_result", "callId": id, "result": saved["snapshot"]}),
+    )
+    .await;
+    (
+        call,
+        saved["snapshot"]["snapshotId"].as_str().unwrap().to_owned(),
+    )
+}
+
+pub fn folder(id: &str, parent: &str, title: &str, path: &str) -> Value {
+    json!({"id": id, "parentId": parent, "index": 0, "kind": "folder", "title": title, "path": path})
+}
+
+pub fn bookmark(id: &str, parent: &str, title: &str, path: &str) -> Value {
+    json!({"id": id, "parentId": parent, "index": 0, "kind": "bookmark", "title": title, "url": format!("https://{id}.example/"), "path": path})
 }

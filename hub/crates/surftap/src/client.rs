@@ -688,7 +688,7 @@ pub async fn revoke_token(
 }
 
 /// Unix seconds as UTC `YYYY-MM-DD HH:MM`.
-fn unix_time(secs: u64) -> String {
+pub(crate) fn unix_time(secs: u64) -> String {
     let days = secs / 86_400;
     let (hour, minute) = (secs % 86_400 / 3600, secs % 3600 / 60);
     // Civil-from-days (Howard Hinnant), valid for dates after 1970.

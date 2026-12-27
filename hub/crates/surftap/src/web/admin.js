@@ -13,6 +13,18 @@ document.addEventListener("DOMContentLoaded", () => {
       if (!confirm(form.dataset.confirm)) event.preventDefault();
     });
   }
+
+  // Requests the browser may ask its user to approve can take minutes.
+  for (const form of document.querySelectorAll("form[data-wait]")) {
+    form.addEventListener("submit", (event) => {
+      if (event.defaultPrevented) return;
+      for (const button of form.querySelectorAll("button")) button.disabled = true;
+      const note = document.createElement("p");
+      note.className = "waiting";
+      note.textContent = form.dataset.wait;
+      form.after(note);
+    });
+  }
 });
 
 async function signIn(status) {
