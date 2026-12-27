@@ -103,7 +103,14 @@ allows it. The hub
 writes each as a gzipped file readable only by its user, under
 `snapshots/<instanceId>/` in the data dir, keeps the newest 50 per browser
 plus the first of each day for 14 days, and shows them only through the admin
-API and `surftap snapshots`.
+API and `surftap snapshots`. The admin can ask a browser for a snapshot (to
+compare against its bookmarks now); the request goes through that browser's
+`read` gate like any call and shows on the card as `SurfTap admin`. Its
+caller ID is outside the namespace token IDs use, so no token can collect
+its result. Exports are sent as downloads and never rendered by the hub, and
+the file itself carries a policy that blocks scripts, so a `javascript:`
+bookmark in it does not run if the file is opened in a browser (importing
+keeps it as a bookmark).
 
 The hub refuses to start unless its data dir, both keys, and `state.json` are
 owned by the user running it and private (see the README). It trusts the
@@ -130,7 +137,9 @@ These are design requirements, not shipped behavior:
   6-digit code, and the hub stores the new key only after the user confirms.
 - **Agent and admin credentials:** MCP clients use named, individually
   revocable tokens stored as hashes. The admin interface is unlocked only by a
-  CLI command run on the hub host, and admin credentials cannot call MCP tools.
+  CLI command run on the hub host. Admin credentials cannot call MCP tools or
+  approve requests; the one browser call the admin can start is the snapshot
+  request above, which the browser gates like any read.
 - **Remote / Docker hubs:** TLS terminates externally (reverse proxy or
   Tailscale) so extensions connect over `wss://` and MCP clients over
   `https://`.
