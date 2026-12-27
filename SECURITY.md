@@ -51,7 +51,8 @@ the token, so treat it as a label, not proof of identity. An identical
 request from the same token (by its ID, not its name) joins the waiting
 one, and at most 5 wait at once. The extension checks its stored window and pause state immediately
 before each call runs, including after approval. The hub keeps approval
-results in memory for about 10 minutes, up to 64 MiB and 1024 requests in
+results in memory for about 15 minutes (the prompt's 10 plus time for the
+largest batch to run), up to 64 MiB and 1024 requests in
 total, and only
 the token that made a request can collect it; a later token with the same
 name cannot. A clock that moved back before the
@@ -72,7 +73,15 @@ could slip in before the browser deletes. Last, the browser checks the
 gate once more, since an unlock window can close while the snapshot uploads.
 
 A batch needs `write` for any create, update, or move and `delete` for any
-delete; each setting must allow it, and one approval covers both. A dry run
+delete; each setting must allow it, and one approval covers both. A batch
+holds at most 5,000 operations. Unless it is a dry run, one with more than
+200, or whose deletes would remove more than 50 items (counting everything
+inside deleted folders), always asks, even in an unlock window, and the card
+needs a second click to confirm its counts. If by the time it runs its
+deletes would remove more items in total than the card showed, it refuses
+and the agent must ask again. A batch whose result would be too large for
+the hub to accept is refused before it changes anything; if failed steps
+make the result larger than planned, later outcomes leave out their nodes. A dry run
 needs only `read` and changes nothing. The browser checks every step against
 the tree as the earlier steps leave it before changing anything, so a batch
 that cannot run as a whole is refused outright. Unless it only creates, it

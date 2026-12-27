@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vite-plus/test';
 import { AccessDenied } from './access';
+import { Prompts } from './prompts';
+import type { BatchResult } from './protocol';
 import { fakeBrowser, setup } from './testing/fake-bookmarks';
 import { bundledTools } from './tools';
 
@@ -58,7 +60,8 @@ describe('bookmarks_batch', () => {
     expect(writes.create).not.toHaveBeenCalled();
     expect(writes.move).not.toHaveBeenCalled();
     expect(saved).toEqual([]);
-    expect(requireAccess.mock.calls).toEqual([['read']]);
+    // At the gate, and again after the size check.
+    expect(requireAccess.mock.calls).toEqual([['read'], ['read']]);
   });
 
   it('applies operations in order, giving refs the IDs the browser chose', async () => {
@@ -143,13 +146,170 @@ describe('bookmarks_batch', () => {
     expect(saved).toEqual([]);
   });
 
-  it('refuses more than 200 operations with its own code', async () => {
+  it('refuses more than 5,000 operations with its own code', async () => {
     const { call } = setup();
-    const operations = Array.from({ length: 201 }, () => daily[1]);
+    const operations = Array.from({ length: 5001 }, () => daily[1]);
     expect(await call('bookmarks_batch', { operations })).toMatchObject({
       code: 'batch_too_large',
-      message: '201 operations; a batch holds at most 200',
+      message: '5001 operations; a batch holds at most 5000',
     });
+  });
+
+  it('refuses a batch whose result would be too large for the hub', async () => {
+    const { call, writes } = setup();
+    // Each node carries its title twice, in `title` and `path`.
+    const operations = Array.from({ length: 130 }, () => ({
+      op: 'create',
+      parentId: '2',
+      title: 'x'.repeat(50_000),
+      url: 'https://example.com/',
+    }));
+    expect(await call('bookmarks_batch', { operations })).toMatchObject({
+      code: 'batch_too_large',
+      message: expect.stringContaining('13 MiB'),
+    });
+    expect(writes.create).not.toHaveBeenCalled();
+  });
+
+  it('leaves out nodes when failed steps make the result larger than planned', async () => {
+    const { call, writes } = setup();
+    // A folder whose long title the batch means to shorten first.
+    const long = 'x'.repeat(90_000);
+    const folder = await writes.create({ parentId: '2', title: long });
+    vi.mocked(writes.update).mockRejectedValueOnce(new Error('the browser said no'));
+    const operations = [
+      { op: 'update', id: folder.id, title: 'Short' },
+      ...Array.from({ length: 199 }, (_, i) => ({
+        op: 'create',
+        parentId: folder.id,
+        title: `B${i}`,
+        url: 'https://example.com/',
+      })),
+    ];
+    const reply = (await call('bookmarks_batch', { operations, stopOnError: false })) as {
+      result: BatchResult;
+    };
+    const outcomes = reply.result.operations;
+    expect(outcomes[0]).toMatchObject({ status: 'failed' });
+    expect(outcomes.slice(1).every((o) => o.status === 'applied')).toBe(true);
+    // Each create's path carries the long title; the later nodes do not fit.
+    expect(outcomes[1]!.node!.path).toContain(long);
+    expect(outcomes.at(-1)!.node).toBeUndefined();
+    expect(new TextEncoder().encode(JSON.stringify(reply.result)).length).toBeLessThan(16 << 20);
+  });
+
+  it('checks access again after reading the tree for the size check', async () => {
+    let checks = 0;
+    const { call, writes, saved } = setup({
+      access: async () => {
+        if (++checks > 1) {
+          throw new AccessDenied('paused', 'the user paused SurfTap');
+        }
+      },
+    });
+    expect(
+      await call('bookmarks_batch', { operations: [{ op: 'delete', id: '5' }] }),
+    ).toMatchObject({ code: 'paused' });
+    expect(saved).toEqual([]);
+    expect(writes.remove).not.toHaveBeenCalled();
+  });
+
+  it('asks the user to confirm a batch of over 200 operations, even when unlocked', async () => {
+    const prompts = new Prompts(() => {});
+    const { call, writes, pending, titles } = setup({ prompts });
+    const operations = Array.from({ length: 201 }, (_, i) => ({
+      op: 'create',
+      parentId: '2',
+      title: `B${i}`,
+      url: 'https://example.com/',
+    }));
+    const reply = call('bookmarks_batch', { operations });
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    expect(prompts.list()[0]!.large).toEqual({
+      operations: 201,
+      create: 201,
+      update: 0,
+      move: 0,
+      delete: 0,
+      removed: 0,
+    });
+    // Approving needs the confirming click.
+    expect(prompts.decide(pending[0]!, { type: 'approve' })).toBe(false);
+    expect(writes.create).not.toHaveBeenCalled();
+    expect(prompts.decide(pending[0]!, { type: 'approve', confirmed: true })).toBe(true);
+    expect(await reply).toMatchObject({ result: { complete: true } });
+    expect(await titles('2')).toHaveLength(201);
+  });
+
+  /** A folder in Other holding 60 bookmarks, made by a batch small enough
+   * to run without asking. */
+  async function bigFolder(call: ReturnType<typeof setup>['call']) {
+    const operations = [
+      { op: 'create', ref: '$big', parentId: '2', title: 'Big' },
+      ...Array.from({ length: 60 }, (_, i) => ({
+        op: 'create',
+        parentId: '$big',
+        title: `B${i}`,
+        url: 'https://example.com/',
+      })),
+    ];
+    const made = await call('bookmarks_batch', { operations });
+    return (made as { result: BatchResult }).result.operations[0]!.node!.id;
+  }
+
+  it('counts everything inside deleted folders toward the confirmation', async () => {
+    const prompts = new Prompts(() => {});
+    const { call, writes, pending } = setup({ prompts });
+    const big = await bigFolder(call);
+    expect(pending).toEqual([]);
+    const reply = call('bookmarks_batch', {
+      operations: [{ op: 'delete', id: big, recursive: true }],
+    });
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    expect(prompts.list()[0]!.large).toMatchObject({ operations: 1, delete: 1, removed: 61 });
+    prompts.decide(pending[0]!, { type: 'approve', confirmed: true });
+    expect(await reply).toMatchObject({ result: { complete: true } });
+    expect(writes.removeTree).toHaveBeenCalledWith(big);
+  });
+
+  it('refuses a large batch when it cannot ask the user', async () => {
+    const { call, writes } = setup();
+    const big = await bigFolder(call);
+    expect(
+      await call('bookmarks_batch', { operations: [{ op: 'delete', id: big, recursive: true }] }),
+    ).toMatchObject({ code: 'approval_required' });
+    expect(writes.removeTree).not.toHaveBeenCalled();
+  });
+
+  it('refuses to remove more than the user confirmed', async () => {
+    const prompts = new Prompts(() => {});
+    const { call, writes, pending } = setup({ prompts });
+    const big = await bigFolder(call);
+    const reply = call('bookmarks_batch', {
+      operations: [{ op: 'delete', id: big, recursive: true }],
+    });
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    // The folder grows while the card is open.
+    await writes.create({ parentId: big, title: 'Late', url: 'https://example.com/' });
+    prompts.decide(pending[0]!, { type: 'approve', confirmed: true });
+    expect(await reply).toMatchObject({
+      code: 'conflict',
+      message: expect.stringContaining('now removes 62 items'),
+    });
+    expect(writes.removeTree).not.toHaveBeenCalled();
+  });
+
+  it('checks the size again when it runs without a confirmation', async () => {
+    const { call, writes, getTree, saveSnapshot } = setup();
+    const big = await bigFolder(call);
+    const tool = bundledTools(getTree, writes).get('bookmarks_batch')!;
+    await expect(
+      tool.run(
+        { operations: [{ op: 'delete', id: big, recursive: true }] },
+        { saveSnapshot, recheck: async () => {} },
+      ),
+    ).rejects.toMatchObject({ code: 'conflict' });
+    expect(writes.removeTree).not.toHaveBeenCalled();
   });
 
   it('stops at the first failure and reports what was applied', async () => {
@@ -219,9 +379,9 @@ describe('bookmarks_batch', () => {
     let checks = 0;
     const { call, writes } = setup({
       access: async () => {
-        // Write and delete at the gate and before each step: the second
-        // step's first check fails.
-        if (++checks === 5) {
+        // Write and delete at the gate, again after the size check, and
+        // before each step: the second step's first check fails.
+        if (++checks === 7) {
           throw new Error('the unlock window closed');
         }
       },

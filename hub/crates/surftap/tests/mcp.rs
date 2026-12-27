@@ -1199,6 +1199,26 @@ async fn batches_forward_operations_and_check_results() {
 }
 
 #[tokio::test]
+async fn a_full_batch_reaches_the_browser() {
+    // 5,000 creates with long URLs: about 3 MB of arguments.
+    let url = format!("https://example.com/{}", "a".repeat(500));
+    let operations: Vec<_> = (0..5000)
+        .map(|i| json!({"op": "create", "parentId": "2", "title": format!("B{i}"), "url": url}))
+        .collect();
+    let applied = browser_tool(
+        "bookmarks_batch",
+        json!({"operations": operations}),
+        json!({"operations": operations}),
+        json!({"type": "call_result", "result": {"operations": [], "complete": true}}),
+    )
+    .await;
+    assert_eq!(
+        applied["result"]["structuredContent"]["complete"], true,
+        "{applied}"
+    );
+}
+
+#[tokio::test]
 async fn an_oversized_snapshot_gets_one_answer_and_saves_nothing() {
     let hub = spawn_hub(&[]).await;
     let token = create_token(&hub, "agent").await;

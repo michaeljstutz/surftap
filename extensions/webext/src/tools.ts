@@ -8,7 +8,7 @@ import type { Dispatch, SaveSnapshot, ToolCall } from './connection';
 import { InvalidArgs, parse, ToolError, type Validator } from './errors';
 import { batchTool } from './batch';
 import { browserWrites, mutationTools, type BookmarkWrites } from './mutations';
-import type { Prompts } from './prompts';
+import type { LargeChange, Prompts } from './prompts';
 import type { Capabilities, Capability, UnlockDuration } from './protocol';
 import { validate } from './protocol';
 import { describeRoots } from './roots';
@@ -28,6 +28,10 @@ export interface Tool {
   capability?: Capability | ((args: unknown) => Capability | Capability[]);
   /** Throws `InvalidArgs` for bad arguments, before the gate can prompt. */
   check?(args: unknown): void;
+  /** After the gate allows the call: the size of a change the user must
+   * confirm, if it is that large. Such a call always prompts, even in an
+   * unlock window. */
+  confirm?(args: unknown): Promise<LargeChange | undefined>;
   run(args: unknown, context: ToolContext): Promise<unknown>;
 }
 
@@ -35,6 +39,8 @@ export interface ToolContext {
   saveSnapshot: SaveSnapshot;
   /** Checks access again, for a tool about to change something after a wait. */
   recheck(): Promise<void>;
+  /** The large change the user confirmed, if any. */
+  confirmed?: LargeChange;
 }
 
 const noSnapshots: SaveSnapshot = () =>
@@ -63,7 +69,7 @@ export function createDispatch(tools: ReadonlyMap<string, Tool>, deps: DispatchD
         message: `this extension has no tool ${call.tool}; update it`,
       };
     }
-    const run = async (needs: Capability[], approved = false) => {
+    const run = async (needs: Capability[], approved = false, confirmed?: LargeChange) => {
       const ended = deps.started?.(call);
       const recheck = async () => {
         for (const need of needs) {
@@ -71,7 +77,11 @@ export function createDispatch(tools: ReadonlyMap<string, Tool>, deps: DispatchD
         }
       };
       try {
-        return await tool.run(call.args, { saveSnapshot, recheck });
+        return await tool.run(call.args, {
+          saveSnapshot,
+          recheck,
+          ...(confirmed && { confirmed }),
+        });
       } finally {
         ended?.();
       }
@@ -87,22 +97,38 @@ export function createDispatch(tools: ReadonlyMap<string, Tool>, deps: DispatchD
       const epoch = deps.prompts?.epoch();
       // Any refusal other than "ask the user" ends the call; the user is asked
       // only once every capability would allow it with their approval.
-      let ask: AccessDenied | undefined;
-      for (const need of needs) {
-        try {
-          await deps.requireAccess(need);
-        } catch (error) {
-          if (
-            !deps.prompts ||
-            !(error instanceof AccessDenied) ||
-            error.code !== 'approval_required'
-          ) {
-            throw error;
+      const gate = async () => {
+        let ask: AccessDenied | undefined;
+        for (const need of needs) {
+          try {
+            await deps.requireAccess(need);
+          } catch (error) {
+            if (
+              !deps.prompts ||
+              !(error instanceof AccessDenied) ||
+              error.code !== 'approval_required'
+            ) {
+              throw error;
+            }
+            ask ??= error;
           }
-          ask ??= error;
         }
+        return ask;
+      };
+      let ask = await gate();
+      const large = await tool.confirm?.(call.args);
+      // The size check may read the whole tree; check again right before
+      // running without a prompt.
+      if (tool.confirm && !ask && !large) {
+        ask = await gate();
       }
-      if (ask) {
+      if (large && !deps.prompts) {
+        throw new AccessDenied(
+          'approval_required',
+          'this change is large enough to need the user to confirm it',
+        );
+      }
+      if (ask || large) {
         const prompt = deps.prompts!.request(
           call,
           needs,
@@ -114,8 +140,9 @@ export function createDispatch(tools: ReadonlyMap<string, Tool>, deps: DispatchD
             for (const need of needs) {
               await deps.requireAccess(need, true);
             }
-            return run(needs, true);
+            return run(needs, true, large);
           },
+          large,
         );
         onPending({
           requestId: prompt.info.requestId,

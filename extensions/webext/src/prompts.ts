@@ -9,6 +9,17 @@ export const MAX_PROMPTS = 5;
 const MAX_TARGET_LINES = 10;
 const MAX_LINE_CHARS = 120;
 
+/** The size of a change big enough that the user must confirm it. */
+export interface LargeChange {
+  operations: number;
+  create: number;
+  update: number;
+  move: number;
+  delete: number;
+  /** Items the deletes remove, everything inside deleted folders included. */
+  removed: number;
+}
+
 /** What the popup shows on an approval card. */
 export interface PromptInfo {
   requestId: string;
@@ -20,6 +31,8 @@ export interface PromptInfo {
   capabilities: Capability[];
   /** One line per argument, shortened. */
   targets: string[];
+  /** Set when approving needs a second, confirming click. */
+  large?: LargeChange;
   /** SHA-256 of the tool and its arguments, hex; empty until computed. */
   digest: string;
   expiresAt: number;
@@ -30,6 +43,8 @@ export interface Approval {
   unlock?: UnlockDuration;
   /** The window covers every gated capability, not just this request's. */
   includeOthers?: boolean;
+  /** The user confirmed a large change; required to approve one. */
+  confirmed?: boolean;
 }
 
 export type Decision = { type: 'deny' } | ({ type: 'approve' } & Approval);
@@ -114,13 +129,14 @@ export class Prompts {
    * Asks the user about `call`. An identical call from the same token joins
    * the open prompt, so the call runs once and both get its answer.
    * `execute` runs the call after approval. Throws if `cancelAll` ran since
-   * `epoch` was taken.
+   * `epoch` was taken. With `large`, approving needs `confirmed`.
    */
   request(
     call: ToolCall,
     capabilities: Capability[],
     epoch: number,
     execute: (approval: Approval) => Promise<unknown>,
+    large?: LargeChange,
   ): Prompt {
     if (epoch !== this.generation) {
       throw this.cancelled ?? expired();
@@ -174,6 +190,7 @@ export class Prompts {
         tool: call.tool,
         capabilities,
         targets: describeTargets(call.args),
+        ...(large && { large }),
         digest: '',
         expiresAt: this.now() + PROMPT_TTL_MS,
       },
@@ -191,10 +208,14 @@ export class Prompts {
     return entry;
   }
 
-  /** Applies the user's decision; false if the prompt is gone or overdue. */
+  /** Applies the user's decision; false if the prompt is gone or overdue,
+   * or approves a large change without confirming it. */
   decide(requestId: string, decision: Decision): boolean {
     const entry = this.entries.get(requestId);
     if (!entry || this.overdue(entry)) {
+      return false;
+    }
+    if (decision.type === 'approve' && entry.info.large && !decision.confirmed) {
       return false;
     }
     entry.settle(decision);

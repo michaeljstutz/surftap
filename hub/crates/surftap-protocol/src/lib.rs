@@ -21,8 +21,8 @@ pub use tools::{
     Access, BatchArgs, BatchError, BatchOp, BatchOpKind, BatchOutcome, BatchResult, BatchStatus,
     BookmarkRoot, Capabilities, Capability, CapabilitySetting, CapabilitySettings, CreateArgs,
     DeleteArgs, DuplicateGroup, ExportSnapshotArgs, GetArgs, GetChildrenArgs, GetTreeArgs,
-    MoveArgs, MutationResult, NodesResult, Pause, PolicyConfig, RootStorage, SearchArgs,
-    SearchResult, SnapshotData, SnapshotResult, ToolErrorCode, Unlock, UpdateArgs,
+    MAX_BATCH_OPERATIONS, MoveArgs, MutationResult, NodesResult, Pause, PolicyConfig, RootStorage,
+    SearchArgs, SearchResult, SnapshotData, SnapshotResult, ToolErrorCode, Unlock, UpdateArgs,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

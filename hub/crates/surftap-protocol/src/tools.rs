@@ -269,12 +269,15 @@ pub struct MutationResult {
     pub snapshot_id: Option<String>,
 }
 
+/// The most operations one `bookmarks_batch` call may hold.
+pub const MAX_BATCH_OPERATIONS: usize = 5000;
+
 /// `bookmarks_batch` arguments, after the hub removes `target`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BatchArgs {
-    /// Run in order, at most 200.
-    #[schemars(length(min = 1, max = 200))]
+    /// Run in order, at most 5,000.
+    #[schemars(length(min = 1, max = MAX_BATCH_OPERATIONS))]
     pub operations: Vec<BatchOp>,
     /// Check the operations and return the planned changes with paths,
     /// changing nothing. Needs only read access.
@@ -354,6 +357,8 @@ pub struct BatchOutcome {
     pub reference: Option<String>,
     /// The node after the operation; for a delete, as it was before. In a
     /// dry run, a node not yet created has its `ref` or a placeholder as ID.
+    /// Left out of later outcomes when the nodes would make the result too
+    /// large to return; read them again instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub node: Option<BookmarkNode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -471,6 +476,6 @@ pub enum ToolErrorCode {
     /// The bookmarks a change would remove changed while its snapshot was
     /// saved, so nothing changed; read them again and retry.
     Conflict,
-    /// A batch has more than 200 operations.
+    /// A batch has more than 5,000 operations.
     BatchTooLarge,
 }

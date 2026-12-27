@@ -248,10 +248,10 @@ export interface BatchArgs {
    */
   dryRun?: boolean | null;
   /**
-   * Run in order, at most 200.
+   * Run in order, at most 5,000.
    *
    * @minItems 1
-   * @maxItems 200
+   * @maxItems 5000
    */
   operations: [BatchOp, ...BatchOp[]];
   /**
@@ -269,6 +269,8 @@ export interface BatchOutcome {
   /**
    * The node after the operation; for a delete, as it was before. In a
    * dry run, a node not yet created has its `ref` or a placeholder as ID.
+   * Left out of later outcomes when the nodes would make the result too
+   * large to return; read them again instead.
    */
   node?: BookmarkNode | null;
   op: BatchOpKind;

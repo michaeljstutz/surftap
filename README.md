@@ -126,10 +126,13 @@ paths they map to, and its access settings), the read tools
 `bookmarks_get_tree`, `bookmarks_get_children`, `bookmarks_get`,
 `bookmarks_search`, and `bookmarks_export_snapshot`, and the changes
 `bookmarks_create`, `bookmarks_update`, `bookmarks_move` (all `write`), and
-`bookmarks_delete` (`delete`), and `bookmarks_batch`, which runs up to 200 of
+`bookmarks_delete` (`delete`), and `bookmarks_batch`, which runs up to 5,000 of
 those in order under one approval; a create in a batch can name its new
 folder with a `ref` such as `$daily` for later steps to use, and `dryRun`
-previews the changes with only read access. Changes address bookmarks and folders by ID,
+previews the changes with only read access. A batch (other than a dry run)
+of more than 200 operations, or whose deletes remove more than 50 items,
+always asks, even in an unlock window, and its card shows the counts and needs a second click
+to confirm them. Changes address bookmarks and folders by ID,
 never by path, and cannot touch the top-level folders or managed bookmarks.
 Each browser gates every tool except the first two itself. By default a call
 asks first: the browser shows a notification, the toolbar badge counts waiting
