@@ -153,4 +153,7 @@ images report the next patch version with a dated suffix, such as
 
 ## License
 
-MIT. See [LICENSE](./LICENSE).
+`surftap` is source-available under the Functional Source License,
+Version 1.1, ALv2 Future License (`FSL-1.1-ALv2`): each release converts to
+the Apache License 2.0 two years after it is published. See
+[LICENSE](./LICENSE).

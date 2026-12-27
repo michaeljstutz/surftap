@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: FSL-1.1-ALv2
 
 [workspace]
 members = [
@@ -12,7 +12,7 @@ version = "0.0.0"
 edition = "2024"
 rust-version = "1.100"
 authors = ["Michael Stutz <michaeljstutz@users.noreply.github.com>"]
-license = "MIT"
+license = "FSL-1.1-ALv2"
 repository = "https://github.com/michaeljstutz/surftap"
 readme = "../README.md"
 
