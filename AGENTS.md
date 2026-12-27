@@ -75,10 +75,10 @@ Don't mutate state outside the working tree without being told to.
 - **Tests bind their own `TcpListener`** and pass it to `serve_with_shutdown`. Never call `shutdown_signal()` from tests (process-wide handlers); use the subprocess pattern in `hub/crates/surftap/tests/cli.rs` for signal paths.
 
 ## Conventions
-- Actions are SHA-pinned and Docker base images digest-pinned; Dependabot maintains both. It cannot update `mise.toml` or the `jdx/mise-action` `version`/`sha256` inputs: bump those by hand, run `mise lock`, and keep the action inputs identical across workflows.
+- Actions are SHA-pinned and Docker base images digest-pinned; Dependabot maintains both. It cannot update `mise.toml` or the `jdx/mise-action` `version`/`sha256` inputs: bump those by hand, run `mise lock`, and keep the action `version` identical across workflows. `sha256` is the mise binary checksum for the runner platform: the linux-x64 value everywhere except the per-platform values in `release.yml`.
 - Keep the Rust version in step across `mise.toml`, `rust-version` in `hub/Cargo.toml`, and the `Dockerfile` builder tag.
 - The extension runs the project-local `vite-plus` through pnpm scripts; CI does not use `setup-vp` because mise pins Node and pnpm.
-- Versions stay at `0.0.0` until a release workflow exists. Do not bump by hand.
+- Change versions only with `mise run release:bump <version>`, in its own PR (see "Releases" in `README.md`).
 - Commit subjects use Conventional Commit-style prefixes, and pull requests merge with a merge commit (never squash or rebase-merge). See `CONTRIBUTING.md`.
 
 ## AI Artifacts

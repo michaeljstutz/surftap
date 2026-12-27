@@ -51,6 +51,12 @@ Chrome 137 or later (`brave://extensions` -> Developer mode -> Load unpacked).
 docker compose up --build
 ```
 
+Prebuilt images for `linux/amd64` and `linux/arm64` are published to
+`ghcr.io/michaeljstutz/surftap`: `latest` and `vX.Y.Z` for releases, and
+`nightly` (plus `sha-<commit>`) for each merge to `main`. To use one, replace
+the `build:` block in `docker-compose.yml` with
+`image: ghcr.io/michaeljstutz/surftap:latest`.
+
 The hub listens on port `47831` inside the container (published on host
 loopback only) and exposes `GET /healthz` for health checks. `/data` is a
 named volume holding the hub's identity key (`hub.key`), the local admin key
@@ -254,6 +260,23 @@ bookmarks in the browser: an older plan can overwrite a rename or URL change
 made in between, recreate an item you already recreated by hand, or stop
 partway through when a step no longer applies. The command lists what was
 applied and exits with an error when the restore did not finish.
+
+## Releases
+
+Each release publishes the hub image, hub binaries for Linux and macOS
+(x86_64 and arm64), and Chrome and Firefox zips of the extension, with a
+`SHA256SUMS` file, on the GitHub release. To cut one:
+
+```bash
+mise run release:bump 0.1.0        # sets the hub and extension version
+# open a PR with the bump and merge it, then tag the merge commit on main:
+git tag -a v0.1.0 -m v0.1.0 && git push origin v0.1.0
+```
+
+The release workflow refuses a tag that is not on `main` or does not match
+the version in `hub/Cargo.toml` and `extensions/webext/package.json`. Nightly
+images report the next patch version with a dated suffix, such as
+`0.1.1-nightly.20270102.42`.
 
 ## Documentation
 
