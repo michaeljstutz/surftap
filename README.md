@@ -173,6 +173,19 @@ looks deleted to a restore of it. Protection applies from then on: snapshots
 taken before it still hold the folder in full. Taking protection off asks you
 to confirm.
 
+The page also lists the browser's top-level folders, each with its ID, item
+count, and first few items, as the browser reports them and as SurfTap reads
+them now. A top-level folder can be given a role (`bar`, `other`, `menu`,
+`mobile`, or `managed`), which sets its path, made read-only, or hidden,
+which works like protecting a folder. A top-level folder the browser does
+not recognize is read-only at `/x-<id>` until it has a role; giving it one,
+or any change that lets agents write to a folder they could not before,
+asks you to confirm. Managed bookmarks and folders the browser does not let
+extensions change stay read-only whatever their role. Two folders with one
+role get qualified paths, as when the browser has both account and local
+ones. Every override shows as a warning in `surftap_get_capabilities`, and
+Reset to detected drops them all.
+
 The hub runs MCP in stateless JSON mode, so it sends no progress
 notifications while a call waits, and an agent cannot cancel a waiting
 request; it expires or you deny it.

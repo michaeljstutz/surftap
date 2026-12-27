@@ -76,6 +76,12 @@ and snapshots taken before it still hold the folder in full. If the stored
 settings cannot be read, the browser offers no capability until they are
 saved again from the settings page.
 
+The same page can override how a top-level folder is read: give it a role,
+make it read-only, or hide it as if protected. An override never makes a
+folder writable without a role, nor managed bookmarks or a folder the
+browser marks unmodifiable writable at all, and each one shows as a
+warning in the capabilities report.
+
 Changes go through the same gate: creating, renaming, and moving need the
 `write` capability and deleting needs `delete`, both prompting by default. A
 change names its target by ID, refuses the top-level folders and anything in
