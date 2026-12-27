@@ -5,6 +5,7 @@ import {
   lock,
   pause,
   resume,
+  setCapability,
   unlock,
 } from '../src/access';
 import { badgeFor, nextChange } from '../src/badge';
@@ -114,7 +115,7 @@ export default defineBackground(() => {
     lock,
   });
 
-  browser.runtime.onMessage.addListener((message: PopupMessage) => {
+  browser.runtime.onMessage.addListener((message: PopupMessage, sender, sendResponse) => {
     switch (message.type) {
       case 'pair':
         void controller.pair(message.request);
@@ -136,6 +137,23 @@ export default defineBackground(() => {
         return pause(message.option).then(refresh);
       case 'resume':
         return resume().then(refresh);
+      case 'set-capability': {
+        // Settings change only from the settings page. Answered through
+        // sendResponse: Chrome versions this supports ignore a returned
+        // promise.
+        if (sender.url !== browser.runtime.getURL('/options.html')) {
+          sendResponse(false);
+          return;
+        }
+        setCapability(message.capability, message.setting).then(
+          () => {
+            sendResponse(true);
+            void refresh();
+          },
+          () => sendResponse(false),
+        );
+        return true;
+      }
       case 'decide':
         prompts.decide(message.requestId, message.decision);
         return;
