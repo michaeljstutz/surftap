@@ -62,6 +62,20 @@ only from the extension's settings page: the background worker accepts the
 change only from that page, and the hub has no way to make it. `surftap_get_capabilities` is not
 gated and returns only the top-level folders and access settings.
 
+Protected folders, chosen on the same page, are cut out of the tree before
+any tool reads it: reads, searches, and snapshots see only an empty,
+untitled stand-in with the folder's ID and position, and a change that names
+a protected folder or anything in it, or moves something into it, fails as
+not found. A folder holding a protected folder cannot be deleted. A change
+that saves a snapshot checks its targets again once the snapshot is saved,
+so protecting a folder while one uploads stops it; a batch already making
+its changes finishes them. The hub leaves stand-ins out of comparisons,
+restores, and exports. Protection keeps contents away from agents and the
+hub from then on; it does not hide that a folder exists or where it sits,
+and snapshots taken before it still hold the folder in full. If the stored
+settings cannot be read, the browser offers no capability until they are
+saved again from the settings page.
+
 Changes go through the same gate: creating, renaming, and moving need the
 `write` capability and deleting needs `delete`, both prompting by default. A
 change names its target by ID, refuses the top-level folders and anything in

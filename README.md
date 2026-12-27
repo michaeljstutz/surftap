@@ -161,6 +161,18 @@ window. The page
 also shows the hub this browser is paired with and whether it is connected;
 pairing stays in the popup.
 
+The settings page can also protect folders (any folder but the top-level
+ones, up to 100). Agents and the hub admin cannot see a protected folder's title or
+anything in it: reads and searches leave it out, changes to it or into it
+fail as if it did not exist, and its parent folders can be moved and renamed
+but not deleted. Positions inside a parent still count the protected folder,
+so indexes can skip a number and `childCount` leaves it out. Snapshots hold
+an empty, untitled stand-in in its place; comparisons, restores, and exports
+leave it out, and a bookmark moved into a protected folder since a snapshot
+looks deleted to a restore of it. Protection applies from then on: snapshots
+taken before it still hold the folder in full. Taking protection off asks you
+to confirm.
+
 The hub runs MCP in stateless JSON mode, so it sends no progress
 notifications while a call waits, and an agent cannot cancel a waiting
 request; it expires or you deny it.
