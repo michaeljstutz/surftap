@@ -150,6 +150,17 @@ expires after 10 minutes, and a browser holds at most 5 at once. Pause all
 denies waiting requests and blocks every gated tool until it ends or you
 resume; `surftap_get_capabilities` still answers.
 
+The extension's settings page (Settings in the popup, or the browser's
+extension options) chooses, for each of `read`, `write`, and `delete`: Ask
+first (the default), Only while unlocked (refused without asking outside an
+unlock window), Always (no asking, though Pause all still blocks it, and
+large batches and changes the hub admin starts still ask), or Not offered.
+Setting `write` or `delete` to Always asks you to confirm. Taking a
+capability out of the gated settings also takes it out of an open unlock
+window. The page
+also shows the hub this browser is paired with and whether it is connected;
+pairing stays in the popup.
+
 The hub runs MCP in stateless JSON mode, so it sends no progress
 notifications while a call waits, and an agent cannot cancel a waiting
 request; it expires or you deny it.

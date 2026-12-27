@@ -57,7 +57,9 @@ total, and only
 the token that made a request can collect it; a later token with the same
 name cannot. A clock that moved back before the
 window's start, or a browser restart, closes the window; Pause all blocks
-every capability and survives restarts. `surftap_get_capabilities` is not
+every capability and survives restarts. The per-capability settings change
+only from the extension's settings page: the background worker accepts the
+change only from that page, and the hub has no way to make it. `surftap_get_capabilities` is not
 gated and returns only the top-level folders and access settings.
 
 Changes go through the same gate: creating, renaming, and moving need the
