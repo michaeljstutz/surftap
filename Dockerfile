@@ -25,6 +25,7 @@ RUN apt-get update \
     && chmod 700 /data
 
 COPY --from=builder /usr/local/bin/surftap /usr/local/bin/surftap
+COPY LICENSE /usr/share/doc/surftap/LICENSE
 
 WORKDIR /data
 USER surftap
