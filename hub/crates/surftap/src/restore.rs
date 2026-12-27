@@ -222,7 +222,7 @@ fn web_url(url: &str) -> bool {
 
 struct Held {
     instance_id: String,
-    operations: Vec<BatchOp>,
+    steps: Vec<Step>,
     expires: Instant,
 }
 
@@ -233,8 +233,8 @@ pub struct Plans {
 }
 
 impl Plans {
-    /// Keeps `operations` for `instance_id`; returns the plan's ID.
-    pub fn hold(&self, instance_id: &str, operations: Vec<BatchOp>) -> String {
+    /// Keeps `steps` for `instance_id`; returns the plan's ID.
+    pub fn hold(&self, instance_id: &str, steps: Vec<Step>) -> String {
         let mut held = self.held.lock().unwrap();
         let now = Instant::now();
         held.retain(|_, plan| plan.expires > now);
@@ -253,7 +253,7 @@ impl Plans {
             id.clone(),
             Held {
                 instance_id: instance_id.to_owned(),
-                operations,
+                steps,
                 expires: now + PLAN_TTL,
             },
         );
@@ -261,9 +261,9 @@ impl Plans {
     }
 
     /// Takes plan `id` for applying: each plan applies at most once.
-    pub fn take(&self, id: &str) -> Option<(String, Vec<BatchOp>)> {
+    pub fn take(&self, id: &str) -> Option<(String, Vec<Step>)> {
         let plan = self.held.lock().unwrap().remove(id)?;
-        (plan.expires > Instant::now()).then_some((plan.instance_id, plan.operations))
+        (plan.expires > Instant::now()).then_some((plan.instance_id, plan.steps))
     }
 }
 

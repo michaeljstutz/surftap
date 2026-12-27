@@ -16,6 +16,8 @@ use serde::Deserialize;
 use tokio::time::Instant;
 
 use crate::admin::{LoginLink, PairingStatus};
+
+mod snapshots;
 use crate::tokens::{TokenError, TokenSummary};
 use crate::{Hub, PairedExtension, Presence, UpdateError, filter};
 
@@ -172,6 +174,20 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
         .route("/admin/targets/{instance_id}/revoke", post(revoke))
         .route("/admin/tokens", post(create_token))
         .route("/admin/tokens/{name}/revoke", post(revoke_token))
+        .route("/admin/snapshots", get(snapshots::list))
+        .route(
+            "/admin/targets/{instance_id}/snapshot",
+            post(snapshots::take),
+        )
+        .route("/admin/snapshots/{id}", get(snapshots::show))
+        .route("/admin/snapshots/{id}/export", get(snapshots::export))
+        .route("/admin/snapshots/{id}/diff", get(snapshots::diff))
+        .route(
+            "/admin/snapshots/{id}/compare-now",
+            post(snapshots::compare_now),
+        )
+        .route("/admin/snapshots/{id}/restore", post(snapshots::plan))
+        .route("/admin/restores/{plan_id}", post(snapshots::apply))
         .route_layer(middleware::from_fn_with_state(hub, require_session));
     Router::new()
         .route("/admin/login", get(login_page).post(login))
@@ -190,7 +206,9 @@ async fn browser_checks(request: Request, next: Next) -> Response {
         next.run(request).await
     };
     let headers = response.headers_mut();
-    headers.insert(
+    // Appended: a response's own policy, such as an export's `sandbox`,
+    // applies as well.
+    headers.append(
         header::CONTENT_SECURITY_POLICY,
         HeaderValue::from_static(CSP),
     );
@@ -364,6 +382,7 @@ fn target_section(target: &PairedExtension, presence: &Presence) -> String {
          <label>Display name <input name=\"display_name\" value=\"{name}\" required maxlength=\"64\"></label>\
          <label>Aliases (one per line) <textarea name=\"aliases\" rows=\"3\">{aliases}</textarea></label>\
          <button>Save</button></form>\
+         <p><a href=\"/admin/snapshots?target={id}\">Snapshots</a></p>\
          <form method=\"post\" action=\"/admin/targets/{id}/revoke\" \
          data-confirm=\"Revoke {name}? It must pair again to reconnect.\">\
          <button class=\"danger\">Revoke</button></form></section>",

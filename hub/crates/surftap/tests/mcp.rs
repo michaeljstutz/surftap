@@ -1,8 +1,8 @@
 mod common;
 
 use common::{
-    admin_client, admin_request, extension_instance_id, extension_key, handshake_as, recv, send,
-    spawn_hub,
+    admin_client, admin_request, bookmark, extension_instance_id, extension_key, folder,
+    handshake_as, recv, send, send_snapshot, spawn_hub,
 };
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -1071,45 +1071,6 @@ async fn export_snapshot_saves_what_the_browser_sends() {
             .to_string()
             .contains("no snapshot snap_nope")
     );
-}
-
-/// Plays an extension answering a snapshot call with `nodes`, after asking
-/// the user first when `ask`. Returns the call and the saved snapshot's ID.
-async fn send_snapshot(socket: &mut common::Socket, nodes: Value, ask: bool) -> (Value, String) {
-    let call = recv(socket).await;
-    let id = call["callId"].clone();
-    if ask {
-        send(
-            socket,
-            json!({"type": "call_pending", "callId": id, "requestId": "r1", "expiresAt": "2026-12-26T12:10:00.000Z"}),
-        )
-        .await;
-    }
-    let data = json!({"nodes": nodes}).to_string();
-    send(
-        socket,
-        json!({"type": "snapshot_part", "callId": id, "data": data, "last": true}),
-    )
-    .await;
-    let saved = recv(socket).await;
-    assert_eq!(saved["type"], "snapshot_saved", "{saved}");
-    send(
-        socket,
-        json!({"type": "call_result", "callId": id, "result": saved["snapshot"]}),
-    )
-    .await;
-    (
-        call,
-        saved["snapshot"]["snapshotId"].as_str().unwrap().to_owned(),
-    )
-}
-
-fn folder(id: &str, parent: &str, title: &str, path: &str) -> Value {
-    json!({"id": id, "parentId": parent, "index": 0, "kind": "folder", "title": title, "path": path})
-}
-
-fn bookmark(id: &str, parent: &str, title: &str, path: &str) -> Value {
-    json!({"id": id, "parentId": parent, "index": 0, "kind": "bookmark", "title": title, "url": format!("https://{id}.example/"), "path": path})
 }
 
 #[tokio::test]
