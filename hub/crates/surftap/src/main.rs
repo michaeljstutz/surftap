@@ -186,10 +186,13 @@ fn parse_ws_url(value: &str) -> Result<String, String> {
 #[tokio::main]
 async fn main() {
     // Logs go to stderr: `surftap mcp` speaks JSON-RPC on stdout.
+    // `rmcp::service` warns with the full text of every tool error, which can
+    // hold bookmark titles and paths.
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
         .with_env_filter(
-            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+            EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| EnvFilter::new("info,rmcp::service=error")),
         )
         .init();
 

@@ -37,7 +37,9 @@ data dir. They run on Linux and macOS only:
 ## Logging
 
 Logs go to stderr at `info` level. Set `RUST_LOG` to change it, for example
-`RUST_LOG=debug` or `RUST_LOG=surftap=debug`.
+`RUST_LOG=debug` or `RUST_LOG=surftap=debug`. The default leaves out the text
+of tool errors, which can name bookmarks and folders; `RUST_LOG=info` or
+`RUST_LOG=debug` includes it.
 
 ## Data dir
 
