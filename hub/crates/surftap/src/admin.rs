@@ -14,7 +14,7 @@ use crate::approvals::{APPROVAL_TTL, Waited};
 use crate::backups::{self, BackupSummary, StoredBackup};
 use crate::diff::{self, BackupDiff};
 use crate::restore::{self, RestorePlan};
-use crate::tokens::{CreatedToken, TokenError, TokenSummary};
+use crate::tokens::{CreatedToken, TokenAccess, TokenError, TokenSummary};
 use crate::{CallError, CallOutcome, Hub, UpdateError, netscape};
 use surftap_protocol::{BackupResult, BatchResult, MAX_BATCH_OPERATIONS};
 
@@ -112,7 +112,12 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
         .route("/sessions", delete(logout_all))
         .route("/activity", get(activity))
         .route("/tokens", get(tokens))
-        .route("/tokens/{name}", post(create_token).delete(revoke_token))
+        .route(
+            "/tokens/{name}",
+            post(create_token)
+                .put(set_token_access)
+                .delete(revoke_token),
+        )
         .route("/backups", get(backups))
         .route("/targets/{instance_id}/backup", post(take_backup))
         .route("/backups/{id}", get(backup))
@@ -244,14 +249,47 @@ async fn tokens(State(hub): State<Arc<Hub>>) -> Json<Vec<TokenSummary>> {
     Json(hub.tokens())
 }
 
-async fn create_token(State(hub): State<Arc<Hub>>, Path(name): Path<String>) -> Response {
-    match hub.create_token(&name) {
+/// `access` is a comma-separated list such as `read,write`.
+#[derive(Deserialize)]
+struct AccessQuery {
+    access: String,
+}
+
+async fn create_token(
+    State(hub): State<Arc<Hub>>,
+    Path(name): Path<String>,
+    Query(query): Query<AccessQuery>,
+) -> Response {
+    let access: TokenAccess = match query.access.parse() {
+        Ok(access) => access,
+        Err(reason) => return (StatusCode::BAD_REQUEST, reason).into_response(),
+    };
+    match hub.create_token(&name, access) {
         Ok(created) => (StatusCode::CREATED, Json::<CreatedToken>(created)).into_response(),
         Err(TokenError::Invalid(reason)) => (StatusCode::BAD_REQUEST, reason).into_response(),
         Err(TokenError::Taken) => {
             (StatusCode::CONFLICT, "a token with that name exists").into_response()
         }
         Err(TokenError::Io(err)) => {
+            tracing::error!(%err, "could not save tokens");
+            (StatusCode::INTERNAL_SERVER_ERROR, "could not save tokens").into_response()
+        }
+    }
+}
+
+async fn set_token_access(
+    State(hub): State<Arc<Hub>>,
+    Path(name): Path<String>,
+    Query(query): Query<AccessQuery>,
+) -> Response {
+    let access: TokenAccess = match query.access.parse() {
+        Ok(access) => access,
+        Err(reason) => return (StatusCode::BAD_REQUEST, reason).into_response(),
+    };
+    match hub.set_token_access(&name, access) {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => (StatusCode::NOT_FOUND, "no such token").into_response(),
+        Err(err) => {
             tracing::error!(%err, "could not save tokens");
             (StatusCode::INTERNAL_SERVER_ERROR, "could not save tokens").into_response()
         }

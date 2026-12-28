@@ -18,14 +18,14 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use surftap_protocol::{
-    Access, BackupArgs, BackupResult, BatchArgs, BatchResult, Capabilities, CreateArgs, DeleteArgs,
-    GetArgs, GetChildrenArgs, GetTreeArgs, MoveArgs, MutationResult, NodesResult, SearchArgs,
-    SearchResult, UpdateArgs,
+    Access, BackupArgs, BackupResult, BatchArgs, BatchOp, BatchResult, Capabilities, Capability,
+    CreateArgs, DeleteArgs, GetArgs, GetChildrenArgs, GetTreeArgs, MoveArgs, MutationResult,
+    NodesResult, SearchArgs, SearchResult, UpdateArgs,
 };
 
 use crate::approvals::Waited;
 use crate::store::PairedExtension;
-use crate::tokens::Authenticated;
+use crate::tokens::{Authenticated, TokenAccess, capability_name};
 use crate::{CallError, CallOutcome, Hub, Presence};
 
 pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
@@ -96,6 +96,9 @@ struct ListTargetsArgs {
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "camelCase")]
 struct ListTargetsResult {
+    /// What your MCP token may do in any browser: `read`, `write`, `delete`.
+    /// Each browser's own `access` applies as well.
+    token_access: Vec<Capability>,
     targets: Vec<TargetInfo>,
 }
 
@@ -191,7 +194,7 @@ impl McpServer {
         Parameters(args): Parameters<AwaitArgs>,
         Extension(parts): Extension<Parts>,
     ) -> Result<Json<AwaitResult>, ErrorData> {
-        let caller = self.caller(&parts, "surftap_await_approval")?;
+        let (caller, _) = self.caller(&parts, "surftap_await_approval")?;
         let id = args.request_id;
         let info = self
             .hub
@@ -223,8 +226,14 @@ impl McpServer {
         Parameters(args): Parameters<TargetArgs>,
         Extension(parts): Extension<Parts>,
     ) -> Result<Json<Targeted<Capabilities>>, ErrorData> {
-        self.forward(&parts, "surftap_get_capabilities", &args.target, json!({}))
-            .await
+        self.forward(
+            &parts,
+            "surftap_get_capabilities",
+            &[],
+            &args.target,
+            json!({}),
+        )
+        .await
     }
 
     #[tool(
@@ -235,8 +244,14 @@ impl McpServer {
         Parameters(args): Parameters<ToolArgs<GetTreeArgs>>,
         Extension(parts): Extension<Parts>,
     ) -> Result<Json<Targeted<NodesResult>>, ErrorData> {
-        self.forward(&parts, "bookmarks_get_tree", &args.target, &args.args)
-            .await
+        self.forward(
+            &parts,
+            "bookmarks_get_tree",
+            &[Capability::Read],
+            &args.target,
+            &args.args,
+        )
+        .await
     }
 
     #[tool(
@@ -247,8 +262,14 @@ impl McpServer {
         Parameters(args): Parameters<ToolArgs<GetChildrenArgs>>,
         Extension(parts): Extension<Parts>,
     ) -> Result<Json<Targeted<NodesResult>>, ErrorData> {
-        self.forward(&parts, "bookmarks_get_children", &args.target, &args.args)
-            .await
+        self.forward(
+            &parts,
+            "bookmarks_get_children",
+            &[Capability::Read],
+            &args.target,
+            &args.args,
+        )
+        .await
     }
 
     #[tool(
@@ -259,8 +280,14 @@ impl McpServer {
         Parameters(args): Parameters<ToolArgs<GetArgs>>,
         Extension(parts): Extension<Parts>,
     ) -> Result<Json<Targeted<NodesResult>>, ErrorData> {
-        self.forward(&parts, "bookmarks_get", &args.target, &args.args)
-            .await
+        self.forward(
+            &parts,
+            "bookmarks_get",
+            &[Capability::Read],
+            &args.target,
+            &args.args,
+        )
+        .await
     }
 
     #[tool(
@@ -271,8 +298,14 @@ impl McpServer {
         Parameters(args): Parameters<ToolArgs<SearchArgs>>,
         Extension(parts): Extension<Parts>,
     ) -> Result<Json<Targeted<SearchResult>>, ErrorData> {
-        self.forward(&parts, "bookmarks_search", &args.target, &args.args)
-            .await
+        self.forward(
+            &parts,
+            "bookmarks_search",
+            &[Capability::Read],
+            &args.target,
+            &args.args,
+        )
+        .await
     }
 
     #[tool(
@@ -283,8 +316,14 @@ impl McpServer {
         Parameters(args): Parameters<ToolArgs<BackupArgs>>,
         Extension(parts): Extension<Parts>,
     ) -> Result<Json<Targeted<BackupResult>>, ErrorData> {
-        self.forward(&parts, "bookmarks_backup", &args.target, &args.args)
-            .await
+        self.forward(
+            &parts,
+            "bookmarks_backup",
+            &[Capability::Read],
+            &args.target,
+            &args.args,
+        )
+        .await
     }
 
     #[tool(
@@ -295,8 +334,14 @@ impl McpServer {
         Parameters(args): Parameters<ToolArgs<CreateArgs>>,
         Extension(parts): Extension<Parts>,
     ) -> Result<Json<Targeted<MutationResult>>, ErrorData> {
-        self.forward(&parts, "bookmarks_create", &args.target, &args.args)
-            .await
+        self.forward(
+            &parts,
+            "bookmarks_create",
+            &[Capability::Write],
+            &args.target,
+            &args.args,
+        )
+        .await
     }
 
     #[tool(
@@ -307,8 +352,14 @@ impl McpServer {
         Parameters(args): Parameters<ToolArgs<UpdateArgs>>,
         Extension(parts): Extension<Parts>,
     ) -> Result<Json<Targeted<MutationResult>>, ErrorData> {
-        self.forward(&parts, "bookmarks_update", &args.target, &args.args)
-            .await
+        self.forward(
+            &parts,
+            "bookmarks_update",
+            &[Capability::Write],
+            &args.target,
+            &args.args,
+        )
+        .await
     }
 
     #[tool(
@@ -319,8 +370,14 @@ impl McpServer {
         Parameters(args): Parameters<ToolArgs<MoveArgs>>,
         Extension(parts): Extension<Parts>,
     ) -> Result<Json<Targeted<MutationResult>>, ErrorData> {
-        self.forward(&parts, "bookmarks_move", &args.target, &args.args)
-            .await
+        self.forward(
+            &parts,
+            "bookmarks_move",
+            &[Capability::Write],
+            &args.target,
+            &args.args,
+        )
+        .await
     }
 
     #[tool(
@@ -331,8 +388,14 @@ impl McpServer {
         Parameters(args): Parameters<ToolArgs<DeleteArgs>>,
         Extension(parts): Extension<Parts>,
     ) -> Result<Json<Targeted<MutationResult>>, ErrorData> {
-        self.forward(&parts, "bookmarks_delete", &args.target, &args.args)
-            .await
+        self.forward(
+            &parts,
+            "bookmarks_delete",
+            &[Capability::Delete],
+            &args.target,
+            &args.args,
+        )
+        .await
     }
 
     #[tool(
@@ -343,8 +406,14 @@ impl McpServer {
         Parameters(args): Parameters<ToolArgs<BatchArgs>>,
         Extension(parts): Extension<Parts>,
     ) -> Result<Json<Targeted<BatchResult>>, ErrorData> {
-        self.forward(&parts, "bookmarks_batch", &args.target, &args.args)
-            .await
+        self.forward(
+            &parts,
+            "bookmarks_batch",
+            &batch_needs(&args.args),
+            &args.target,
+            &args.args,
+        )
+        .await
     }
 
     #[tool(
@@ -355,7 +424,7 @@ impl McpServer {
         Parameters(args): Parameters<ListTargetsArgs>,
         Extension(parts): Extension<Parts>,
     ) -> Result<Json<ListTargetsResult>, ErrorData> {
-        self.caller(&parts, "surftap_list_targets")?;
+        let (_, access) = self.caller(&parts, "surftap_list_targets")?;
         // A query of only spaces, `-`, or `_` names nothing; list everything.
         let query = args
             .query
@@ -379,21 +448,27 @@ impl McpServer {
             .collect();
         ranked.sort_by(|(a, x), (b, y)| a.cmp(b).then_with(|| x.slug.cmp(&y.slug)));
         Ok(Json(ListTargetsResult {
+            token_access: access.into(),
             targets: ranked.into_iter().map(|(_, info)| info).collect(),
         }))
     }
 }
 
 impl McpServer {
-    /// Runs `tool` in the browser `target` and checks the answer's shape.
+    /// Runs `tool` in the browser `target`, if the token has the access the
+    /// call `needs`, and checks the answer's shape.
     async fn forward<R: DeserializeOwned>(
         &self,
         parts: &Parts,
         tool: &str,
+        needs: &[Capability],
         target: &str,
         args: impl Serialize,
     ) -> Result<Json<Targeted<R>>, ErrorData> {
-        let caller = self.caller(parts, tool)?;
+        let (caller, access) = self.caller(parts, tool)?;
+        if let Some(missing) = needs.iter().find(|&&needed| !access.allows(needed)) {
+            return Err(access_refused(caller, *missing));
+        }
         let target = self.hub.extension(target).ok_or_else(|| {
             ErrorData::invalid_params(
                 format!(
@@ -448,15 +523,19 @@ impl McpServer {
         }
     }
 
-    /// The calling token, checked again here because the request body (and
-    /// so the call) may arrive after the token was revoked.
-    fn caller<'a>(&self, parts: &'a Parts, tool: &str) -> Result<&'a Authenticated, ErrorData> {
+    /// The calling token and its access, looked up again here because the
+    /// request body (and so the call) may arrive after either changed.
+    fn caller<'a>(
+        &self,
+        parts: &'a Parts,
+        tool: &str,
+    ) -> Result<(&'a Authenticated, TokenAccess), ErrorData> {
         let caller = parts
             .extensions
             .get::<Authenticated>()
-            .filter(|caller| self.hub.token_valid(caller))
+            .and_then(|caller| Some((caller, self.hub.token_access(caller)?)))
             .ok_or_else(|| ErrorData::invalid_request("MCP token revoked", None))?;
-        tracing::info!(token = %caller.name, tool, "MCP call");
+        tracing::info!(token = %caller.0.name, tool, "MCP call");
         Ok(caller)
     }
 
@@ -486,6 +565,33 @@ impl McpServer {
             match_reason,
         }
     }
+}
+
+/// The access a batch needs, as the extension decides it.
+fn batch_needs(args: &BatchArgs) -> Vec<Capability> {
+    if args.dry_run == Some(true) {
+        return vec![Capability::Read];
+    }
+    let deletes = |op: &BatchOp| matches!(op, BatchOp::Delete { .. });
+    let mut needs = Vec::new();
+    if args.operations.iter().any(|op| !deletes(op)) {
+        needs.push(Capability::Write);
+    }
+    if args.operations.iter().any(deletes) {
+        needs.push(Capability::Delete);
+    }
+    needs
+}
+
+fn access_refused(caller: &Authenticated, missing: Capability) -> ErrorData {
+    let (name, missing) = (&caller.name, capability_name(missing));
+    tracing::info!(token = %name, missing, "MCP call refused: token lacks access");
+    ErrorData::invalid_request(
+        format!(
+            "the MCP token {name} does not have {missing} access, so nothing was sent to the browser. The user can grant it on the Tokens page of the hub's admin UI or with `surftap tokens access`"
+        ),
+        Some(json!({ "code": "token_access", "missing": missing })),
+    )
 }
 
 fn invalid_result(slug: &str, err: impl std::fmt::Display) -> ErrorData {

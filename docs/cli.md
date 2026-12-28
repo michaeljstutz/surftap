@@ -21,8 +21,9 @@ These run on the hub's machine, as its user, and talk to the running hub.
 | `surftap targets rename <instanceId> <name>` | Sets the name a browser is shown under. |
 | `surftap targets alias <instanceId> [<alias>...]` | Replaces a browser's aliases; give none to clear them. |
 | `surftap targets revoke <instanceId>` | Revokes a browser's key and disconnects it. |
-| `surftap tokens` | Lists MCP tokens and when each was last used. |
-| `surftap tokens create <name>` | Creates a token and prints it once. |
+| `surftap tokens` | Lists MCP tokens, their access, and when each was last used. |
+| `surftap tokens create <name> [--access <access>]` | Creates a token and prints it once. `<access>` is `read`, `write`, and `delete` separated by commas; `read` is the default and always included. |
+| `surftap tokens access <name> <access>` | Changes what a token may do, from its next call on. |
 | `surftap tokens revoke <name>` | Revokes a token; clients using it are refused from then on. |
 | `surftap admin` | Prints a one-time sign-in link for the [admin UI](./admin.md), valid for 2 minutes. |
 | `surftap admin logout-all` | Signs out every admin UI session. |

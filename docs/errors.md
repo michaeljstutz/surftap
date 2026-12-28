@@ -30,6 +30,7 @@ failures in its result instead, with the same browser codes.
 
 | Code | Meaning |
 |---|---|
+| `token_access` | The agent's token does not have the access named in `data.missing`; nothing was sent to the browser. Grant it with `surftap tokens access` or on the admin UI's Tokens page. |
 | `approval_pending` | The browser is waiting for the user to approve, or the approved call is still running. Call `surftap_await_approval` with `data.requestId`. |
 | `unknown_request` | `surftap_await_approval` has no such request for this token: it expired, belongs to another token, or the hub restarted. The call may still have run. |
 | `unknown_target` | No paired browser has that `instanceId`. |

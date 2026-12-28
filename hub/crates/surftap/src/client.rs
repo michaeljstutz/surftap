@@ -18,7 +18,7 @@ use crate::restore::RestorePlan;
 #[cfg(unix)]
 use crate::store::admin_socket;
 use crate::store::{open_data_dir, read_admin_key};
-use crate::tokens::{CreatedToken, TokenSummary, valid_token_name};
+use crate::tokens::{CreatedToken, TokenAccess, TokenSummary, valid_token_name};
 use surftap_protocol::{BatchOp, BatchResult, BatchStatus};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -407,6 +407,7 @@ pub async fn logout_all(client: &AdminClient, out: &mut impl Write) -> Result<()
 pub async fn create_token(
     client: &AdminClient,
     name: &str,
+    access: &TokenAccess,
     out: &mut impl Write,
 ) -> Result<(), Error> {
     if !valid_token_name(name) {
@@ -416,15 +417,15 @@ pub async fn create_token(
         .into());
     }
     let response = client
-        .call(Method::POST, &format!("/tokens/{name}"))
+        .call(Method::POST, &format!("/tokens/{name}?access={access}"))
         .await?;
     match response.status() {
         StatusCode::CREATED => {
             let created: CreatedToken = response.json().await?;
             writeln!(
                 out,
-                "Created MCP token {}. Copy it now; it is not shown again:\n\n  {}",
-                created.name, created.token
+                "Created MCP token {} with access {}. Copy it now; it is not shown again:\n\n  {}",
+                created.name, created.access, created.token
             )?;
             Ok(())
         }
@@ -448,8 +449,9 @@ pub async fn list_tokens(client: &AdminClient, out: &mut impl Write) -> Result<(
         );
         writeln!(
             out,
-            "{}  created {}  {last_used}",
+            "{}  {}  created {}  {last_used}",
             token.name,
+            token.access,
             unix_time(token.created_at)
         )?;
     }
@@ -790,6 +792,28 @@ fn url_component(text: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+pub async fn set_token_access(
+    client: &AdminClient,
+    name: &str,
+    access: &TokenAccess,
+    out: &mut impl Write,
+) -> Result<(), Error> {
+    if !valid_token_name(name) {
+        return Err(format!("no MCP token named {name:?}").into());
+    }
+    let response = client
+        .call(Method::PUT, &format!("/tokens/{name}?access={access}"))
+        .await?;
+    match response.status() {
+        StatusCode::NO_CONTENT => {
+            writeln!(out, "MCP token {name} now has access {access}.")?;
+            Ok(())
+        }
+        StatusCode::NOT_FOUND => Err(format!("no MCP token named {name}").into()),
+        _ => Err(http_error(response).await),
+    }
 }
 
 pub async fn revoke_token(

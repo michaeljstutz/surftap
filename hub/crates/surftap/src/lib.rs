@@ -38,7 +38,7 @@ pub use store::{
     ADMIN_SOCKET_FILE, DataDirLock, HubIdentity, PairedExtension, default_data_dir, lock_data_dir,
     open_data_dir, read_admin_key,
 };
-pub use tokens::{CreatedToken, TOKEN_PREFIX, TokenError, TokenSummary};
+pub use tokens::{CreatedToken, TOKEN_PREFIX, TokenAccess, TokenError, TokenSummary};
 pub use web::{LOGIN_LINK_TTL, SESSION_TTL};
 pub use ws::HANDSHAKE_STEP_TIMEOUT;
 

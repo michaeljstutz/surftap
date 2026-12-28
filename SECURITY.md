@@ -63,8 +63,8 @@ shared machine, sign out when done.
 
 The admin key and admin web sessions are not accepted as MCP credentials,
 and nothing on the hub can approve a request for the browser. An admin can
-create MCP tokens, though, and a token can call tools subject to each
-browser's settings. The browser
+create MCP tokens and change their access, though, and a token can call
+tools subject to its access and each browser's settings. The browser
 calls the admin can start are a backup request, which the browser gates
 like any read, and a restore. A restore runs only a plan the hub worked out
 from its stored backups, never operations the admin supplies; it reaches
@@ -76,7 +76,10 @@ Every `/mcp` request needs a named token (`stp_` plus 256 random bits) as a
 bearer credential, including from loopback. The hub keeps only each token's
 SHA-256 hash, in a file only its user can read, and logs calls with the token's
 name. Requests carrying an `Origin` header are refused, which keeps web pages
-out. The stdio bridge, `surftap mcp`, takes its token from `SURFTAP_TOKEN` or
+out. Each token has its own access: `read`, plus `write` and `delete` when
+granted. The hub refuses a call the token's access does not cover before
+anything reaches the browser. New tokens can only read; tokens saved by a hub
+without this setting keep full access. The stdio bridge, `surftap mcp`, takes its token from `SURFTAP_TOKEN` or
 a file named by `--token-file`, never from its command line, where other
 users of the machine could read it, and warns when its hub URL is plain HTTP
 to another host. The extension runs calls only from a fixed table of bundled handlers and

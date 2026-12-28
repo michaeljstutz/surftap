@@ -2,6 +2,7 @@
 //! with a one-time link from `surftap admin` and gets an in-memory session.
 
 use std::collections::{HashMap, VecDeque};
+use std::io;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -13,12 +14,13 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use data_encoding::BASE64URL_NOPAD;
 use serde::Deserialize;
+use surftap_protocol::Capability;
 use tokio::time::Instant;
 
 use crate::admin::{LoginLink, PairingStatus};
 
 mod backups;
-use crate::tokens::TokenError;
+use crate::tokens::{TokenAccess, TokenError};
 use crate::{Hub, PairedExtension, Presence, UpdateError, filter};
 
 /// How long a `surftap admin` link can be redeemed.
@@ -176,6 +178,7 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
         .route("/admin/targets/{instance_id}/revoke", post(revoke))
         .route("/admin/activity", get(activity))
         .route("/admin/tokens", get(tokens_page).post(create_token))
+        .route("/admin/tokens/{name}/access", post(set_token_access))
         .route("/admin/tokens/{name}/revoke", post(revoke_token))
         .route("/admin/backups", get(backups::list))
         .route("/admin/targets/{instance_id}/backup", post(backups::take))
@@ -434,13 +437,34 @@ fn target_section(target: &PairedExtension, presence: &Presence) -> String {
     )
 }
 
+/// Checkboxes for a token's access; read is not optional.
+fn access_fields(access: &TokenAccess) -> String {
+    let field = |name: &str, label: &str, capability| {
+        let checked = if access.allows(capability) {
+            " checked"
+        } else {
+            ""
+        };
+        format!("<label><input type=\"checkbox\" name=\"{name}\"{checked}> {label}</label>")
+    };
+    format!(
+        "<fieldset><legend>Access</legend>\
+         <label><input type=\"checkbox\" checked disabled> Read</label>{}{}</fieldset>",
+        field("write", "Write", Capability::Write),
+        field("delete", "Delete", Capability::Delete),
+    )
+}
+
 async fn tokens_page(State(hub): State<Arc<Hub>>) -> Html<String> {
-    let mut html = String::from(
-        "<p>Each agent gets its own token; its name appears in logs and approval prompts.</p>\
+    let mut html = format!(
+        "<p>Each agent gets its own token; its name appears in logs and approval prompts. \
+         A token's access limits what the agent can ask for; each browser's own settings \
+         still apply.</p>\
          <form method=\"post\" action=\"/admin/tokens\" class=\"edit card\">\
          <label>New token name <input name=\"name\" required maxlength=\"64\" \
-         pattern=\"[A-Za-z0-9][A-Za-z0-9._\\-]*\" placeholder=\"claude-code\"></label>\
+         pattern=\"[A-Za-z0-9][A-Za-z0-9._\\-]*\" placeholder=\"claude-code\"></label>{}\
          <button class=\"primary\">Create token</button></form>",
+        access_fields(&TokenAccess::new(false, false)),
     );
     let tokens = hub.tokens();
     if tokens.is_empty() {
@@ -456,10 +480,13 @@ async fn tokens_page(State(hub): State<Arc<Hub>>) -> Html<String> {
         html.push_str(&format!(
             "<section class=\"card head\"><div><h2><code>{name}</code></h2>\
              <p class=\"muted\">created {}, {used}</p></div>\
+             <form method=\"post\" action=\"/admin/tokens/{name}/access\" class=\"edit\">\
+             {access}<button>Save</button></form>\
              <form method=\"post\" action=\"/admin/tokens/{name}/revoke\" \
              data-confirm=\"Revoke token {name}? Agents using it are refused from then on.\">\
              <button class=\"danger\">Revoke</button></form></section>",
-            at(token.created_at)
+            at(token.created_at),
+            access = access_fields(&token.access),
         ));
     }
     page(Section::Tokens, "MCP tokens", &html)
@@ -696,11 +723,20 @@ async fn revoke(State(hub): State<Arc<Hub>>, Path(instance_id): Path<String>) ->
 #[derive(Deserialize)]
 struct TokenForm {
     name: String,
+    write: Option<String>,
+    delete: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AccessForm {
+    write: Option<String>,
+    delete: Option<String>,
 }
 
 async fn create_token(State(hub): State<Arc<Hub>>, Form(form): Form<TokenForm>) -> Response {
     let back = "<p><a href=\"/admin/tokens\">Back to the tokens</a></p>";
-    match hub.create_token(form.name.trim()) {
+    let access = TokenAccess::new(form.write.is_some(), form.delete.is_some());
+    match hub.create_token(form.name.trim(), access) {
         Ok(created) => message(
             StatusCode::CREATED,
             Section::Tokens,
@@ -729,8 +765,21 @@ async fn create_token(State(hub): State<Arc<Hub>>, Form(form): Form<TokenForm>) 
     }
 }
 
+async fn set_token_access(
+    State(hub): State<Arc<Hub>>,
+    Path(name): Path<String>,
+    Form(form): Form<AccessForm>,
+) -> Response {
+    let access = TokenAccess::new(form.write.is_some(), form.delete.is_some());
+    token_changed(hub.set_token_access(&name, access))
+}
+
 async fn revoke_token(State(hub): State<Arc<Hub>>, Path(name): Path<String>) -> Response {
-    match hub.revoke_token(&name) {
+    token_changed(hub.revoke_token(&name))
+}
+
+fn token_changed(result: io::Result<bool>) -> Response {
+    match result {
         Ok(true) => Redirect::to("/admin/tokens").into_response(),
         Ok(false) => message(
             StatusCode::NOT_FOUND,

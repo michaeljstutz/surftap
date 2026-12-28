@@ -859,6 +859,14 @@ async fn mcp_tokens_from_the_web_ui() {
     assert!(token.starts_with("stp_"), "{page}");
     assert_eq!(hub.hub.tokens()[0].name, "claude-code");
 
+    assert_eq!(hub.hub.tokens()[0].access.to_string(), "read");
+    let access = "/admin/tokens/claude-code/access";
+    let changed = browser.post(access, &[("delete", "on")]).await;
+    assert_eq!(changed.status(), 303);
+    assert_eq!(hub.hub.tokens()[0].access.to_string(), "read,delete");
+    let missing = browser.post("/admin/tokens/other/access", &[]).await;
+    assert_eq!(missing.status(), 404);
+
     // The secret is shown once; the list has only the name.
     let tokens = browser.page("/admin/tokens").await;
     assert!(tokens.contains("<code>claude-code</code>"));
@@ -893,7 +901,7 @@ async fn the_activity_page_lists_recent_calls() {
         "{page}"
     );
 
-    let created = admin_request(&hub, Method::POST, "/tokens/agent", &[]).await;
+    let created = admin_request(&hub, Method::POST, "/tokens/agent?access=read", &[]).await;
     let token = created.json::<surftap::CreatedToken>().await.unwrap().token;
     let answer: serde_json::Value = reqwest::Client::new()
         .post(format!("http://{}/mcp", hub.addr))

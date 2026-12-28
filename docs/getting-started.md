@@ -82,7 +82,7 @@ Create a token for the agent and give it to the agent's MCP settings, for
 example in Claude Code:
 
 ```bash
-surftap tokens create claude-code
+surftap tokens create claude-code   # read only; add --access write,delete to allow changes
 claude mcp add --transport http surftap http://127.0.0.1:8277/mcp \
   --header "Authorization: Bearer stp_..."
 ```
