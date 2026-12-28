@@ -18,7 +18,7 @@ use tokio::time::Instant;
 use crate::admin::{LoginLink, PairingStatus};
 
 mod snapshots;
-use crate::tokens::{TokenError, TokenSummary};
+use crate::tokens::TokenError;
 use crate::{Hub, PairedExtension, Presence, UpdateError, filter};
 
 /// How long a `surftap admin` link can be redeemed.
@@ -175,7 +175,7 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
         .route("/admin/targets/{instance_id}", post(update_target))
         .route("/admin/targets/{instance_id}/revoke", post(revoke))
         .route("/admin/activity", get(activity))
-        .route("/admin/tokens", post(create_token))
+        .route("/admin/tokens", get(tokens_page).post(create_token))
         .route("/admin/tokens/{name}/revoke", post(revoke_token))
         .route("/admin/snapshots", get(snapshots::list))
         .route(
@@ -277,11 +277,14 @@ async fn require_session(
             request.extensions_mut().insert(Session(token));
             next.run(request).await
         }
-        _ => message(
+        _ => (
             StatusCode::UNAUTHORIZED,
-            "Sign in",
-            "<p>Not signed in. On the hub host, run <code>surftap admin</code> and open the link it prints.</p>",
-        ),
+            signed_out_page(
+                "Sign in",
+                "<p>Not signed in. On the hub host, run <code>surftap admin</code> and open the link it prints.</p>",
+            ),
+        )
+            .into_response(),
     }
 }
 
@@ -307,7 +310,7 @@ fn cookie_token(headers: &HeaderMap) -> Option<Token> {
 }
 
 async fn login_page() -> Html<String> {
-    page(
+    signed_out_page(
         "Sign in",
         "<p id=\"login-status\" data-login>Signing in...</p>\
          <noscript><p>Signing in needs JavaScript.</p></noscript>",
@@ -363,41 +366,27 @@ async fn dashboard(State(hub): State<Arc<Hub>>, headers: HeaderMap) -> Html<Stri
              <code>SURFTAP_PUBLIC_URL</code> to a <code>wss://</code> URL.</p>",
         );
     }
-    body.push_str(
-        "<form method=\"post\" action=\"/admin/pairing\"><button>Pair a browser</button></form>\
-         <h2>Paired browsers</h2>",
-    );
     let targets = hub.extensions();
     if targets.is_empty() {
-        body.push_str("<p>No paired browsers yet.</p>");
+        body.push_str("<p class=\"empty\">No paired browsers yet.</p>");
     }
     for target in &targets {
         body.push_str(&target_section(target, &hub.presence(&target.instance_id)));
     }
-    body.push_str(&tokens_section(&hub.tokens()));
-    body.push_str(
-        "<h2>Activity</h2><p><a href=\"/admin/activity\">Recent calls to browsers</a></p>",
-    );
-    body.push_str(
-        "<form method=\"post\" action=\"/admin/logout\"><button class=\"secondary\">Sign out</button></form>",
-    );
-    page("SurfTap admin", &body)
+    page_with_action(
+        Section::Browsers,
+        "Browsers",
+        "<form method=\"post\" action=\"/admin/pairing\"><button class=\"primary\">Pair a browser</button></form>",
+        &body,
+    )
 }
 
 fn target_section(target: &PairedExtension, presence: &Presence) -> String {
     let id = esc(&target.instance_id);
     let name = esc(&target.display_name);
-    let mut details = vec![
-        (
-            "Target key",
-            format!("<code>{}</code>", esc(&target.slug())),
-        ),
-        ("Instance", format!("<code>{id}</code>")),
-    ];
-    match presence {
+    let mut details = Vec::new();
+    let (state, status) = match presence {
         Presence::Online { since, meta } => {
-            details.push(("Status", format!("online, connected {}", ago(*since))));
-            details.push(("Extension", esc(&meta.extension_version)));
             let browser_version = meta.browser_version.as_deref().unwrap_or_default();
             details.push((
                 "Browser",
@@ -406,41 +395,61 @@ fn target_section(target: &PairedExtension, presence: &Presence) -> String {
             if let Some(os) = &meta.os {
                 details.push(("OS", esc(os)));
             }
+            details.push(("Extension", esc(&meta.extension_version)));
+            ("online", format!("online, connected {}", ago(*since)))
         }
         Presence::Offline {
             last_seen: Some(seen),
-        } => details.push(("Status", format!("offline, last seen {}", ago(*seen)))),
-        Presence::Offline { last_seen: None } => details.push((
-            "Status",
+        } => ("offline", format!("offline, last seen {}", ago(*seen))),
+        Presence::Offline { last_seen: None } => (
+            "offline",
             "offline, not seen since the hub started".to_owned(),
-        )),
+        ),
+    };
+    if !target.aliases.is_empty() {
+        details.push(("Aliases", esc(&target.aliases.join(", "))));
     }
+    details.push(("Instance", format!("<code>{id}</code>")));
     let details: String = details
         .into_iter()
         .map(|(term, value)| format!("<dt>{term}</dt><dd>{value}</dd>"))
         .collect();
     format!(
-        "<section class=\"target\"><h3>{name}</h3><dl>{details}</dl>\
+        "<section class=\"card\"><div class=\"head\"><h2>{name}</h2>\
+         <p class=\"presence {state}\">{status}</p></div>\
+         {slug}<dl>{details}</dl>\
+         <p><a href=\"/admin/snapshots?target={id}\">Snapshots</a></p>\
+         <details><summary>Rename or revoke</summary>\
          <form method=\"post\" action=\"/admin/targets/{id}\" class=\"edit\">\
          <label>Display name <input name=\"display_name\" value=\"{name}\" required maxlength=\"64\"></label>\
          <label>Aliases (one per line) <textarea name=\"aliases\" rows=\"3\">{aliases}</textarea></label>\
          <button>Save</button></form>\
-         <p><a href=\"/admin/snapshots?target={id}\">Snapshots</a></p>\
          <form method=\"post\" action=\"/admin/targets/{id}/revoke\" \
          data-confirm=\"Revoke {name}? It must pair again to reconnect.\">\
-         <button class=\"danger\">Revoke</button></form></section>",
+         <button class=\"danger\">Revoke</button></form></details></section>",
+        // Unless renamed, a browser is displayed by its target key.
+        slug = if target.display_name == target.slug() {
+            String::new()
+        } else {
+            format!("<p><code>{}</code></p>", esc(&target.slug()))
+        },
         aliases = esc(&target.aliases.join("\n")),
     )
 }
 
-fn tokens_section(tokens: &[TokenSummary]) -> String {
+async fn tokens_page(State(hub): State<Arc<Hub>>) -> Html<String> {
     let mut html = String::from(
-        "<h2>MCP tokens</h2><p>Each agent gets its own token; its name appears in logs and approval prompts.</p>",
+        "<p>Each agent gets its own token; its name appears in logs and approval prompts.</p>\
+         <form method=\"post\" action=\"/admin/tokens\" class=\"edit card\">\
+         <label>New token name <input name=\"name\" required maxlength=\"64\" \
+         pattern=\"[A-Za-z0-9][A-Za-z0-9._\\-]*\" placeholder=\"claude-code\"></label>\
+         <button class=\"primary\">Create token</button></form>",
     );
+    let tokens = hub.tokens();
     if tokens.is_empty() {
-        html.push_str("<p>No MCP tokens yet.</p>");
+        html.push_str("<p class=\"empty\">No MCP tokens yet.</p>");
     }
-    for token in tokens {
+    for token in &tokens {
         let name = esc(&token.name);
         let at = |secs: u64| ago(UNIX_EPOCH + Duration::from_secs(secs));
         let used = token.last_used_at.map_or_else(
@@ -448,20 +457,15 @@ fn tokens_section(tokens: &[TokenSummary]) -> String {
             |t| format!("last used {}", at(t)),
         );
         html.push_str(&format!(
-            "<section class=\"token\"><h3><code>{name}</code></h3><p>created {}, {used}</p>\
+            "<section class=\"card head\"><div><h2><code>{name}</code></h2>\
+             <p class=\"muted\">created {}, {used}</p></div>\
              <form method=\"post\" action=\"/admin/tokens/{name}/revoke\" \
              data-confirm=\"Revoke token {name}? Agents using it are refused from then on.\">\
              <button class=\"danger\">Revoke</button></form></section>",
             at(token.created_at)
         ));
     }
-    html.push_str(
-        "<form method=\"post\" action=\"/admin/tokens\" class=\"edit\">\
-         <label>New token name <input name=\"name\" required maxlength=\"64\" \
-         pattern=\"[A-Za-z0-9][A-Za-z0-9._\\-]*\" placeholder=\"claude-code\"></label>\
-         <button>Create token</button></form>",
-    );
-    html
+    page(Section::Tokens, "MCP tokens", &html)
 }
 
 /// Coarse relative time, e.g. `3 min ago`.
@@ -475,10 +479,10 @@ async fn activity(State(hub): State<Arc<Hub>>) -> Html<String> {
          tool, when, and how it ended are kept: no titles, URLs, or search words.</p>",
     );
     if entries.is_empty() {
-        body.push_str("<p>No calls to browsers recorded yet.</p>");
+        body.push_str("<p class=\"empty\">No calls to browsers recorded yet.</p>");
     } else {
         body.push_str(
-            "<table><thead><tr><th>When</th><th>By</th><th>Browser</th><th>Tool</th>\
+            "<div class=\"scroll\"><table><thead><tr><th>When</th><th>By</th><th>Browser</th><th>Tool</th>\
              <th>Outcome</th><th>Details</th></tr></thead><tbody>",
         );
         let now = crate::activity::now_ms();
@@ -494,10 +498,9 @@ async fn activity(State(hub): State<Arc<Hub>>) -> Html<String> {
                 esc(&entry.details()),
             ));
         }
-        body.push_str("</tbody></table>");
+        body.push_str("</tbody></table></div>");
     }
-    body.push_str("<p><a href=\"/admin\">Back to the dashboard</a></p>");
-    page("Activity", &body)
+    page(Section::Activity, "Activity", &body)
 }
 
 fn ago(time: SystemTime) -> String {
@@ -524,17 +527,21 @@ async fn pairing_page(State(hub): State<Arc<Hub>>, Path(session): Path<u64>) -> 
         .as_str()
         .unwrap_or_default()
         .to_owned();
-    let mut body =
-        format!("<div id=\"pairing\" data-session=\"{session}\" data-state=\"{state}\">");
+    let mut body = format!(
+        "<div id=\"pairing\" class=\"card\" data-session=\"{session}\" data-state=\"{state}\">"
+    );
     let mut finished = true;
     match &status {
         PairingStatus::Waiting { expires_in_secs } => {
             finished = false;
             match hub.pairing_string_for(session) {
                 Some(pairing_string) => body.push_str(&format!(
-                    "<p>Paste this into the SurfTap extension within {expires_in_secs} seconds:</p>\
-                     <p><code class=\"pairing-string\">{}</code> \
-                     <button type=\"button\" data-copy=\".pairing-string\" hidden>Copy</button></p><p>Waiting for the extension...</p>",
+                    "<p>In the browser to pair, click the SurfTap toolbar button, choose \
+                     <b>Pair this browser</b>, and paste this:</p>\
+                     <div class=\"copy\"><code class=\"pairing-string\">{}</code>\
+                     <button type=\"button\" class=\"primary\" data-copy=\".pairing-string\" hidden>Copy</button></div>\
+                     <p class=\"muted\">Waiting for the extension. This expires in \
+                     <span id=\"expires\">{expires_in_secs}</span> seconds.</p>",
                     esc(&pairing_string)
                 )),
                 None => body.push_str("<p>The pairing session ended.</p>"),
@@ -585,7 +592,7 @@ async fn pairing_page(State(hub): State<Arc<Hub>>, Path(session): Path<u64>) -> 
             body.push_str(&format!(
                 "<p>Confirmation code</p><p class=\"code\">{code}</p>\
                  <p>Approve only if the extension shows the same code.</p>\
-                 <form method=\"post\" action=\"/admin/pairing/{session}/approve\"><button>Approve</button></form>\
+                 <form method=\"post\" action=\"/admin/pairing/{session}/approve\"><button class=\"primary\">Approve</button></form>\
                  <form method=\"post\" action=\"/admin/pairing/{session}/reject\"><button class=\"danger\">Reject</button></form>",
                 code = esc(&request.code)
             ));
@@ -609,11 +616,11 @@ async fn pairing_page(State(hub): State<Arc<Hub>>, Path(session): Path<u64>) -> 
     body.push_str("</div>");
     if finished {
         body.push_str(
-            "<form method=\"post\" action=\"/admin/pairing\"><button>Pair another browser</button></form>",
+            "<form method=\"post\" action=\"/admin/pairing\"><button class=\"primary\">Pair another browser</button></form>",
         );
     }
     body.push_str("<p><a href=\"/admin\">Back to paired browsers</a></p>");
-    page("Pair a browser", &body)
+    page(Section::Browsers, "Pair a browser", &body)
 }
 
 async fn pairing_status(
@@ -637,6 +644,7 @@ fn decide(hub: &Hub, session: u64, approve: bool) -> Response {
     } else {
         message(
             StatusCode::CONFLICT,
+            Section::Browsers,
             "Pair a browser",
             &format!(
                 "<p>This request is no longer waiting for a decision.</p>\
@@ -669,13 +677,14 @@ async fn update_target(
         Err(UpdateError::NotFound) => not_found(),
         Err(UpdateError::Invalid(reason)) => message(
             StatusCode::BAD_REQUEST,
+            Section::Browsers,
             "Not saved",
             &format!(
                 "<p>{}</p><p><a href=\"/admin\">Back to paired browsers</a></p>",
                 esc(&reason)
             ),
         ),
-        Err(UpdateError::Io(err)) => save_failed(&err),
+        Err(UpdateError::Io(err)) => save_failed(Section::Browsers, &err),
     }
 }
 
@@ -683,7 +692,7 @@ async fn revoke(State(hub): State<Arc<Hub>>, Path(instance_id): Path<String>) ->
     match hub.revoke(&instance_id) {
         Ok(true) => Redirect::to("/admin").into_response(),
         Ok(false) => not_found(),
-        Err(err) => save_failed(&err),
+        Err(err) => save_failed(Section::Browsers, &err),
     }
 }
 
@@ -693,56 +702,63 @@ struct TokenForm {
 }
 
 async fn create_token(State(hub): State<Arc<Hub>>, Form(form): Form<TokenForm>) -> Response {
-    let back = "<p><a href=\"/admin\">Back to the dashboard</a></p>";
+    let back = "<p><a href=\"/admin/tokens\">Back to the tokens</a></p>";
     match hub.create_token(form.name.trim()) {
         Ok(created) => message(
             StatusCode::CREATED,
+            Section::Tokens,
             "Token created",
             &format!(
                 "<p>Copy the token for <code>{}</code> now. It is not shown again.</p>\
-                 <p><code class=\"secret\">{}</code></p>{back}",
+                 <div class=\"copy card\"><code class=\"secret\">{}</code>\
+                 <button type=\"button\" class=\"primary\" data-copy=\".secret\" hidden>Copy</button></div>{back}",
                 esc(&created.name),
                 esc(&created.token)
             ),
         ),
         Err(TokenError::Invalid(reason)) => message(
             StatusCode::BAD_REQUEST,
+            Section::Tokens,
             "Not created",
             &format!("<p>{}</p>{back}", esc(&reason)),
         ),
         Err(TokenError::Taken) => message(
             StatusCode::CONFLICT,
+            Section::Tokens,
             "Not created",
             &format!("<p>A token with that name already exists.</p>{back}"),
         ),
-        Err(TokenError::Io(err)) => save_failed(&err),
+        Err(TokenError::Io(err)) => save_failed(Section::Tokens, &err),
     }
 }
 
 async fn revoke_token(State(hub): State<Arc<Hub>>, Path(name): Path<String>) -> Response {
     match hub.revoke_token(&name) {
-        Ok(true) => Redirect::to("/admin").into_response(),
+        Ok(true) => Redirect::to("/admin/tokens").into_response(),
         Ok(false) => message(
             StatusCode::NOT_FOUND,
+            Section::Tokens,
             "Not found",
-            "<p>No such token.</p><p><a href=\"/admin\">Back to the dashboard</a></p>",
+            "<p>No such token.</p><p><a href=\"/admin/tokens\">Back to the tokens</a></p>",
         ),
-        Err(err) => save_failed(&err),
+        Err(err) => save_failed(Section::Tokens, &err),
     }
 }
 
 fn not_found() -> Response {
     message(
         StatusCode::NOT_FOUND,
+        Section::Browsers,
         "Not found",
         "<p>No such paired browser.</p><p><a href=\"/admin\">Back to paired browsers</a></p>",
     )
 }
 
-fn save_failed(err: &std::io::Error) -> Response {
+fn save_failed(section: Section, err: &std::io::Error) -> Response {
     tracing::error!(%err, "could not save state");
     message(
         StatusCode::INTERNAL_SERVER_ERROR,
+        section,
         "Not saved",
         "<p>The hub could not save its state. Check its logs.</p>",
     )
@@ -762,19 +778,82 @@ async fn stylesheet() -> impl IntoResponse {
     )
 }
 
-fn message(status: StatusCode, title: &str, body: &str) -> Response {
-    (status, page(title, body)).into_response()
+/// A page of the signed-in admin, as the navigation names it.
+#[derive(Clone, Copy, PartialEq)]
+enum Section {
+    Browsers,
+    Tokens,
+    Snapshots,
+    Activity,
 }
 
-/// Wraps `body` (already escaped HTML) in the page layout.
-fn page(title: &str, body: &str) -> Html<String> {
+const SECTIONS: [(Section, &str, &str); 4] = [
+    (Section::Browsers, "/admin", "Browsers"),
+    (Section::Tokens, "/admin/tokens", "Tokens"),
+    (Section::Snapshots, "/admin/snapshots", "Snapshots"),
+    (Section::Activity, "/admin/activity", "Activity"),
+];
+
+const LOGO: &str = "<svg viewBox=\"0 0 24 24\" aria-hidden=\"true\">\
+     <rect width=\"24\" height=\"24\" rx=\"5\" fill=\"#2563eb\"/>\
+     <path d=\"M4 10c3-4 5-4 8-1s5 3 8-1M4 16c3-4 5-4 8-1s5 3 8-1\" fill=\"none\" \
+     stroke=\"#fff\" stroke-width=\"2.4\" stroke-linecap=\"round\"/></svg>";
+
+fn message(status: StatusCode, section: Section, title: &str, body: &str) -> Response {
+    (status, page(section, title, body)).into_response()
+}
+
+/// Wraps `body` (already escaped HTML) in the signed-in layout.
+fn page(section: Section, title: &str, body: &str) -> Html<String> {
+    page_with_action(section, title, "", body)
+}
+
+/// `page`, with `action` (already escaped HTML) beside the title.
+fn page_with_action(section: Section, title: &str, action: &str, body: &str) -> Html<String> {
+    let links: String = SECTIONS
+        .iter()
+        .map(|(each, href, label)| {
+            let current = if *each == section {
+                " aria-current=\"true\""
+            } else {
+                ""
+            };
+            format!("<a href=\"{href}\"{current}>{label}</a>")
+        })
+        .collect();
+    document(
+        title,
+        &format!(
+            "<header><div class=\"bar\"><a class=\"brand\" href=\"/admin\">{LOGO}SurfTap</a>\
+             <nav>{links}</nav>\
+             <form method=\"post\" action=\"/admin/logout\"><button>Sign out</button></form></div></header>\
+             <main><div class=\"head\"><h1>{title}</h1>{action}</div>{body}</main>\
+             <footer>SurfTap hub {version}</footer>",
+            title = esc(title),
+            version = env!("CARGO_PKG_VERSION"),
+        ),
+    )
+}
+
+/// The layout before signing in: no navigation, no version.
+fn signed_out_page(title: &str, body: &str) -> Html<String> {
+    document(
+        title,
+        &format!(
+            "<main class=\"signed-out card\"><p class=\"brand\">{LOGO}SurfTap</p><h1>{}</h1>{body}</main>",
+            esc(title)
+        ),
+    )
+}
+
+fn document(title: &str, body: &str) -> Html<String> {
     Html(format!(
         "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">\
          <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
          <title>{title} - SurfTap</title>\
          <link rel=\"stylesheet\" href=\"/admin/static/admin.css\">\
          <script src=\"/admin/static/admin.js\" defer></script></head>\
-         <body><main><h1>{title}</h1>{body}</main></body></html>",
+         <body>{body}</body></html>",
         title = esc(title)
     ))
 }

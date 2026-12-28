@@ -1,9 +1,11 @@
 # Admin web UI and activity
 
-The hub serves a small admin UI at `/admin` for pairing browsers, renaming
-them, editing their aliases, revoking them, and managing MCP tokens. Each
-browser's snapshot pages list its snapshots and show their bookmarks, and
-can take a snapshot now, compare two snapshots or one with the browser now,
+The hub serves a small admin UI at `/admin`. Its Browsers page pairs browsers,
+shows whether each is online and its extension version, and renames,
+re-aliases, and revokes them. Tokens manages MCP tokens, and Snapshots and
+Activity cover every browser. The footer shows the hub's version. Each
+browser's snapshot pages list its snapshots and show their bookmarks, and can
+take a snapshot now, compare two snapshots or one with the browser now,
 download one as an HTML bookmark file, and plan and apply a restore, with
 the same rules as the [`surftap snapshots` commands](./snapshots.md). There is no password: sign in
 with a one-time link printed on the hub's host.

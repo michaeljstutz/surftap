@@ -76,7 +76,12 @@ function poll(pairing) {
         return;
       }
       const status = await response.json();
-      if (status.state !== pairing.dataset.state) location.reload();
+      if (status.state !== pairing.dataset.state) {
+        location.reload();
+        return;
+      }
+      const expires = document.getElementById("expires");
+      if (expires) expires.textContent = status.expiresInSecs;
     } catch {
       // Hub unreachable; keep polling.
     }

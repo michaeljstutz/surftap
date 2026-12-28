@@ -7,11 +7,11 @@ use std::time::{Duration, UNIX_EPOCH};
 
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::response::{Html, IntoResponse, Redirect, Response};
 use serde::Deserialize;
 use surftap_protocol::{BatchOp, BatchStatus, BookmarkKind, BookmarkNode};
 
-use super::{ago, esc, message, page};
+use super::{Section, ago, esc, page_with_action};
 use crate::admin::{self, Failure};
 use crate::client::unix_time;
 use crate::diff::{self, DiffItem, SnapshotDiff};
@@ -21,11 +21,12 @@ use crate::{Hub, restore};
 const BROWSER_WAIT: &str = "Waiting for the browser. Approve the request there if it asks.";
 
 fn failed(title: &str, failure: Failure, back: &str) -> Response {
-    message(
-        failure.status,
-        title,
-        &format!("<p>{}</p>{back}", esc(&failure.message)),
-    )
+    let body = format!("<p>{}</p>{back}", esc(&failure.message));
+    (failure.status, page(title, &body)).into_response()
+}
+
+fn page(title: &str, body: &str) -> Html<String> {
+    page_with_action(Section::Snapshots, title, "", body)
 }
 
 fn back_to(href: &str, label: &str) -> String {
@@ -60,29 +61,33 @@ pub(super) struct ListQuery {
 }
 
 pub(super) async fn list(State(hub): State<Arc<Hub>>, Query(query): Query<ListQuery>) -> Response {
-    let back = back_to("/admin", "Back to the dashboard");
+    let back = match &query.target {
+        Some(_) => back_to("/admin/snapshots", "All snapshots"),
+        None => String::new(),
+    };
     let list = match admin::list_snapshots(&hub, query.target.clone()).await {
         Ok(list) => list,
         Err(failure) => return failed("Snapshots", failure, &back),
     };
     let mut body = String::new();
+    let mut action = String::new();
     let title = match &query.target {
         Some(target) => {
             if hub.extension(target).is_some() {
-                body.push_str(&format!(
+                action = format!(
                     "<form method=\"post\" action=\"/admin/targets/{}/snapshot\" data-wait=\"{BROWSER_WAIT}\">\
-                     <button>Take a snapshot now</button></form>",
+                     <button class=\"primary\">Take a snapshot now</button></form>",
                     esc(target)
-                ));
+                );
             }
             format!("Snapshots of {}", browser_name(&hub, target))
         }
         None => "Snapshots".to_owned(),
     };
     if list.is_empty() {
-        body.push_str("<p>No snapshots.</p>");
+        body.push_str("<p class=\"empty\">No snapshots.</p>");
     } else {
-        body.push_str("<table><thead><tr><th>Taken</th>");
+        body.push_str("<div class=\"scroll\"><table><thead><tr><th>Taken</th>");
         if query.target.is_none() {
             body.push_str("<th>Browser</th>");
         }
@@ -109,10 +114,10 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, Query(query): Query<ListQu
                 s.bookmark_count
             ));
         }
-        body.push_str("</tbody></table>");
+        body.push_str("</tbody></table></div>");
     }
     body.push_str(&back);
-    page(&title, &body).into_response()
+    page_with_action(Section::Snapshots, &title, &action, &body).into_response()
 }
 
 /// Takes a snapshot of the browser's bookmarks now and shows it.
@@ -193,10 +198,10 @@ pub(super) async fn show(State(hub): State<Arc<Hub>>, Path(id): Path<String>) ->
     }
     if paired {
         body.push_str(&format!(
-            "<form method=\"post\" action=\"/admin/snapshots/{id}/compare-now\" data-wait=\"{BROWSER_WAIT}\">\
+            "<div class=\"actions\"><form method=\"post\" action=\"/admin/snapshots/{id}/compare-now\" data-wait=\"{BROWSER_WAIT}\">\
              <button>Compare with the browser now</button></form>\
              <form method=\"post\" action=\"/admin/snapshots/{id}/restore\" data-wait=\"{BROWSER_WAIT}\">\
-             <button>Plan a restore</button></form>"
+             <button>Plan a restore</button></form></div>"
         ));
     }
     body.push_str("<h2>Bookmarks</h2>");
