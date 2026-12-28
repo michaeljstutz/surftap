@@ -1,0 +1,105 @@
+/* Shared by every extension page. Follows the browser's light or dark theme.
+ * In a layer so a page's own styles win whatever order they load in. */
+@layer theme {
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#ffffff, #16181d);
+    --surface: light-dark(#f4f6f9, #20232a);
+    --field: light-dark(#ffffff, #121419);
+    --border: light-dark(#8590a2, #656d7c);
+    --line: light-dark(#dde1e8, #333843);
+    --text: light-dark(#1a1d23, #e7e9ee);
+    --muted: light-dark(#59616f, #a3abb9);
+    --accent: #2563eb;
+    --accent-hover: #1d4ed8;
+    --focus: light-dark(#2563eb, #7ba4ff);
+    --ok: light-dark(#15803d, #4ade80);
+    --warn: light-dark(#8a4b00, #fbbf24);
+    --danger: light-dark(#b91c1c, #fca5a5);
+  }
+  * {
+    box-sizing: border-box;
+  }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font:
+      14px/1.45 system-ui,
+      sans-serif;
+    margin: 0;
+  }
+  h1,
+  h2,
+  p {
+    margin: 0;
+  }
+  /* Keeps the hidden attribute working on elements styled with display. */
+  [hidden] {
+    display: none !important;
+  }
+  code {
+    font-family: ui-monospace, monospace;
+    font-size: 0.92em;
+    overflow-wrap: anywhere;
+  }
+  button,
+  select,
+  input:not([type='checkbox'], [type='radio']),
+  textarea {
+    background: var(--field);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    color: var(--text);
+    font: inherit;
+    padding: 6px 10px;
+  }
+  button {
+    background: var(--surface);
+    cursor: pointer;
+    font-weight: 500;
+  }
+  button:hover:not(:disabled) {
+    border-color: var(--focus);
+  }
+  button:disabled {
+    cursor: default;
+    opacity: 0.5;
+  }
+  button.primary {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: #ffffff;
+  }
+  button.primary:hover:not(:disabled) {
+    background: var(--accent-hover);
+  }
+  button.danger {
+    color: var(--danger);
+  }
+  input[type='checkbox'],
+  input[type='radio'] {
+    accent-color: var(--accent);
+  }
+  :focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .status,
+  .hint {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .warning {
+    color: var(--warn);
+    font-size: 13px;
+  }
+  .error {
+    color: var(--danger);
+    font-size: 13px;
+  }
+  .controls {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+}

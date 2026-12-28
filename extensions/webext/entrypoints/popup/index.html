@@ -4,105 +4,104 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>SurfTap</title>
+    <link rel="stylesheet" href="../../assets/theme.css" />
     <style>
       body {
-        font-family: system-ui, sans-serif;
-        margin: 0;
-        padding: 12px;
-        width: 300px;
+        padding: 14px;
+        width: 340px;
       }
       header {
-        display: flex;
         align-items: center;
+        display: flex;
         justify-content: space-between;
         margin-bottom: 12px;
       }
       h1 {
         font-size: 16px;
-        margin: 0;
       }
-      .status {
-        font-size: 12px;
-        color: #555;
+      #status::before {
+        background: var(--muted);
+        border-radius: 50%;
+        content: '';
+        display: inline-block;
+        height: 8px;
+        margin-right: 6px;
+        width: 8px;
       }
-      /* Keeps the hidden attribute working on elements styled with display. */
-      [hidden] {
-        display: none !important;
+      #status[data-state='connected']::before {
+        background: var(--ok);
       }
-      .controls {
+      #status[data-state='offline']::before,
+      #status[data-state='repair_needed']::before {
+        background: var(--danger);
+      }
+      #pair-view,
+      #paired-view,
+      .group {
+        display: grid;
+        gap: 10px;
+      }
+      .group {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 8px;
+        padding: 10px;
+      }
+      .group button {
+        background: var(--bg);
+      }
+      .group button.primary {
+        background: var(--accent);
+      }
+      .row {
         display: flex;
         gap: 8px;
-        margin-top: 10px;
       }
-      button,
-      select,
-      input,
-      textarea {
-        font: inherit;
-        padding: 4px 8px;
+      .row select {
+        flex: 1;
+        min-width: 0;
       }
-      label {
-        display: block;
-        font-size: 12px;
-        margin-top: 8px;
+      #running {
+        margin: 0;
+        padding-left: 16px;
       }
-      input,
-      textarea {
-        box-sizing: border-box;
-        width: 100%;
+      #running:empty {
+        display: none;
       }
-      .code {
-        font-family: ui-monospace, monospace;
-        font-size: 28px;
-        letter-spacing: 4px;
-        text-align: center;
-        margin: 12px 0;
+      #prompts {
+        display: grid;
+        gap: 10px;
       }
-      .warning {
-        color: #8a5a00;
-        font-size: 12px;
-      }
-      .error {
-        color: #b00020;
-        font-size: 12px;
-      }
-      code {
-        word-break: break-all;
+      #prompts:empty {
+        display: none;
       }
       .card {
-        border: 1px solid #d97706;
-        border-radius: 6px;
-        padding: 8px;
-        margin-bottom: 10px;
-      }
-      .card p {
-        margin: 0 0 6px;
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-left: 4px solid var(--warn);
+        border-radius: 8px;
+        display: grid;
+        gap: 8px;
+        padding: 10px;
       }
       .card ul,
       .card ol {
         font-family: ui-monospace, monospace;
-        font-size: 11px;
-        margin: 0 0 6px;
-        padding-left: 16px;
-        word-break: break-all;
+        font-size: 12px;
+        margin: 0;
+        overflow-wrap: anywhere;
+        padding-left: 20px;
       }
       .card details ol {
         max-height: 240px;
         overflow-y: auto;
       }
-      .card ol code {
-        overflow-wrap: anywhere;
-      }
       .card ol .site {
-        color: #555;
+        color: var(--muted);
       }
       .card summary {
         cursor: pointer;
-        margin-bottom: 6px;
-      }
-      .card label {
-        display: inline;
-        margin: 0;
+        margin: 6px 0;
       }
     </style>
   </head>
@@ -112,54 +111,39 @@
       <span id="status" class="status"></span>
     </header>
 
-    <form id="pair-view" hidden>
-      <label
-        >Pairing string
-        <textarea id="pairing-string" rows="3" required></textarea>
-      </label>
-      <p id="insecure" class="warning" hidden>
-        This hub uses plain ws:// to another machine. Traffic, including tool results, is not
-        encrypted.
-      </p>
-      <label>Machine <input id="machine" required /></label>
-      <label>Profile <input id="profile" required /></label>
-      <label>Alias (optional) <input id="alias" /></label>
-      <p id="pair-error" class="error" hidden></p>
-      <div class="controls"><button type="submit">Pair</button></div>
-    </form>
-
-    <section id="confirm-view" hidden>
-      <p class="status">Check that the hub shows this code, then approve it there.</p>
-      <p id="code" class="code"></p>
-      <div class="controls"><button id="cancel-btn" type="button">Cancel</button></div>
-    </section>
-
-    <section id="connecting-view" hidden>
-      <p class="status">Contacting the hub…</p>
+    <section id="pair-view" hidden>
+      <p>Pair this browser with your SurfTap hub to let agents reach it.</p>
+      <div class="controls">
+        <button id="pair-btn" type="button" class="primary">Pair this browser</button>
+      </div>
     </section>
 
     <section id="paired-view" hidden>
       <div id="prompts"></div>
-      <p class="status">Target <code id="target"></code></p>
-      <p class="status">Hub <code id="hub-url"></code></p>
-      <p id="connection-detail" class="status"></p>
-      <p id="access" class="status"></p>
-      <div class="controls">
-        <select id="duration" aria-label="Unlock duration"></select>
-        <button id="unlock-btn" type="button">Unlock</button>
-        <button id="lock-btn" type="button">Lock</button>
+      <div>
+        <p><code id="target"></code></p>
+        <p class="status">Hub <code id="hub-url"></code></p>
+        <p id="connection-detail" class="status"></p>
       </div>
-      <div class="controls">
-        <select id="pause-option" aria-label="Pause duration"></select>
-        <button id="pause-btn" type="button">Pause all</button>
-        <button id="resume-btn" type="button" hidden>Resume</button>
+      <div class="group">
+        <p id="access"></p>
+        <div class="row">
+          <select id="duration" aria-label="Unlock duration"></select>
+          <button id="unlock-btn" type="button" class="primary">Unlock</button>
+          <button id="lock-btn" type="button">Lock</button>
+        </div>
+        <div class="row">
+          <select id="pause-option" aria-label="Pause duration"></select>
+          <button id="pause-btn" type="button">Pause all</button>
+          <button id="resume-btn" type="button" hidden>Resume</button>
+        </div>
       </div>
       <p id="running-summary" class="status" hidden></p>
       <ul id="running" class="status"></ul>
       <div class="controls">
         <button id="retry-btn" type="button" hidden>Retry now</button>
         <button id="settings-btn" type="button">Settings</button>
-        <button id="forget-btn" type="button">Forget hub</button>
+        <button id="forget-btn" type="button" class="danger">Forget hub</button>
       </div>
     </section>
 

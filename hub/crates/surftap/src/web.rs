@@ -533,7 +533,8 @@ async fn pairing_page(State(hub): State<Arc<Hub>>, Path(session): Path<u64>) -> 
             match hub.pairing_string_for(session) {
                 Some(pairing_string) => body.push_str(&format!(
                     "<p>Paste this into the SurfTap extension within {expires_in_secs} seconds:</p>\
-                     <p><code class=\"pairing-string\">{}</code></p><p>Waiting for the extension...</p>",
+                     <p><code class=\"pairing-string\">{}</code> \
+                     <button type=\"button\" data-copy=\".pairing-string\" hidden>Copy</button></p><p>Waiting for the extension...</p>",
                     esc(&pairing_string)
                 )),
                 None => body.push_str("<p>The pairing session ended.</p>"),
