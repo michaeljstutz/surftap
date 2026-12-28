@@ -43,7 +43,7 @@ So far the hub offers `surftap_list_targets` (paired browsers, ranked by an
 optional query), `surftap_get_capabilities` (a browser's bookmark roots, the
 paths they map to, and its access settings), the read tools
 `bookmarks_get_tree`, `bookmarks_get_children`, `bookmarks_get`,
-`bookmarks_search`, and `bookmarks_export_snapshot`, and the changes
+`bookmarks_search`, and `bookmarks_backup`, and the changes
 `bookmarks_create`, `bookmarks_update`, `bookmarks_move` (all `write`), and
 `bookmarks_delete` (`delete`), and `bookmarks_batch`, which runs up to 5,000 of
 those in order under one approval; a create in a batch can name its new
@@ -58,8 +58,8 @@ Each browser gates its bookmark tools itself; listing targets, checking
 capabilities, and collecting an existing request's result with
 `surftap_await_approval` need no new approval. See [Approvals and browser
 settings](./approvals.md). Updates, moves, deletes, and batches (other
-than dry runs) containing any of them save a snapshot first; see
-[Snapshots and restore](./snapshots.md).
+than dry runs) containing any of them save a backup first; see
+[Backups and restore](./backups.md).
 
 The hub runs MCP in stateless JSON mode, so it sends no progress
 notifications while a call waits, and an agent cannot cancel a waiting

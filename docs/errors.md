@@ -19,8 +19,8 @@ failures in its result instead, with the same browser codes.
 | `ambiguous_path` | The path matches more than one folder; the message lists their IDs. |
 | `read_only` | The item is a top-level folder or in a folder the browser does not let extensions change, such as managed bookmarks, or it is a folder holding a protected folder, which cannot be deleted. |
 | `not_empty` | The folder has children and `recursive` was not set. |
-| `snapshot_failed` | The hub could not save the snapshot taken before a change, so nothing changed. A tree over the 16 MiB snapshot limit always fails; see [Snapshots](./snapshots.md). |
-| `conflict` | The bookmarks changed while a change's snapshot was saved, or a batch would now remove more than the user confirmed; nothing changed. Inside a batch's result, a delete whose folder no longer holds what the plan expected; earlier operations may have applied, so check the outcomes before retrying. |
+| `backup_failed` | The hub could not save the backup taken before a change, so nothing changed. A tree over the 16 MiB backup limit always fails; see [Backups](./backups.md). |
+| `conflict` | The bookmarks changed while a change's backup was saved, or a batch would now remove more than the user confirmed; nothing changed. Inside a batch's result, a delete whose folder no longer holds what the plan expected; earlier operations may have applied, so check the outcomes before retrying. |
 | `batch_too_large` | The batch has more than 5,000 operations, or its result would hold more than 12 MiB of bookmarks. Split it. |
 | `invalid_args` | The arguments do not match the tool's schema, or the request is invalid for another reason the message gives. |
 | `unknown_tool` | The extension has no handler for the tool, for example because it is older than the hub. |

@@ -273,7 +273,7 @@ fn every_authenticated_field_changes_the_mac() {
 
 #[test]
 fn pair_hello_round_trips() {
-    let json = r#"{"type":"pair_hello","protocolVersion":2,"extPublicKey":"AA","extCommit":"AA","machine":"mac-mini","profile":"main","alias":"mini","meta":{"extensionVersion":"0.0.0","browser":"brave"}}"#;
+    let json = r#"{"type":"pair_hello","protocolVersion":3,"extPublicKey":"AA","extCommit":"AA","machine":"mac-mini","profile":"main","alias":"mini","meta":{"extensionVersion":"0.0.0","browser":"brave"}}"#;
     let message: ExtensionMessage = serde_json::from_str(json).unwrap();
     let ExtensionMessage::PairHello { alias, meta, .. } = &message else {
         panic!("expected pair_hello");
@@ -286,7 +286,7 @@ fn pair_hello_round_trips() {
     );
 
     let without_alias: ExtensionMessage = serde_json::from_str(
-        r#"{"type":"pair_hello","protocolVersion":2,"extPublicKey":"AA","extCommit":"AA","machine":"m","profile":"p","meta":{"extensionVersion":"0.0.0","browser":"b"}}"#,
+        r#"{"type":"pair_hello","protocolVersion":3,"extPublicKey":"AA","extCommit":"AA","machine":"m","profile":"p","meta":{"extensionVersion":"0.0.0","browser":"b"}}"#,
     )
     .unwrap();
     let ExtensionMessage::PairHello { alias, .. } = without_alias else {
@@ -306,7 +306,7 @@ fn hub_pairing_messages_serialize() {
     };
     assert_eq!(
         serde_json::to_string(&ack).unwrap(),
-        r#"{"type":"pair_hello_ack","protocolVersion":2,"hubId":"hub_x","hubPublicKey":"AA","hubNonce":"AA","hubMac":"AA"}"#
+        r#"{"type":"pair_hello_ack","protocolVersion":3,"hubId":"hub_x","hubPublicKey":"AA","hubNonce":"AA","hubMac":"AA"}"#
     );
     assert_eq!(
         serde_json::to_string(&HubMessage::PairComplete {

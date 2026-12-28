@@ -14,6 +14,9 @@ export interface Validator<T> {
 }
 
 export declare const Access: Validator<Protocol.Access>;
+export declare const BackupArgs: Validator<Protocol.BackupArgs>;
+export declare const BackupData: Validator<Protocol.BackupData>;
+export declare const BackupResult: Validator<Protocol.BackupResult>;
 export declare const BatchArgs: Validator<Protocol.BatchArgs>;
 export declare const BatchError: Validator<Protocol.BatchError>;
 export declare const BatchOp: Validator<Protocol.BatchOp>;
@@ -32,7 +35,6 @@ export declare const CreateArgs: Validator<Protocol.CreateArgs>;
 export declare const DeleteArgs: Validator<Protocol.DeleteArgs>;
 export declare const DuplicateGroup: Validator<Protocol.DuplicateGroup>;
 export declare const ErrorCode: Validator<Protocol.ErrorCode>;
-export declare const ExportSnapshotArgs: Validator<Protocol.ExportSnapshotArgs>;
 export declare const ExtensionMessage: Validator<Protocol.ExtensionMessage>;
 export declare const ExtensionMeta: Validator<Protocol.ExtensionMeta>;
 export declare const GetArgs: Validator<Protocol.GetArgs>;
@@ -49,8 +51,6 @@ export declare const RootRole: Validator<Protocol.RootRole>;
 export declare const RootStorage: Validator<Protocol.RootStorage>;
 export declare const SearchArgs: Validator<Protocol.SearchArgs>;
 export declare const SearchResult: Validator<Protocol.SearchResult>;
-export declare const SnapshotData: Validator<Protocol.SnapshotData>;
-export declare const SnapshotResult: Validator<Protocol.SnapshotResult>;
 export declare const TargetIdentity: Validator<Protocol.TargetIdentity>;
 export declare const ToolErrorCode: Validator<Protocol.ToolErrorCode>;
 export declare const Unlock: Validator<Protocol.Unlock>;

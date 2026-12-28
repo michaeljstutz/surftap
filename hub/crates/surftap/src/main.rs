@@ -81,12 +81,12 @@ enum Command {
         #[arg(long, default_value_t = 50)]
         limit: usize,
     },
-    /// List, show, export, compare, or restore bookmark snapshots.
-    Snapshots {
+    /// List, show, export, compare, or restore bookmark backups.
+    Backups {
         #[command(flatten)]
         admin: AdminArgs,
         #[command(subcommand)]
-        action: Option<SnapshotsAction>,
+        action: Option<BackupsAction>,
     },
 }
 
@@ -144,27 +144,27 @@ enum TokensAction {
 }
 
 #[derive(Debug, Subcommand)]
-enum SnapshotsAction {
-    /// List snapshots, newest first (the default).
+enum BackupsAction {
+    /// List backups, newest first (the default).
     List {
         /// Only this browser's, by instanceId.
         #[arg(long)]
         target: Option<String>,
     },
-    /// Print a snapshot as JSON.
-    Show { snapshot_id: String },
-    /// Print a snapshot as an HTML bookmark file that browsers import.
-    Export { snapshot_id: String },
-    /// Show what changed between two snapshots of one browser. Without
+    /// Print a backup as JSON.
+    Show { backup_id: String },
+    /// Print a backup as an HTML bookmark file that browsers import.
+    Export { backup_id: String },
+    /// Show what changed between two backups of one browser. Without
     /// `to`, compare with the browser's bookmarks now, which it may ask you
     /// to approve.
     Diff { from: String, to: Option<String> },
-    /// Put the browser's bookmarks back as they were in a snapshot:
+    /// Put the browser's bookmarks back as they were in a backup:
     /// recreate deleted items, move items back, and revert renames and URL
     /// changes. Nothing is deleted. Shows the plan first; the browser asks
     /// you to approve it.
     Restore {
-        snapshot_id: String,
+        backup_id: String,
         /// Apply without asking here (the browser still asks).
         #[arg(long)]
         yes: bool,
@@ -299,33 +299,32 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             let client = admin.client()?;
             client::list_activity(&client, limit, &mut std::io::stdout()).await?;
         }
-        Command::Snapshots { admin, action } => {
+        Command::Backups { admin, action } => {
             let client = admin.client()?;
             let mut out = std::io::stdout();
-            match action.unwrap_or(SnapshotsAction::List { target: None }) {
-                SnapshotsAction::List { target } => {
-                    client::list_snapshots(&client, target.as_deref(), &mut out).await?;
+            match action.unwrap_or(BackupsAction::List { target: None }) {
+                BackupsAction::List { target } => {
+                    client::list_backups(&client, target.as_deref(), &mut out).await?;
                 }
-                SnapshotsAction::Show { snapshot_id } => {
-                    client::show_snapshot(&client, &snapshot_id, &mut out).await?;
+                BackupsAction::Show { backup_id } => {
+                    client::show_backup(&client, &backup_id, &mut out).await?;
                 }
-                SnapshotsAction::Export { snapshot_id } => {
-                    client::export_snapshot(&client, &snapshot_id, &mut out).await?;
+                BackupsAction::Export { backup_id } => {
+                    client::export_backup(&client, &backup_id, &mut out).await?;
                 }
-                SnapshotsAction::Restore { snapshot_id, yes } => {
-                    client::restore_snapshot(
+                BackupsAction::Restore { backup_id, yes } => {
+                    client::restore_backup(
                         &client,
-                        &snapshot_id,
+                        &backup_id,
                         yes,
                         &mut std::io::stdin().lock(),
                         &mut out,
                     )
                     .await?;
                 }
-                SnapshotsAction::Diff { from, to } => {
+                BackupsAction::Diff { from, to } => {
                     let mut err = std::io::stderr();
-                    client::diff_snapshots(&client, &from, to.as_deref(), &mut out, &mut err)
-                        .await?;
+                    client::diff_backups(&client, &from, to.as_deref(), &mut out, &mut err).await?;
                 }
             }
         }

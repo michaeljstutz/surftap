@@ -282,7 +282,7 @@ impl TestExtension {
     pub fn pair_hello(&self) -> Value {
         let mut hello = serde_json::json!({
             "type": "pair_hello",
-            "protocolVersion": 2,
+            "protocolVersion": 3,
             "extPublicKey": BASE64URL_NOPAD.encode(&self.key.verifying_key().to_bytes()),
             "extCommit": BASE64URL_NOPAD.encode(&surftap_protocol::pair_commit(&self.nonce)),
             "machine": self.machine,
@@ -404,7 +404,7 @@ pub async fn hello_as(hub: &TestHub, key: &SigningKey) -> (Socket, Value) {
         &mut socket,
         serde_json::json!({
             "type": "hello",
-            "protocolVersion": 2,
+            "protocolVersion": 3,
             "instanceId": instance_id,
             "extNonce": BASE64URL_NOPAD.encode(&HANDSHAKE_NONCE),
             "meta": { "extensionVersion": "0.0.0", "browser": "chrome" },
@@ -434,9 +434,9 @@ pub async fn auth(socket: &mut Socket, key: &SigningKey, ack: &Value) -> Value {
     recv(socket).await
 }
 
-/// Answers the next call, a snapshot request, with `nodes`; `ask` sends
-/// `call_pending` first. Returns the call and the saved snapshot's ID.
-pub async fn send_snapshot(socket: &mut Socket, nodes: Value, ask: bool) -> (Value, String) {
+/// Answers the next call, a backup request, with `nodes`; `ask` sends
+/// `call_pending` first. Returns the call and the saved backup's ID.
+pub async fn send_backup(socket: &mut Socket, nodes: Value, ask: bool) -> (Value, String) {
     let call = recv(socket).await;
     let id = call["callId"].clone();
     if ask {
@@ -449,19 +449,19 @@ pub async fn send_snapshot(socket: &mut Socket, nodes: Value, ask: bool) -> (Val
     let data = json!({"nodes": nodes}).to_string();
     send(
         socket,
-        json!({"type": "snapshot_part", "callId": id, "data": data, "last": true}),
+        json!({"type": "backup_part", "callId": id, "data": data, "last": true}),
     )
     .await;
     let saved = recv(socket).await;
-    assert_eq!(saved["type"], "snapshot_saved", "{saved}");
+    assert_eq!(saved["type"], "backup_saved", "{saved}");
     send(
         socket,
-        json!({"type": "call_result", "callId": id, "result": saved["snapshot"]}),
+        json!({"type": "call_result", "callId": id, "result": saved["backup"]}),
     )
     .await;
     (
         call,
-        saved["snapshot"]["snapshotId"].as_str().unwrap().to_owned(),
+        saved["backup"]["backupId"].as_str().unwrap().to_owned(),
     )
 }
 

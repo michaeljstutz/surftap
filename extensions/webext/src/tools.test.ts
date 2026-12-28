@@ -417,26 +417,24 @@ describe('bundled tools', () => {
       'bookmarks_get_children',
       'bookmarks_get',
       'bookmarks_search',
-      'bookmarks_export_snapshot',
+      'bookmarks_backup',
     ]) {
       expect(tools.get(name)!.capability, name).toBe('read');
     }
   });
 
-  it('send the flat tree as a snapshot', async () => {
+  it('send the flat tree as a backup', async () => {
     const run = createDispatch(bundledTools(tree), { requireAccess: allow });
     const saved: unknown[] = [];
-    const saveSnapshot = async (data: unknown) => {
+    const saveBackup = async (data: unknown) => {
       saved.push(data);
-      return { snapshotId: 'snap_1', folderCount: 1, bookmarkCount: 1 };
+      return { backupId: 'bak_1', folderCount: 1, bookmarkCount: 1 };
     };
     const noPending = () => {};
-    expect(
-      await run(call('bookmarks_export_snapshot', { note: 'before' }), noPending, saveSnapshot),
-    ).toEqual({
+    expect(await run(call('bookmarks_backup', { note: 'before' }), noPending, saveBackup)).toEqual({
       type: 'call_result',
       callId: 7,
-      result: { snapshotId: 'snap_1', folderCount: 1, bookmarkCount: 1 },
+      result: { backupId: 'bak_1', folderCount: 1, bookmarkCount: 1 },
     });
     expect(saved).toEqual([
       {
@@ -447,14 +445,14 @@ describe('bundled tools', () => {
         ],
       },
     ]);
-    await run(call('bookmarks_export_snapshot', {}), noPending, saveSnapshot);
+    await run(call('bookmarks_backup', {}), noPending, saveBackup);
     expect(saved[1]).not.toHaveProperty('note');
-    expect(await run(call('bookmarks_export_snapshot', { note: 1 }), noPending)).toMatchObject({
+    expect(await run(call('bookmarks_backup', { note: 1 }), noPending)).toMatchObject({
       code: 'invalid_args',
     });
-    expect(await run(call('bookmarks_export_snapshot', {}), noPending)).toMatchObject({
+    expect(await run(call('bookmarks_backup', {}), noPending)).toMatchObject({
       code: 'internal',
-      message: 'snapshots need a hub connection',
+      message: 'backups need a hub connection',
     });
   });
 

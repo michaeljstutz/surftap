@@ -1,7 +1,7 @@
 //! Restore plans: the batch that brings a browser's bookmarks back to a
-//! snapshot. A plan recreates deleted items, moves items back to their
+//! backup. A plan recreates deleted items, moves items back to their
 //! folders, and reverts renames and URL changes. It never deletes: items
-//! added since the snapshot stay. The hub keeps plans in memory so the admin
+//! added since the backup stay. The hub keeps plans in memory so the admin
 //! can only apply a plan the hub worked out, never arbitrary operations.
 
 use std::collections::{HashMap, HashSet};
@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use surftap_protocol::{BatchOp, BookmarkKind, BookmarkNode, RootRole};
 use tokio::time::Instant;
 
-use crate::snapshots::StoredSnapshot;
+use crate::backups::StoredBackup;
 
 /// How long a plan waits to be applied.
 pub const PLAN_TTL: Duration = Duration::from_secs(10 * 60);
@@ -25,13 +25,13 @@ const MAX_PLANS: usize = 8;
 pub struct RestorePlan {
     pub plan_id: String,
     pub instance_id: String,
-    /// The snapshot to restore.
-    pub snapshot_id: String,
-    /// The snapshot of the bookmarks now that the plan starts from.
+    /// The backup to restore.
+    pub backup_id: String,
+    /// The backup of the bookmarks now that the plan starts from.
     pub basis_id: String,
     pub steps: Vec<Step>,
     pub skipped: Vec<Skipped>,
-    /// Items added since the snapshot, which the restore keeps.
+    /// Items added since the backup, which the restore keeps.
     pub kept: u32,
 }
 
@@ -39,7 +39,7 @@ pub struct RestorePlan {
 #[serde(rename_all = "camelCase")]
 pub struct Step {
     pub op: BatchOp,
-    /// Where the item ends up, as in the snapshot.
+    /// Where the item ends up, as in the backup.
     pub path: String,
     /// Where it is now, for a move or an update.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -53,29 +53,29 @@ pub struct Skipped {
     pub reason: String,
 }
 
-/// The steps from `now` back to `snapshot`, in the snapshot's tree order so
+/// The steps from `now` back to `backup`, in the backup's tree order so
 /// a folder is in place before what goes into it, plus what cannot be
-/// restored and how many items added since the snapshot stay. Fails for a
-/// snapshot that names one ID twice.
+/// restored and how many items added since the backup stay. Fails for a
+/// backup that names one ID twice.
 pub fn plan(
-    snapshot: &StoredSnapshot,
-    now: &StoredSnapshot,
+    backup: &StoredBackup,
+    now: &StoredBackup,
 ) -> Result<(Vec<Step>, Vec<Skipped>, u32), String> {
-    for nodes in [&snapshot.nodes, &now.nodes] {
+    for nodes in [&backup.nodes, &now.nodes] {
         let mut seen = HashSet::new();
         if let Some(node) = nodes.iter().find(|n| !seen.insert(n.id.as_str())) {
-            return Err(format!("a snapshot names the ID {:?} twice", node.id));
+            return Err(format!("a backup names the ID {:?} twice", node.id));
         }
     }
-    let in_snapshot: HashSet<&str> = snapshot.nodes.iter().map(|n| n.id.as_str()).collect();
+    let in_backup: HashSet<&str> = backup.nodes.iter().map(|n| n.id.as_str()).collect();
     let current: HashMap<&str, &BookmarkNode> =
         now.nodes.iter().map(|n| (n.id.as_str(), n)).collect();
-    let writable_then = writable(&snapshot.nodes);
+    let writable_then = writable(&backup.nodes);
     let writable_now = writable(&now.nodes);
-    // Snapshot nodes a restore leaves alone: protected folders, as the
-    // snapshot or the browser now has them, and everything in them.
+    // Backup nodes a restore leaves alone: protected folders, as the
+    // backup or the browser now has them, and everything in them.
     let mut shielded: HashSet<&str> = HashSet::new();
-    for node in &snapshot.nodes {
+    for node in &backup.nodes {
         let protected_now = current.get(node.id.as_str()).is_some_and(|n| n.protected);
         let in_shielded = node
             .parent_id
@@ -87,15 +87,11 @@ pub fn plan(
     }
     let mut steps = Vec::new();
     let mut skipped = Vec::new();
-    // Where each snapshot folder is now: its ID, or the ref of its re-creation.
+    // Where each backup folder is now: its ID, or the ref of its re-creation.
     let mut placed: HashMap<&str, String> = HashMap::new();
 
-    for node in &snapshot.nodes {
-        let Some(parent) = node
-            .parent_id
-            .as_deref()
-            .filter(|p| in_snapshot.contains(p))
-        else {
+    for node in &backup.nodes {
+        let Some(parent) = node.parent_id.as_deref().filter(|p| in_backup.contains(p)) else {
             // A top-level folder: the browser's own, never changed. One the
             // user hid holds nothing a restore can reach.
             if shielded.contains(node.id.as_str()) {
@@ -212,7 +208,7 @@ pub fn plan(
     let kept = now
         .nodes
         .iter()
-        .filter(|n| !in_snapshot.contains(n.id.as_str()) && !n.protected)
+        .filter(|n| !in_backup.contains(n.id.as_str()) && !n.protected)
         .filter(|n| {
             n.parent_id
                 .as_deref()
@@ -229,7 +225,7 @@ fn shield_skip(node: &BookmarkNode, now_node: Option<&BookmarkNode>) -> Option<S
     (node.protected != protected_now).then(|| Skipped {
         path: node.path.clone(),
         reason: if node.protected {
-            "it was protected when the snapshot was taken"
+            "it was protected when the backup was taken"
         } else {
             "it is protected in the browser now"
         }
@@ -310,7 +306,7 @@ impl Plans {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::diff::tests::{node, snapshot};
+    use crate::diff::tests::{backup, node};
     use BookmarkKind::{Bookmark, Folder, Separator};
 
     fn root(id: &str, path: &str, role: RootRole) -> BookmarkNode {
@@ -323,8 +319,8 @@ mod tests {
     fn recreates_moves_back_and_reverts_without_deleting() {
         let mut odd = node("12", "6", Bookmark, "Run", "/bar/Dev/Run");
         odd.url = Some("javascript:alert(1)".into());
-        let then = snapshot(
-            "snap_a",
+        let then = backup(
+            "bak_a",
             vec![
                 root("1", "/bar", RootRole::Bar),
                 node("5", "1", Bookmark, "Rust", "/bar/Rust"),
@@ -342,8 +338,8 @@ mod tests {
         );
         let mut renamed = node("5", "1", Bookmark, "Rust Lang", "/bar/Rust Lang");
         renamed.url = Some("https://rust-lang.org/".into());
-        let now = snapshot(
-            "snap_b",
+        let now = backup(
+            "bak_b",
             vec![
                 root("1", "/bar", RootRole::Bar),
                 renamed,
@@ -392,16 +388,16 @@ mod tests {
 
     #[test]
     fn moves_ancestors_first_when_folders_swapped() {
-        let then = snapshot(
-            "snap_a",
+        let then = backup(
+            "bak_a",
             vec![
                 root("1", "/bar", RootRole::Bar),
                 node("6", "1", Folder, "A", "/bar/A"),
                 node("7", "6", Folder, "B", "/bar/A/B"),
             ],
         );
-        let now = snapshot(
-            "snap_b",
+        let now = backup(
+            "bak_b",
             vec![
                 root("1", "/bar", RootRole::Bar),
                 node("7", "1", Folder, "B", "/bar/B"),
@@ -430,8 +426,8 @@ mod tests {
             node.protected = true;
             node
         };
-        let then = snapshot(
-            "snap_a",
+        let then = backup(
+            "bak_a",
             vec![
                 root("1", "/bar", RootRole::Bar),
                 node("5", "1", Folder, "A", "/bar/A"),
@@ -441,8 +437,8 @@ mod tests {
                 node("8", "1", Bookmark, "Gone", "/bar/Gone"),
             ],
         );
-        let now = snapshot(
-            "snap_b",
+        let now = backup(
+            "bak_b",
             vec![
                 root("1", "/bar", RootRole::Bar),
                 stand_in("5"),
@@ -472,7 +468,7 @@ mod tests {
             reasons,
             [
                 ("/bar/A", "it is protected in the browser now"),
-                ("/bar/\"\"", "it was protected when the snapshot was taken"),
+                ("/bar/\"\"", "it was protected when the backup was taken"),
             ]
         );
         assert_eq!(kept, 1, "In B stays");
@@ -482,14 +478,14 @@ mod tests {
     fn leaves_hidden_top_level_folders_alone() {
         let mut hidden = root("1", "/bar", RootRole::Bar);
         hidden.protected = true;
-        let then = snapshot(
-            "snap_a",
+        let then = backup(
+            "bak_a",
             vec![
                 root("1", "/bar", RootRole::Bar),
                 node("5", "1", Bookmark, "Gone", "/bar/Gone"),
             ],
         );
-        let now = snapshot("snap_b", vec![hidden]);
+        let now = backup("bak_b", vec![hidden]);
         let (steps, skipped, kept) = plan(&then, &now).unwrap();
         assert!(steps.is_empty());
         let reasons: Vec<_> = skipped
@@ -504,8 +500,8 @@ mod tests {
     fn skips_top_level_folders_made_read_only() {
         let mut locked = root("1", "/bar", RootRole::Bar);
         locked.read_only = true;
-        let then = snapshot(
-            "snap_a",
+        let then = backup(
+            "bak_a",
             vec![
                 root("1", "/bar", RootRole::Bar),
                 node("5", "1", Bookmark, "A", "/bar/A"),
@@ -513,7 +509,7 @@ mod tests {
                 node("6", "2", Bookmark, "B", "/other/B"),
             ],
         );
-        let now = snapshot("snap_b", vec![locked, root("2", "/other", RootRole::Other)]);
+        let now = backup("bak_b", vec![locked, root("2", "/other", RootRole::Other)]);
         let (steps, skipped, _) = plan(&then, &now).unwrap();
         let ops: Vec<_> = steps
             .iter()
@@ -536,8 +532,8 @@ mod tests {
     fn skips_what_the_browser_would_refuse() {
         let mut unknown = node("4", "0", Folder, "Imported", "/x-4");
         unknown.role = None;
-        let then = snapshot(
-            "snap_a",
+        let then = backup(
+            "bak_a",
             vec![
                 root("1", "/bar", RootRole::Bar),
                 node("5", "1", Folder, "Was a folder", "/bar/Was a folder"),
@@ -549,8 +545,8 @@ mod tests {
                 root("3", "/managed", RootRole::Managed),
             ],
         );
-        let now = snapshot(
-            "snap_b",
+        let now = backup(
+            "bak_b",
             vec![
                 root("1", "/bar", RootRole::Bar),
                 node("50", "1", Bookmark, "Inside", "/bar/Inside"),
@@ -585,8 +581,8 @@ mod tests {
 
     #[test]
     fn restores_nothing_under_a_folder_left_out() {
-        let then = snapshot(
-            "snap_a",
+        let then = backup(
+            "bak_a",
             vec![
                 root("1", "/bar", RootRole::Bar),
                 root("2", "/other", RootRole::Other),
@@ -601,8 +597,8 @@ mod tests {
         // recognizes.
         let mut unknown = root("3", "/x-3", RootRole::Mobile);
         unknown.role = None;
-        let now = snapshot(
-            "snap_b",
+        let now = backup(
+            "bak_b",
             vec![
                 root("1", "/bar", RootRole::Bar),
                 node("5", "1", Folder, "A", "/bar/A"),
@@ -638,8 +634,8 @@ mod tests {
                 root("2", "/other", RootRole::Other),
             ]
         };
-        let then = snapshot("snap_a", [roots(), vec![then_run]].concat());
-        let now = snapshot("snap_b", [roots(), vec![now_run]].concat());
+        let then = backup("bak_a", [roots(), vec![then_run]].concat());
+        let now = backup("bak_b", [roots(), vec![now_run]].concat());
         let (steps, skipped, _) = plan(&then, &now).unwrap();
         let ops: Vec<_> = steps
             .iter()
@@ -656,14 +652,14 @@ mod tests {
     }
 
     #[test]
-    fn refuses_snapshots_with_repeated_ids() {
+    fn refuses_backups_with_repeated_ids() {
         let nodes = vec![
             root("1", "/bar", RootRole::Bar),
             node("5", "1", Bookmark, "A", "/bar/A"),
             node("5", "1", Bookmark, "B", "/bar/B"),
         ];
-        let ok = snapshot("snap_a", nodes[..2].to_vec());
-        let twice = snapshot("snap_b", nodes);
+        let ok = backup("bak_a", nodes[..2].to_vec());
+        let twice = backup("bak_b", nodes);
         assert!(plan(&ok, &twice).unwrap_err().contains("\"5\" twice"));
         assert!(plan(&twice, &ok).is_err());
     }

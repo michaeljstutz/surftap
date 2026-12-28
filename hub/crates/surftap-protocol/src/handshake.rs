@@ -1,11 +1,11 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Access, SnapshotResult, ToolErrorCode};
+use crate::{Access, BackupResult, ToolErrorCode};
 
 /// Version carried in `hello` and `hello_ack`. Additive optional fields do not
 /// bump it; breaking changes do.
-pub const PROTOCOL_VERSION: u32 = 2;
+pub const PROTOCOL_VERSION: u32 = 3;
 
 /// Domain-separation labels; the hub and extension sign different transcripts.
 pub const HUB_SIG_LABEL: &str = "surftap-hub-v1";
@@ -79,11 +79,11 @@ pub enum ExtensionMessage {
         access: Access,
         pending_approvals: u32,
     },
-    /// Part of a snapshot for the hub to save while a call runs:
-    /// consecutive pieces of a `SnapshotData` JSON text. After the piece
-    /// with `last`, the hub answers `snapshot_saved` or `snapshot_failed`
+    /// Part of a backup for the hub to save while a call runs:
+    /// consecutive pieces of a `BackupData` JSON text. After the piece
+    /// with `last`, the hub answers `backup_saved` or `backup_failed`
     /// for the same `callId`.
-    SnapshotPart {
+    BackupPart {
         call_id: u32,
         data: String,
         last: bool,
@@ -155,14 +155,14 @@ pub enum HubMessage {
         caller_id: String,
         args: serde_json::Value,
     },
-    /// The snapshot sent for this call is saved.
-    SnapshotSaved {
+    /// The backup sent for this call is saved.
+    BackupSaved {
         call_id: u32,
-        snapshot: SnapshotResult,
+        backup: BackupResult,
     },
-    /// The snapshot sent for this call could not be saved; a call that
+    /// The backup sent for this call could not be saved; a call that
     /// changes bookmarks must not go ahead.
-    SnapshotFailed {
+    BackupFailed {
         call_id: u32,
         message: String,
     },

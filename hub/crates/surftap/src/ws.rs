@@ -122,7 +122,7 @@ async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
     let mut approving: HashMap<u32, String> = HashMap::new();
     // Result text received so far for calls answering in parts.
     let mut parts: HashMap<u32, String> = HashMap::new();
-    // Snapshot uploads refused before their last piece arrived.
+    // Backup uploads refused before their last piece arrived.
     let mut rejected: std::collections::HashSet<u32> = std::collections::HashSet::new();
     // Frees partial results of calls that timed out on an idle connection.
     let mut prune = tokio::time::interval(crate::CALL_TIMEOUT);
@@ -186,7 +186,7 @@ async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
                             finish(&hub, &mut pending, &mut approving, call_id, answer);
                         }
                     }
-                    Ok(ExtensionMessage::SnapshotPart { call_id, data, last }) => {
+                    Ok(ExtensionMessage::BackupPart { call_id, data, last }) => {
                         // The rest of an upload already refused: one answer per upload.
                         if rejected.contains(&call_id) {
                             if last {
@@ -194,7 +194,7 @@ async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
                             }
                             continue;
                         }
-                        // Only a call still running may save a snapshot.
+                        // Only a call still running may save a backup.
                         let tool = match pending.get(&call_id) {
                             Some(waiting) if !waiting.reply.is_closed() => Some(waiting.tool.clone()),
                             Some(_) => None,
@@ -213,9 +213,9 @@ async fn connection(hub: Arc<Hub>, mut socket: WebSocket) {
                         if answer.is_err() && !last {
                             rejected.insert(call_id);
                         }
-                        let reply = match save_snapshot(&hub, &instance_id, tool.as_deref(), answer).await {
-                            Ok(snapshot) => HubMessage::SnapshotSaved { call_id, snapshot },
-                            Err(message) => HubMessage::SnapshotFailed { call_id, message },
+                        let reply = match save_backup(&hub, &instance_id, tool.as_deref(), answer).await {
+                            Ok(backup) => HubMessage::BackupSaved { call_id, backup },
+                            Err(message) => HubMessage::BackupFailed { call_id, message },
                         };
                         if send(&mut socket, &reply).await.is_err() {
                             break;
@@ -270,7 +270,7 @@ struct Waiting {
 
 /// Tells the caller which approval its call now waits for; true if that
 /// approval is new. A caller that gave up could never collect the answer, so
-/// its call is forgotten, which also refuses the call's snapshot and keeps a
+/// its call is forgotten, which also refuses the call's backup and keeps a
 /// change from running unseen.
 fn hand_over(
     approvals: &approvals::Approvals,
@@ -332,24 +332,24 @@ fn forget_abandoned(
     rejected.retain(live);
 }
 
-/// Checks and saves a snapshot sent in parts; the error is for the browser.
-async fn save_snapshot(
+/// Checks and saves a backup sent in parts; the error is for the browser.
+async fn save_backup(
     hub: &Hub,
     instance_id: &str,
     tool: Option<&str>,
     answer: Result<serde_json::Value, CallError>,
-) -> Result<surftap_protocol::SnapshotResult, String> {
+) -> Result<surftap_protocol::BackupResult, String> {
     let tool = tool.ok_or("the call is no longer waiting")?;
     let value = answer.map_err(|err| match err {
-        CallError::TooLarge => "the snapshot is larger than this connection may send".to_owned(),
-        _ => "the snapshot is not valid JSON".to_owned(),
+        CallError::TooLarge => "the backup is larger than this connection may send".to_owned(),
+        _ => "the backup is not valid JSON".to_owned(),
     })?;
-    let data = serde_json::from_value(value).map_err(|err| format!("invalid snapshot: {err}"))?;
-    hub.save_snapshot(instance_id, tool, data)
+    let data = serde_json::from_value(value).map_err(|err| format!("invalid backup: {err}"))?;
+    hub.save_backup(instance_id, tool, data)
         .await
         .map_err(|err| {
-            tracing::warn!(%err, %instance_id, "could not save a snapshot");
-            "the hub could not save the snapshot".to_owned()
+            tracing::warn!(%err, %instance_id, "could not save a backup");
+            "the hub could not save the backup".to_owned()
         })
 }
 

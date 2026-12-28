@@ -27,11 +27,11 @@ These run on the hub's machine, as its user, and talk to the running hub.
 | `surftap admin` | Prints a one-time sign-in link for the [admin UI](./admin.md), valid for 2 minutes. |
 | `surftap admin logout-all` | Signs out every admin UI session. |
 | `surftap activity [--limit <n>]` | Shows recent calls to browsers, newest first; 50 by default. |
-| `surftap snapshots [list [--target <instanceId>]]` | Lists snapshots, newest first, or one browser's with `--target`. |
-| `surftap snapshots show <snapshotId>` | Prints a snapshot as JSON. |
-| `surftap snapshots export <snapshotId>` | Prints a snapshot as an HTML bookmark file browsers import. |
-| `surftap snapshots diff <from> [<to>]` | Shows what changed between two snapshots of one browser, or since `<from>` when `<to>` is left out. |
-| `surftap snapshots restore <snapshotId> [--yes]` | Plans and applies a restore; see [Snapshots and restore](./snapshots.md#restore). |
+| `surftap backups [list [--target <instanceId>]]` | Lists backups, newest first, or one browser's with `--target`. |
+| `surftap backups show <backupId>` | Prints a backup as JSON. |
+| `surftap backups export <backupId>` | Prints a backup as an HTML bookmark file browsers import. |
+| `surftap backups diff <from> [<to>]` | Shows what changed between two backups of one browser, or since `<from>` when `<to>` is left out. |
+| `surftap backups restore <backupId> [--yes]` | Plans and applies a restore; see [Backups and restore](./backups.md#restore). |
 
 `targets` and `tokens` with no subcommand list, like their `list`
 subcommands.

@@ -11,12 +11,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::activity::{ActivityEntry, MAX_ENTRIES};
 use crate::approvals::{APPROVAL_TTL, Waited};
-use crate::diff::{self, SnapshotDiff};
+use crate::backups::{self, BackupSummary, StoredBackup};
+use crate::diff::{self, BackupDiff};
 use crate::restore::{self, RestorePlan};
-use crate::snapshots::{self, SnapshotSummary, StoredSnapshot};
 use crate::tokens::{CreatedToken, TokenError, TokenSummary};
 use crate::{CallError, CallOutcome, Hub, UpdateError, netscape};
-use surftap_protocol::{BatchResult, MAX_BATCH_OPERATIONS, SnapshotResult};
+use surftap_protocol::{BackupResult, BatchResult, MAX_BATCH_OPERATIONS};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -113,12 +113,12 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
         .route("/activity", get(activity))
         .route("/tokens", get(tokens))
         .route("/tokens/{name}", post(create_token).delete(revoke_token))
-        .route("/snapshots", get(snapshots))
-        .route("/targets/{instance_id}/snapshot", post(take_snapshot))
-        .route("/snapshots/{id}", get(snapshot))
-        .route("/snapshots/{id}/export", get(export_snapshot))
-        .route("/snapshots/{from}/diff/{to}", get(diff_snapshots))
-        .route("/snapshots/{id}/restore", post(plan_restore))
+        .route("/backups", get(backups))
+        .route("/targets/{instance_id}/backup", post(take_backup))
+        .route("/backups/{id}", get(backup))
+        .route("/backups/{id}/export", get(export_backup))
+        .route("/backups/{from}/diff/{to}", get(diff_backups))
+        .route("/backups/{id}/restore", post(plan_restore))
         .route("/restores/{plan_id}", post(apply_restore))
         .route_layer(middleware::from_fn_with_state(hub, require_admin))
 }
@@ -282,18 +282,18 @@ async fn activity(
 }
 
 #[derive(Deserialize)]
-struct SnapshotQuery {
+struct BackupQuery {
     target: Option<String>,
 }
 
-async fn snapshots(State(hub): State<Arc<Hub>>, Query(query): Query<SnapshotQuery>) -> Response {
-    match list_snapshots(&hub, query.target).await {
+async fn backups(State(hub): State<Arc<Hub>>, Query(query): Query<BackupQuery>) -> Response {
+    match list_backups(&hub, query.target).await {
         Ok(list) => Json(list).into_response(),
         Err(failure) => failure.into_response(),
     }
 }
 
-/// Why a snapshot or restore request failed: the status and a message for
+/// Why a backup or restore request failed: the status and a message for
 /// the admin, which the API sends as text and the web UI as a page.
 pub(crate) struct Failure {
     pub status: StatusCode,
@@ -315,60 +315,56 @@ impl IntoResponse for Failure {
     }
 }
 
-/// The hub's snapshots, newest first, of one browser or all of them.
-pub(crate) async fn list_snapshots(
+/// The hub's backups, newest first, of one browser or all of them.
+pub(crate) async fn list_backups(
     hub: &Hub,
     target: Option<String>,
-) -> Result<Vec<SnapshotSummary>, Failure> {
+) -> Result<Vec<BackupSummary>, Failure> {
     let dir = hub.data_dir.clone();
-    let listed =
-        tokio::task::spawn_blocking(move || snapshots::list(&dir, target.as_deref())).await;
+    let listed = tokio::task::spawn_blocking(move || backups::list(&dir, target.as_deref())).await;
     listed
         .map_err(std::io::Error::other)
         .and_then(|r| r)
         .map_err(|err| {
-            tracing::error!(%err, "could not list snapshots");
-            Failure::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "could not read snapshots",
-            )
+            tracing::error!(%err, "could not list backups");
+            Failure::new(StatusCode::INTERNAL_SERVER_ERROR, "could not read backups")
         })
 }
 
-/// The snapshot `id`.
-pub(crate) async fn read_snapshot(hub: &Hub, id: String) -> Result<StoredSnapshot, Failure> {
+/// The backup `id`.
+pub(crate) async fn read_backup(hub: &Hub, id: String) -> Result<StoredBackup, Failure> {
     let dir = hub.data_dir.clone();
-    let read = tokio::task::spawn_blocking(move || snapshots::read(&dir, &id)).await;
+    let read = tokio::task::spawn_blocking(move || backups::read(&dir, &id)).await;
     match read.map_err(std::io::Error::other).and_then(|r| r) {
-        Ok(Some(snapshot)) => Ok(snapshot),
-        Ok(None) => Err(Failure::new(StatusCode::NOT_FOUND, "no such snapshot")),
+        Ok(Some(backup)) => Ok(backup),
+        Ok(None) => Err(Failure::new(StatusCode::NOT_FOUND, "no such backup")),
         Err(err) => {
-            tracing::error!(%err, "could not read a snapshot");
+            tracing::error!(%err, "could not read a backup");
             Err(Failure::new(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                "could not read the snapshot",
+                "could not read the backup",
             ))
         }
     }
 }
 
-async fn snapshot(State(hub): State<Arc<Hub>>, Path(id): Path<String>) -> Response {
-    match read_snapshot(&hub, id).await {
-        Ok(snapshot) => Json(snapshot).into_response(),
+async fn backup(State(hub): State<Arc<Hub>>, Path(id): Path<String>) -> Response {
+    match read_backup(&hub, id).await {
+        Ok(backup) => Json(backup).into_response(),
         Err(failure) => failure.into_response(),
     }
 }
 
-async fn export_snapshot(State(hub): State<Arc<Hub>>, Path(id): Path<String>) -> Response {
-    match read_snapshot(&hub, id).await {
-        Ok(snapshot) => export_response(&snapshot),
+async fn export_backup(State(hub): State<Arc<Hub>>, Path(id): Path<String>) -> Response {
+    match read_backup(&hub, id).await {
+        Ok(backup) => export_response(&backup),
         Err(failure) => failure.into_response(),
     }
 }
 
-/// `snapshot` as a browser-importable HTML file, sent as a download.
-pub(crate) fn export_response(snapshot: &StoredSnapshot) -> Response {
-    let filename = format!("surftap-{}.html", snapshot.summary.snapshot_id);
+/// `backup` as a browser-importable HTML file, sent as a download.
+pub(crate) fn export_response(backup: &StoredBackup) -> Response {
+    let filename = format!("surftap-{}.html", backup.summary.backup_id);
     (
         [
             (header::CONTENT_TYPE, "text/html; charset=utf-8".to_owned()),
@@ -380,12 +376,12 @@ pub(crate) fn export_response(snapshot: &StoredSnapshot) -> Response {
             (header::CONTENT_SECURITY_POLICY, "sandbox".to_owned()),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_owned()),
         ],
-        netscape::to_html(&snapshot.nodes),
+        netscape::to_html(&backup.nodes),
     )
         .into_response()
 }
 
-async fn diff_snapshots(
+async fn diff_backups(
     State(hub): State<Arc<Hub>>,
     Path((from, to)): Path<(String, String)>,
 ) -> Response {
@@ -395,14 +391,14 @@ async fn diff_snapshots(
     }
 }
 
-/// What changed from snapshot `from` to snapshot `to` of the same browser.
-pub(crate) async fn compare(hub: &Hub, from: String, to: String) -> Result<SnapshotDiff, Failure> {
-    let from = read_snapshot(hub, from).await?;
-    let to = read_snapshot(hub, to).await?;
+/// What changed from backup `from` to backup `to` of the same browser.
+pub(crate) async fn compare(hub: &Hub, from: String, to: String) -> Result<BackupDiff, Failure> {
+    let from = read_backup(hub, from).await?;
+    let to = read_backup(hub, to).await?;
     if from.summary.instance_id != to.summary.instance_id {
         return Err(Failure::new(
             StatusCode::BAD_REQUEST,
-            "the snapshots are of different browsers",
+            "the backups are of different browsers",
         ));
     }
     Ok(diff::diff(&from, &to))
@@ -455,44 +451,44 @@ async fn admin_call<R: serde::de::DeserializeOwned>(
     })
 }
 
-async fn take_snapshot(State(hub): State<Arc<Hub>>, Path(instance_id): Path<String>) -> Response {
-    match snapshot_now(&hub, &instance_id, "requested from the admin").await {
+async fn take_backup(State(hub): State<Arc<Hub>>, Path(instance_id): Path<String>) -> Response {
+    match backup_now(&hub, &instance_id, "requested from the admin").await {
         Ok(result) => Json(result).into_response(),
         Err(failure) => failure.into_response(),
     }
 }
 
-/// Asks the browser for a snapshot of its bookmarks now. It needs the
+/// Asks the browser for a backup of its bookmarks now. It needs the
 /// browser's `read` access like any read, so it may wait for the user to
 /// approve it there.
-pub(crate) async fn snapshot_now(
+pub(crate) async fn backup_now(
     hub: &Hub,
     instance_id: &str,
     note: &str,
-) -> Result<SnapshotResult, Failure> {
+) -> Result<BackupResult, Failure> {
     if hub.extension(instance_id).is_none() {
         return Err(Failure::new(StatusCode::NOT_FOUND, "no such target"));
     }
     let args = serde_json::json!({ "note": note });
-    admin_call(hub, instance_id, "bookmarks_export_snapshot", args).await
+    admin_call(hub, instance_id, "bookmarks_backup", args).await
 }
 
-/// Takes a snapshot of the browser's bookmarks now and reads it back from
-/// the hub's store, refusing an answer that names a snapshot the hub did not
+/// Takes a backup of the browser's bookmarks now and reads it back from
+/// the hub's store, refusing an answer that names a backup the hub did not
 /// store for that browser.
-pub(crate) async fn stored_snapshot_now(
+pub(crate) async fn stored_backup_now(
     hub: &Hub,
     instance_id: &str,
     note: &str,
-) -> Result<StoredSnapshot, Failure> {
-    let taken = snapshot_now(hub, instance_id, note).await?;
+) -> Result<StoredBackup, Failure> {
+    let taken = backup_now(hub, instance_id, note).await?;
     let wrong = || {
         Failure::new(
             StatusCode::BAD_GATEWAY,
-            "the browser answered with a snapshot the hub did not take for it",
+            "the browser answered with a backup the hub did not take for it",
         )
     };
-    let now = match read_snapshot(hub, taken.snapshot_id).await {
+    let now = match read_backup(hub, taken.backup_id).await {
         Err(failure) if failure.status == StatusCode::NOT_FOUND => return Err(wrong()),
         read => read?,
     };
@@ -509,20 +505,20 @@ async fn plan_restore(State(hub): State<Arc<Hub>>, Path(id): Path<String>) -> Re
     }
 }
 
-/// Works out the batch that restores snapshot `id`: takes a snapshot of the
+/// Works out the batch that restores backup `id`: takes a backup of the
 /// browser's bookmarks now (which it may ask the user to approve), compares,
 /// and keeps the plan for `apply`.
 pub(crate) async fn plan(hub: &Hub, id: String) -> Result<RestorePlan, Failure> {
-    let snapshot = read_snapshot(hub, id).await?;
-    let instance_id = snapshot.summary.instance_id.clone();
+    let backup = read_backup(hub, id).await?;
+    let instance_id = backup.summary.instance_id.clone();
     if hub.extension(&instance_id).is_none() {
         return Err(Failure::new(
             StatusCode::CONFLICT,
-            "the snapshot's browser is no longer paired",
+            "the backup's browser is no longer paired",
         ));
     }
-    let now = stored_snapshot_now(hub, &instance_id, "before planning a restore").await?;
-    let (steps, skipped, kept) = restore::plan(&snapshot, &now)
+    let now = stored_backup_now(hub, &instance_id, "before planning a restore").await?;
+    let (steps, skipped, kept) = restore::plan(&backup, &now)
         .map_err(|message| Failure::new(StatusCode::UNPROCESSABLE_ENTITY, message))?;
     if steps.len() > MAX_BATCH_OPERATIONS {
         return Err(Failure::new(
@@ -537,8 +533,8 @@ pub(crate) async fn plan(hub: &Hub, id: String) -> Result<RestorePlan, Failure> 
     Ok(RestorePlan {
         plan_id,
         instance_id,
-        snapshot_id: snapshot.summary.snapshot_id,
-        basis_id: now.summary.snapshot_id,
+        backup_id: backup.summary.backup_id,
+        basis_id: now.summary.backup_id,
         steps,
         skipped,
         kept,
@@ -553,7 +549,7 @@ async fn apply_restore(State(hub): State<Arc<Hub>>, Path(plan_id): Path<String>)
 }
 
 /// Applies a plan from `plan` once, as one batch the browser asks the user
-/// to approve; the batch saves its own snapshot first. Returns the browser
+/// to approve; the batch saves its own backup first. Returns the browser
 /// and the plan's steps with the result.
 pub(crate) async fn apply(
     hub: &Hub,

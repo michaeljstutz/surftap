@@ -18,12 +18,12 @@ pub use pairing::{
 };
 pub use schema::protocol_schema;
 pub use tools::{
-    Access, BatchArgs, BatchError, BatchOp, BatchOpKind, BatchOutcome, BatchResult, BatchStatus,
-    BookmarkRoot, Capabilities, Capability, CapabilitySetting, CapabilitySettings, CreateArgs,
-    DeleteArgs, DuplicateGroup, ExportSnapshotArgs, GetArgs, GetChildrenArgs, GetTreeArgs,
-    MAX_BATCH_OPERATIONS, MoveArgs, MutationResult, NodesResult, Pause, PolicyConfig, RootOverride,
-    RootStorage, SearchArgs, SearchResult, SnapshotData, SnapshotResult, ToolErrorCode, Unlock,
-    UpdateArgs,
+    Access, BackupArgs, BackupData, BackupResult, BatchArgs, BatchError, BatchOp, BatchOpKind,
+    BatchOutcome, BatchResult, BatchStatus, BookmarkRoot, Capabilities, Capability,
+    CapabilitySetting, CapabilitySettings, CreateArgs, DeleteArgs, DuplicateGroup, GetArgs,
+    GetChildrenArgs, GetTreeArgs, MAX_BATCH_OPERATIONS, MoveArgs, MutationResult, NodesResult,
+    Pause, PolicyConfig, RootOverride, RootStorage, SearchArgs, SearchResult, ToolErrorCode,
+    Unlock, UpdateArgs,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -68,7 +68,7 @@ pub struct BookmarkNode {
     pub child_count: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub children: Option<Vec<BookmarkNode>>,
-    /// Only in snapshots: a folder the user protected, standing in for it
+    /// Only in backups: a folder the user protected, standing in for it
     /// with an empty title and nothing inside.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub protected: bool,

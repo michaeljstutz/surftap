@@ -11,7 +11,7 @@ describe('mutation tools', () => {
     expect(tools.get('bookmarks_delete')!.capability).toBe('delete');
   });
 
-  it('create bookmarks and folders without a snapshot', async () => {
+  it('create bookmarks and folders without a backup', async () => {
     const { call, saved } = setup();
     expect(
       await call('bookmarks_create', {
@@ -30,7 +30,7 @@ describe('mutation tools', () => {
     expect(folder).toMatchObject({
       result: { node: { kind: 'folder', path: '/other/a\\/b', childCount: 0 } },
     });
-    expect(folder).not.toHaveProperty('result.snapshotId');
+    expect(folder).not.toHaveProperty('result.backupId');
     expect(saved).toEqual([]);
   });
 
@@ -54,12 +54,12 @@ describe('mutation tools', () => {
     expect(writes.create).not.toHaveBeenCalled();
   });
 
-  it('snapshot the tree before an update', async () => {
+  it('backup the tree before an update', async () => {
     const { call, saved } = setup();
     expect(await call('bookmarks_update', { id: '5', title: 'Rust Lang' })).toMatchObject({
       result: {
         node: { id: '5', title: 'Rust Lang', path: '/bar/Rust Lang' },
-        snapshotId: 'snap_1',
+        backupId: 'bak_1',
       },
     });
     expect(saved[0]!.nodes).toContainEqual(expect.objectContaining({ id: '5', title: 'Rust' }));
@@ -68,7 +68,7 @@ describe('mutation tools', () => {
     });
   });
 
-  it('refuse bad updates without a snapshot', async () => {
+  it('refuse bad updates without a backup', async () => {
     const { call, writes, saved } = setup();
     expect(await call('bookmarks_update', { id: '5' })).toMatchObject({ code: 'invalid_args' });
     expect(await call('bookmarks_update', { id: '1', title: 'x' })).toMatchObject({
@@ -95,7 +95,7 @@ describe('mutation tools', () => {
   it('move items between and within folders', async () => {
     const { call, saved } = setup();
     expect(await call('bookmarks_move', { id: '6', parentId: '2' })).toMatchObject({
-      result: { node: { id: '6', parentId: '2', path: '/other/Dev' }, snapshotId: 'snap_1' },
+      result: { node: { id: '6', parentId: '2', path: '/other/Dev' }, backupId: 'bak_1' },
     });
     expect(await call('bookmarks_move', { id: '5', index: 0 })).toMatchObject({
       result: { node: { parentId: '1', index: 0 } },
@@ -135,11 +135,11 @@ describe('mutation tools', () => {
     });
     expect(saved).toEqual([]);
     expect(await call('bookmarks_delete', { id: '6', recursive: true })).toMatchObject({
-      result: { node: { id: '6', path: '/bar/Dev', childCount: 1 }, snapshotId: 'snap_1' },
+      result: { node: { id: '6', path: '/bar/Dev', childCount: 1 }, backupId: 'bak_1' },
     });
     expect(writes.removeTree).toHaveBeenCalledWith('6');
     expect(await call('bookmarks_delete', { id: '5' })).toMatchObject({
-      result: { node: { id: '5', url: 'https://rust-lang.org/' }, snapshotId: 'snap_2' },
+      result: { node: { id: '5', url: 'https://rust-lang.org/' }, backupId: 'bak_2' },
     });
     expect(writes.remove).toHaveBeenCalledWith('5');
     expect((await getTree())[0]!.children![0]!.children).toEqual([]);
@@ -189,24 +189,24 @@ describe('mutation tools', () => {
       result: { node: { id: 'sep', kind: 'separator', path: '/other/""' } },
     });
     expect(await call('bookmarks_delete', { id: 'sep' })).toMatchObject({
-      result: { node: { kind: 'separator' }, snapshotId: 'snap_2' },
+      result: { node: { kind: 'separator' }, backupId: 'bak_2' },
     });
     expect(await titles('unfiled_____')).toEqual([]);
   });
 
-  it('delete nothing if the folder changed while the snapshot was saved', async () => {
+  it('delete nothing if the folder changed while the backup was saved', async () => {
     const { call, writes } = setup({
       onSave: ({ insert }) => insert('6', { id: '50', title: 'Late', url: 'https://late.test/' }),
     });
     expect(await call('bookmarks_delete', { id: '6', recursive: true })).toMatchObject({
       code: 'conflict',
       message:
-        '/bar/Dev changed while the snapshot was saved; nothing was deleted, so read it again and retry',
+        '/bar/Dev changed while the backup was saved; nothing was deleted, so read it again and retry',
     });
     expect(writes.removeTree).not.toHaveBeenCalled();
   });
 
-  it('delete nothing if the bookmark itself changed while the snapshot was saved', async () => {
+  it('delete nothing if the bookmark itself changed while the backup was saved', async () => {
     const { call, writes } = setup({
       onSave: () => void writes.update('5', { url: 'https://changed.test/' }),
     });
@@ -214,7 +214,7 @@ describe('mutation tools', () => {
     expect(writes.remove).not.toHaveBeenCalled();
   });
 
-  it('describe a node that moved to a new folder during the snapshot', async () => {
+  it('describe a node that moved to a new folder during the backup', async () => {
     const reparent = (browser: ReturnType<typeof fakeBrowser>) => {
       browser.insert('2', { id: '60', title: 'New', children: [] });
       void browser.writes.move('5', { parentId: '60' });
@@ -223,11 +223,11 @@ describe('mutation tools', () => {
     expect(await call('bookmarks_update', { id: '5', title: 'Renamed' })).toMatchObject({
       result: {
         node: { id: '5', parentId: '60', path: '/other/New/Renamed' },
-        snapshotId: 'snap_1',
+        backupId: 'bak_1',
       },
     });
 
-    // One read before the snapshot and one after it; the node then lands in
+    // One read before the backup and one after it; the node then lands in
     // a folder neither saw.
     const unreadable = setup({ readsAllowed: 2 });
     vi.mocked(unreadable.writes.update).mockResolvedValueOnce({
@@ -239,12 +239,12 @@ describe('mutation tools', () => {
     expect(await unreadable.call('bookmarks_update', { id: '5', title: 'Renamed' })).toMatchObject({
       code: 'internal',
       message:
-        'the change to 5 was made (snapshot snap_1), but reading it back failed: the browser could not read bookmarks',
+        'the change to 5 was made (backup bak_1), but reading it back failed: the browser could not read bookmarks',
     });
   });
 
   it('report a change that succeeded without reading the tree again', async () => {
-    // A change that saves a snapshot reads the tree again after it.
+    // A change that saves a backup reads the tree again after it.
     for (const [tool, args, reads] of [
       ['bookmarks_create', { parentId: '6', title: 'New', url: 'https://new.test/' }, 1],
       ['bookmarks_update', { id: '7', title: 'Crates' }, 2],
@@ -259,7 +259,7 @@ describe('mutation tools', () => {
     });
   });
 
-  it('change nothing if the snapshot is not saved', async () => {
+  it('change nothing if the backup is not saved', async () => {
     const { call, writes } = setup({ saveFails: true });
     for (const [tool, args] of [
       ['bookmarks_update', { id: '5', title: 'x' }],
@@ -267,8 +267,8 @@ describe('mutation tools', () => {
       ['bookmarks_delete', { id: '5' }],
     ] as const) {
       expect(await call(tool, args), tool).toMatchObject({
-        code: 'snapshot_failed',
-        message: 'snapshot not saved: disk full; nothing was changed',
+        code: 'backup_failed',
+        message: 'backup not saved: disk full; nothing was changed',
       });
     }
     expect(writes.update).not.toHaveBeenCalled();

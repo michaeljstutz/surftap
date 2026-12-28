@@ -101,7 +101,7 @@ describe('protected folders', () => {
     expect(writes.move).not.toHaveBeenCalled();
   });
 
-  it('take effect on changes waiting for their snapshot', async () => {
+  it('take effect on changes waiting for their backup', async () => {
     const protectedIds: string[] = [];
     const { call, writes } = setup({ protectedIds, onSave: () => protectedIds.push('6') });
     for (const [tool, args] of [
@@ -119,7 +119,7 @@ describe('protected folders', () => {
     expect(writes.move).not.toHaveBeenCalled();
   });
 
-  it('are not named when protected while a delete inside them saves its snapshot', async () => {
+  it('are not named when protected while a delete inside them saves its backup', async () => {
     const protectedIds: string[] = [];
     const { call, writes } = setup({ protectedIds, onSave: () => protectedIds.push('6') });
     for (const [tool, args] of [
@@ -134,7 +134,7 @@ describe('protected folders', () => {
     expect(writes.remove).not.toHaveBeenCalled();
   });
 
-  it('are not named in paths of items moved out of them while a snapshot saves', async () => {
+  it('are not named in paths of items moved out of them while a backup saves', async () => {
     const protectedIds: string[] = [];
     let outerId = '';
     let subId = '';
@@ -166,7 +166,7 @@ describe('protected folders', () => {
     expect(JSON.stringify(deleted)).not.toContain('Outer');
   });
 
-  it('are not deleted after moving into a folder while its snapshot saves', async () => {
+  it('are not deleted after moving into a folder while its backup saves', async () => {
     const protectedIds: string[] = [];
     let outerId = '';
     const { call, writes } = setup({
@@ -208,9 +208,9 @@ describe('protected folders', () => {
     ).toMatchObject({ code: 'invalid_args' });
   });
 
-  it('leave a stand-in in snapshots', async () => {
+  it('leave a stand-in in backups', async () => {
     const { call, saved } = setup({ protectedIds: ['6'] });
-    await call('bookmarks_export_snapshot', {});
+    await call('bookmarks_backup', {});
     const nodes = saved[0]!.nodes;
     expect(nodes.find((n) => n.id === '6')).toEqual({
       id: '6',

@@ -4,7 +4,7 @@
 import { browser } from 'wxt/browser';
 import { AccessDenied, describeAccess, loadAccess, requireAccess, unlock } from './access';
 import { Bookmarks, applyPolicy, type TreeNode } from './bookmarks';
-import type { Dispatch, SaveSnapshot, ToolCall } from './connection';
+import type { Dispatch, SaveBackup, ToolCall } from './connection';
 import { InvalidArgs, parse, ToolError, type Validator } from './errors';
 import { batchTool } from './batch';
 import { browserWrites, mutationTools, type BookmarkWrites } from './mutations';
@@ -36,15 +36,15 @@ export interface Tool {
 }
 
 export interface ToolContext {
-  saveSnapshot: SaveSnapshot;
+  saveBackup: SaveBackup;
   /** Checks access again, for a tool about to change something after a wait. */
   recheck(): Promise<void>;
   /** The large change the user confirmed, if any. */
   confirmed?: LargeChange;
 }
 
-const noSnapshots: SaveSnapshot = () =>
-  Promise.reject(new ToolError('internal', 'snapshots need a hub connection'));
+const noBackups: SaveBackup = () =>
+  Promise.reject(new ToolError('internal', 'backups need a hub connection'));
 
 export interface DispatchDeps {
   /** Checks every capability in one reading. `approved`: the user approved
@@ -62,7 +62,7 @@ const ADMIN_CALLER_ID = 'admin';
 
 /** Builds the dispatcher over `tools`, so tests can supply fakes. */
 export function createDispatch(tools: ReadonlyMap<string, Tool>, deps: DispatchDeps): Dispatch {
-  return async (call, onPending, saveSnapshot = noSnapshots) => {
+  return async (call, onPending, saveBackup = noBackups) => {
     const { callId } = call;
     const tool = tools.get(call.tool);
     if (!tool) {
@@ -78,7 +78,7 @@ export function createDispatch(tools: ReadonlyMap<string, Tool>, deps: DispatchD
       const recheck = () => deps.requireAccess(needs, approved);
       try {
         return await tool.run(call.args, {
-          saveSnapshot,
+          saveBackup,
           recheck,
           ...(confirmed && { confirmed }),
         });
@@ -223,14 +223,14 @@ export function bundledTools(
     ['bookmarks_get', read(validate.GetArgs, (b, args) => b.get(args))],
     ['bookmarks_search', read(validate.SearchArgs, (b, args) => b.search(args))],
     [
-      'bookmarks_export_snapshot',
+      'bookmarks_backup',
       {
         capability: 'read',
-        check: (args) => parse(validate.ExportSnapshotArgs, args),
-        run: async (args, { saveSnapshot }) => {
-          const { note } = parse(validate.ExportSnapshotArgs, args);
+        check: (args) => parse(validate.BackupArgs, args),
+        run: async (args, { saveBackup }) => {
+          const { note } = parse(validate.BackupArgs, args);
           const nodes = new Bookmarks(await getTree()).flat();
-          return saveSnapshot(note == null ? { nodes } : { note, nodes });
+          return saveBackup(note == null ? { nodes } : { note, nodes });
         },
       },
     ],

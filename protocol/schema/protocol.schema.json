@@ -34,6 +34,69 @@
         "settings"
       ]
     },
+    "BackupArgs": {
+      "description": "`bookmarks_backup` arguments, after the hub removes `target`.",
+      "type": "object",
+      "properties": {
+        "note": {
+          "description": "Saved with the backup to say why it was taken; up to 200 characters.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        }
+      },
+      "additionalProperties": false
+    },
+    "BackupData": {
+      "description": "What the browser sends the hub to save, before a call changes anything or\nfor `bookmarks_backup`: every node, flat and in tree order, each\nwithout `children`.",
+      "type": "object",
+      "properties": {
+        "nodes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BookmarkNode"
+          }
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "nodes"
+      ]
+    },
+    "BackupResult": {
+      "description": "A backup the hub saved; also the `bookmarks_backup` result.",
+      "type": "object",
+      "properties": {
+        "backupId": {
+          "type": "string"
+        },
+        "bookmarkCount": {
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0
+        },
+        "folderCount": {
+          "type": "integer",
+          "format": "uint32",
+          "maximum": 4294967295,
+          "minimum": 0
+        }
+      },
+      "required": [
+        "backupId",
+        "folderCount",
+        "bookmarkCount"
+      ]
+    },
     "BatchArgs": {
       "description": "`bookmarks_batch` arguments, after the hub removes `target`.",
       "type": "object",
@@ -278,6 +341,13 @@
       "description": "What `bookmarks_batch` did or, in a dry run, would do.",
       "type": "object",
       "properties": {
+        "backupId": {
+          "description": "The backup saved before the batch, to restore from. Dry runs and\nbatches of only creates do not take one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "complete": {
           "description": "Every operation was applied or, in a dry run, would be.",
           "type": "boolean"
@@ -288,13 +358,6 @@
           "items": {
             "$ref": "#/$defs/BatchOutcome"
           }
-        },
-        "snapshotId": {
-          "description": "The snapshot saved before the batch, to restore from. Dry runs and\nbatches of only creates do not take one.",
-          "type": [
-            "string",
-            "null"
-          ]
         }
       },
       "required": [
@@ -376,7 +439,7 @@
           "type": "string"
         },
         "protected": {
-          "description": "Only in snapshots: a folder the user protected, standing in for it\nwith an empty title and nothing inside.",
+          "description": "Only in backups: a folder the user protected, standing in for it\nwith an empty title and nothing inside.",
           "type": "boolean"
         },
         "readOnly": {
@@ -682,21 +745,6 @@
         }
       ]
     },
-    "ExportSnapshotArgs": {
-      "description": "`bookmarks_export_snapshot` arguments, after the hub removes `target`.",
-      "type": "object",
-      "properties": {
-        "note": {
-          "description": "Saved with the snapshot to say why it was taken; up to 200 characters.",
-          "type": [
-            "string",
-            "null"
-          ],
-          "maxLength": 200
-        }
-      },
-      "additionalProperties": false
-    },
     "ExtensionMessage": {
       "description": "Messages the extension sends. The hub tolerates unknown fields here so a\nnewer extension can add optional fields without a version bump.\n\nNonces, public keys, and signatures are base64url without padding.",
       "oneOf": [
@@ -930,7 +978,7 @@
           ]
         },
         {
-          "description": "Part of a snapshot for the hub to save while a call runs:\nconsecutive pieces of a `SnapshotData` JSON text. After the piece\nwith `last`, the hub answers `snapshot_saved` or `snapshot_failed`\nfor the same `callId`.",
+          "description": "Part of a backup for the hub to save while a call runs:\nconsecutive pieces of a `BackupData` JSON text. After the piece\nwith `last`, the hub answers `backup_saved` or `backup_failed`\nfor the same `callId`.",
           "type": "object",
           "properties": {
             "callId": {
@@ -947,7 +995,7 @@
             },
             "type": {
               "type": "string",
-              "const": "snapshot_part"
+              "const": "backup_part"
             }
           },
           "required": [
@@ -1258,32 +1306,32 @@
           ]
         },
         {
-          "description": "The snapshot sent for this call is saved.",
+          "description": "The backup sent for this call is saved.",
           "type": "object",
           "properties": {
+            "backup": {
+              "$ref": "#/$defs/BackupResult"
+            },
             "callId": {
               "type": "integer",
               "format": "uint32",
               "maximum": 4294967295,
               "minimum": 0
             },
-            "snapshot": {
-              "$ref": "#/$defs/SnapshotResult"
-            },
             "type": {
               "type": "string",
-              "const": "snapshot_saved"
+              "const": "backup_saved"
             }
           },
           "additionalProperties": false,
           "required": [
             "type",
             "callId",
-            "snapshot"
+            "backup"
           ]
         },
         {
-          "description": "The snapshot sent for this call could not be saved; a call that\nchanges bookmarks must not go ahead.",
+          "description": "The backup sent for this call could not be saved; a call that\nchanges bookmarks must not go ahead.",
           "type": "object",
           "properties": {
             "callId": {
@@ -1297,7 +1345,7 @@
             },
             "type": {
               "type": "string",
-              "const": "snapshot_failed"
+              "const": "backup_failed"
             }
           },
           "additionalProperties": false,
@@ -1364,16 +1412,16 @@
       "description": "What `bookmarks_create`, `bookmarks_update`, `bookmarks_move`, and\n`bookmarks_delete` changed.",
       "type": "object",
       "properties": {
-        "node": {
-          "description": "The node after the change; for a delete, as it was before.",
-          "$ref": "#/$defs/BookmarkNode"
-        },
-        "snapshotId": {
-          "description": "The snapshot saved before the change, to restore from. Creates do not\ntake one.",
+        "backupId": {
+          "description": "The backup saved before the change, to restore from. Creates do not\ntake one.",
           "type": [
             "string",
             "null"
           ]
+        },
+        "node": {
+          "description": "The node after the change; for a delete, as it was before.",
+          "$ref": "#/$defs/BookmarkNode"
         }
       },
       "required": [
@@ -1593,54 +1641,6 @@
         "truncated"
       ]
     },
-    "SnapshotData": {
-      "description": "What the browser sends the hub to save, before a call changes anything or\nfor `bookmarks_export_snapshot`: every node, flat and in tree order, each\nwithout `children`.",
-      "type": "object",
-      "properties": {
-        "nodes": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/BookmarkNode"
-          }
-        },
-        "note": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "maxLength": 200
-        }
-      },
-      "required": [
-        "nodes"
-      ]
-    },
-    "SnapshotResult": {
-      "description": "A snapshot the hub saved; also the `bookmarks_export_snapshot` result.",
-      "type": "object",
-      "properties": {
-        "bookmarkCount": {
-          "type": "integer",
-          "format": "uint32",
-          "maximum": 4294967295,
-          "minimum": 0
-        },
-        "folderCount": {
-          "type": "integer",
-          "format": "uint32",
-          "maximum": 4294967295,
-          "minimum": 0
-        },
-        "snapshotId": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "snapshotId",
-        "folderCount",
-        "bookmarkCount"
-      ]
-    },
     "TargetIdentity": {
       "type": "object",
       "properties": {
@@ -1762,12 +1762,12 @@
           "const": "not_empty"
         },
         {
-          "description": "The hub could not save the snapshot taken before a change, so nothing\nchanged.",
+          "description": "The hub could not save the backup taken before a change, so nothing\nchanged.",
           "type": "string",
-          "const": "snapshot_failed"
+          "const": "backup_failed"
         },
         {
-          "description": "The bookmarks a change would remove changed while its snapshot was\nsaved, so nothing changed; read them again and retry.",
+          "description": "The bookmarks a change would remove changed while its backup was\nsaved, so nothing changed; read them again and retry.",
           "type": "string",
           "const": "conflict"
         },

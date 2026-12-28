@@ -69,7 +69,7 @@ describe('bookmarks_batch', () => {
     expect(await call('bookmarks_batch', { operations: daily })).toMatchObject({
       result: {
         complete: true,
-        snapshotId: 'snap_1',
+        backupId: 'bak_1',
         operations: [
           { status: 'applied', ref: '$daily', node: { id: '100', path: '/other/Daily' } },
           { status: 'applied', node: { id: '101', parentId: '100' } },
@@ -81,11 +81,11 @@ describe('bookmarks_batch', () => {
     expect(await titles('100')).toEqual(['Rust', 'Crates']);
   });
 
-  it('takes no snapshot for a batch of only creates', async () => {
+  it('takes no backup for a batch of only creates', async () => {
     const { call, saved } = setup();
     const result = await call('bookmarks_batch', { operations: daily.slice(0, 2) });
     expect(result).toMatchObject({ result: { complete: true } });
-    expect(result).not.toHaveProperty('result.snapshotId');
+    expect(result).not.toHaveProperty('result.backupId');
     expect(saved).toEqual([]);
   });
 
@@ -334,13 +334,13 @@ describe('bookmarks_batch', () => {
   });
 
   it('checks the size again when it runs without a confirmation', async () => {
-    const { call, writes, getTree, saveSnapshot } = setup();
+    const { call, writes, getTree, saveBackup } = setup();
     const big = await bigFolder(call);
     const tool = bundledTools(getTree, writes).get('bookmarks_batch')!;
     await expect(
       tool.run(
         { operations: [{ op: 'delete', id: big, recursive: true }] },
-        { saveSnapshot, recheck: async () => {} },
+        { saveBackup, recheck: async () => {} },
       ),
     ).rejects.toMatchObject({ code: 'conflict' });
     expect(writes.removeTree).not.toHaveBeenCalled();
@@ -352,7 +352,7 @@ describe('bookmarks_batch', () => {
     expect(await call('bookmarks_batch', { operations: daily })).toMatchObject({
       result: {
         complete: false,
-        snapshotId: 'snap_1',
+        backupId: 'bak_1',
         operations: [
           {
             index: 0,
@@ -385,15 +385,15 @@ describe('bookmarks_batch', () => {
     });
   });
 
-  it('changes nothing if the snapshot is not saved', async () => {
+  it('changes nothing if the backup is not saved', async () => {
     const { call, writes } = setup({ saveFails: true });
     expect(await call('bookmarks_batch', { operations: daily })).toMatchObject({
-      code: 'snapshot_failed',
+      code: 'backup_failed',
     });
     expect(writes.create).not.toHaveBeenCalled();
   });
 
-  it('deletes nothing if a deleted folder changed while the snapshot was saved', async () => {
+  it('deletes nothing if a deleted folder changed while the backup was saved', async () => {
     const { call, writes } = setup({
       onSave: ({ insert }) => insert('6', { id: '50', title: 'Late', url: 'https://late.test/' }),
     });
@@ -458,7 +458,7 @@ describe('bookmarks_batch', () => {
     expect(writes.create).not.toHaveBeenCalled();
   });
 
-  it('checks what earlier steps move into a deleted folder for changes during the snapshot', async () => {
+  it('checks what earlier steps move into a deleted folder for changes during the backup', async () => {
     const { call, writes } = setup({
       onSave: ({ insert }) => insert('6', { id: '50', title: 'Late', url: 'https://late.test/' }),
     });
@@ -474,7 +474,7 @@ describe('bookmarks_batch', () => {
     expect(writes.create).not.toHaveBeenCalled();
   });
 
-  it('changes nothing if the batch would run differently after the snapshot', async () => {
+  it('changes nothing if the batch would run differently after the backup', async () => {
     const { call, writes } = setup({
       onSave: ({ insert }) => insert('2', { id: '50', title: 'Late', url: 'https://late.test/' }),
     });
@@ -516,7 +516,7 @@ describe('bookmarks_batch', () => {
     expect(await titles('6')).toEqual(['Docs']);
   });
 
-  it('does not delete a bookmark edited after the snapshot, which it would lose', async () => {
+  it('does not delete a bookmark edited after the backup, which it would lose', async () => {
     const { call, writes } = setup();
     const update = vi.mocked(writes.update).getMockImplementation()!;
     // Sync changes the bookmark's URL while the batch runs; its ID stays.
@@ -550,7 +550,7 @@ describe('bookmarks_batch', () => {
     expect(writes.remove).not.toHaveBeenCalled();
   });
 
-  it('does not delete a bookmark moved elsewhere after the snapshot', async () => {
+  it('does not delete a bookmark moved elsewhere after the backup', async () => {
     const { call, writes } = setup();
     const move = vi.mocked(writes.move).getMockImplementation()!;
     // Sync moves the bookmark, say into a folder the user protects.
@@ -746,7 +746,7 @@ describe('bookmarks_batch', () => {
   ])('does not delete a bookmark sync edited before a step that %s', async (_, op) => {
     const { call, writes } = setup();
     const update = vi.mocked(writes.update).getMockImplementation()!;
-    // Sync changes the URL after the snapshot, before the step below.
+    // Sync changes the URL after the backup, before the step below.
     vi.mocked(writes.update).mockImplementationOnce(async (id, changes) => {
       const stored = await update(id, changes);
       await update('7', { url: 'https://synced.test/' });

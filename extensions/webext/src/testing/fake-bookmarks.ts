@@ -5,7 +5,7 @@ import { applyPolicy, type TreeNode } from '../bookmarks';
 import type { ToolCall } from '../connection';
 import type { BookmarkWrites } from '../mutations';
 import type { Prompts } from '../prompts';
-import type { Capability, RootOverride, SnapshotData } from '../protocol';
+import type { Capability, RootOverride, BackupData } from '../protocol';
 import { bundledTools, createDispatch } from '../tools';
 
 const chromiumTree = (): TreeNode => ({
@@ -147,14 +147,14 @@ export function setup({
     }
     return applyPolicy(await getTree(), { protectedFolders: protectedIds, rootOverrides });
   };
-  const saved: SnapshotData[] = [];
-  const saveSnapshot = async (data: SnapshotData) => {
+  const saved: BackupData[] = [];
+  const saveBackup = async (data: BackupData) => {
     if (saveFails) {
-      throw new Error('snapshot not saved: disk full');
+      throw new Error('backup not saved: disk full');
     }
     saved.push(data);
     onSave(browser);
-    return { snapshotId: `snap_${saved.length}`, folderCount: 0, bookmarkCount: 0 };
+    return { backupId: `bak_${saved.length}`, folderCount: 0, bookmarkCount: 0 };
   };
   // Checks each capability with `access`, stopping at the first refusal.
   const requireAccess = vi.fn(async (capabilities: readonly Capability[], approved?: boolean) => {
@@ -173,7 +173,7 @@ export function setup({
     dispatch(
       { type: 'call', callId: 7, tool, caller: 'agent', callerId: 'tok_agent', args } as ToolCall,
       ({ requestId }) => pending.push(requestId),
-      saveSnapshot,
+      saveBackup,
     );
   /** Titles of the children of `id`, in order. */
   const titles = async (id: string) => {
@@ -181,5 +181,5 @@ export function setup({
       node.id === id ? node : node.children?.map(find).find(Boolean);
     return find((await getTree())[0]!)!.children!.map((child) => child.title);
   };
-  return { call, writes, saved, requireAccess, getTree, titles, pending, saveSnapshot };
+  return { call, writes, saved, requireAccess, getTree, titles, pending, saveBackup };
 }

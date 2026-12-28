@@ -1,8 +1,8 @@
 use serde::Deserialize;
 use serde_json::Value;
 use surftap_protocol::{
-    BatchArgs, BatchOp, BatchResult, BookmarkKind, BookmarkNode, Capabilities, ExtensionMessage,
-    HubMessage, MutationResult, RootRole, SnapshotData, TargetIdentity, UnlockDuration,
+    BackupData, BatchArgs, BatchOp, BatchResult, BookmarkKind, BookmarkNode, Capabilities,
+    ExtensionMessage, HubMessage, MutationResult, RootRole, TargetIdentity, UnlockDuration,
     normalize_target_key,
 };
 
@@ -123,8 +123,8 @@ fn tool_call_messages_round_trip() {
         "callError",
         "callPending",
         "status",
-        "snapshotPart",
-        "snapshotPartLast",
+        "backupPart",
+        "backupPartLast",
         "mutationResult",
         "notEmpty",
         "batchResult",
@@ -133,7 +133,7 @@ fn tool_call_messages_round_trip() {
         assert_eq!(serde_json::to_value(&message).unwrap(), raw[key], "{key}");
     }
 
-    for key in ["snapshotSaved", "snapshotFailed"] {
+    for key in ["backupSaved", "backupFailed"] {
         let message: HubMessage = serde_json::from_value(raw[key].clone()).unwrap();
         assert_eq!(serde_json::to_value(&message).unwrap(), raw[key], "{key}");
     }
@@ -153,12 +153,12 @@ fn tool_call_messages_round_trip() {
     assert!(!done.complete);
     assert_eq!(&serde_json::to_value(&done).unwrap(), outcome);
 
-    let data: SnapshotData = serde_json::from_value(raw["snapshotData"].clone()).unwrap();
-    assert_eq!(serde_json::to_value(&data).unwrap(), raw["snapshotData"]);
-    let joined = [&raw["snapshotPart"], &raw["snapshotPartLast"]]
+    let data: BackupData = serde_json::from_value(raw["backupData"].clone()).unwrap();
+    assert_eq!(serde_json::to_value(&data).unwrap(), raw["backupData"]);
+    let joined = [&raw["backupPart"], &raw["backupPartLast"]]
         .map(|part| part["data"].as_str().unwrap())
         .concat();
-    assert_eq!(serde_json::from_str::<SnapshotData>(&joined).unwrap(), data);
+    assert_eq!(serde_json::from_str::<BackupData>(&joined).unwrap(), data);
 
     let result = &raw["callResult"]["result"];
     let capabilities: Capabilities = serde_json::from_value(result.clone()).unwrap();

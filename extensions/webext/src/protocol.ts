@@ -5,7 +5,7 @@ import type { UnlockDuration } from './generated/protocol';
 export type * from './generated/protocol';
 export * as validate from './generated/validators.js';
 
-export const PROTOCOL_VERSION = 2;
+export const PROTOCOL_VERSION = 3;
 
 export const UNLOCK_DURATIONS = [
   '1m',

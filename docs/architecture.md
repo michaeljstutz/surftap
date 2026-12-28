@@ -10,7 +10,7 @@ agent ──MCP over HTTP (/mcp, token)──┐
 CLI ──admin API (admin.sock, key)────┤
                                      ├── hub ──WebSocket (/ws, Ed25519)── extension ── browser bookmarks
 admin web UI (/admin, session) ──────┘    │
-                                          └── data dir: keys, pairings, tokens, snapshots, activity
+                                          └── data dir: keys, pairings, tokens, backups, activity
 ```
 
 ## A tool call
@@ -25,7 +25,7 @@ admin web UI (/admin, session) ──────┘    │
    unlock window, and Pause all. If the call needs approval, it shows a
    notification and a card in the popup and waits for the user.
 4. A change other than a create (or a batch of only creates) asks the hub
-   to save a snapshot first, then reads its targets again and checks the
+   to save a backup first, then reads its targets again and checks the
    gate once more before calling the browser's bookmarks API.
 5. The result goes back to the hub, which records the call in the activity
    history, checks the result against its type, and returns it to the
@@ -52,8 +52,8 @@ CLI. The server is a single axum app on one port:
 
 Every route but `/healthz` passes the `Host` check in `filter.rs`. Other
 modules: `approvals.rs` (calls waiting for the user), `activity.rs` (the
-call record), `snapshots.rs`, `diff.rs`, `restore.rs`, and `netscape.rs`
-(snapshot storage, comparison, restore plans, and HTML export), `store.rs`
+call record), `backups.rs`, `diff.rs`, `restore.rs`, and `netscape.rs`
+(backup storage, comparison, restore plans, and HTML export), `store.rs`
 (the data dir and its permission checks), `pairing.rs`, and `bridge.rs`
 (`surftap mcp`).
 

@@ -1,5 +1,5 @@
 // Tools that change bookmarks. Each checks its target against a fresh read
-// of the tree, saves a snapshot on the hub before any update, move, or
+// of the tree, saves a backup on the hub before any update, move, or
 // delete (refusing to change anything if that fails), and checks access
 // again right before calling the browser. Results come from that read and
 // the browser's answer; a change that succeeded but cannot be described says
@@ -168,21 +168,18 @@ export function checkUnchanged(before: Bookmarks, now: Bookmarks, ids: string[])
       // name it as it reads now, or by ID once it is gone from view.
       throw new ToolError(
         'conflict',
-        `${is ? is.path : `ID ${id}`} changed while the snapshot was saved; nothing was deleted, so read it again and retry`,
+        `${is ? is.path : `ID ${id}`} changed while the backup was saved; nothing was deleted, so read it again and retry`,
       );
     }
   }
 }
 
-export async function snapshot(
-  bookmarks: Bookmarks,
-  { saveSnapshot }: ToolContext,
-): Promise<string> {
+export async function backup(bookmarks: Bookmarks, { saveBackup }: ToolContext): Promise<string> {
   try {
-    return (await saveSnapshot({ nodes: bookmarks.flat() })).snapshotId;
+    return (await saveBackup({ nodes: bookmarks.flat() })).backupId;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    throw new ToolError('snapshot_failed', `${message}; nothing was changed`);
+    throw new ToolError('backup_failed', `${message}; nothing was changed`);
   }
 }
 
@@ -196,7 +193,7 @@ export function mutationTools(
   const result = async (
     before: Bookmarks,
     returned: TreeNode,
-    snapshotId?: string,
+    backupId?: string,
   ): Promise<MutationResult> => {
     let node: BookmarkNode;
     try {
@@ -206,14 +203,14 @@ export function mutationTools(
         node = (await read()).changed(returned);
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
-        const saved = snapshotId == null ? '' : ` (snapshot ${snapshotId})`;
+        const saved = backupId == null ? '' : ` (backup ${backupId})`;
         throw new ToolError(
           'internal',
           `the change to ${returned.id} was made${saved}, but reading it back failed: ${reason}`,
         );
       }
     }
-    return snapshotId == null ? { node } : { node, snapshotId };
+    return backupId == null ? { node } : { node, backupId };
   };
   return [
     [
@@ -245,8 +242,8 @@ export function mutationTools(
           const { id, title, url } = parse(validate.UpdateArgs, args);
           const bookmarks = await read();
           checkUpdate(bookmarks, { id, title, url });
-          const snapshotId = await snapshot(bookmarks, context);
-          // The user may have protected it while the snapshot uploaded.
+          const backupId = await backup(bookmarks, context);
+          // The user may have protected it while the backup uploaded.
           const now = await read();
           checkUpdate(now, { id, title, url });
           await context.recheck();
@@ -254,7 +251,7 @@ export function mutationTools(
             ...(title != null && { title }),
             ...(url != null && { url }),
           });
-          return result(now, updated, snapshotId);
+          return result(now, updated, backupId);
         },
       },
     ],
@@ -267,8 +264,8 @@ export function mutationTools(
           const { id, parentId, index } = parse(validate.MoveArgs, args);
           const bookmarks = await read();
           checkMove(bookmarks, { id, parentId, index });
-          const snapshotId = await snapshot(bookmarks, context);
-          // The user may have protected either folder while the snapshot
+          const backupId = await backup(bookmarks, context);
+          // The user may have protected either folder while the backup
           // uploaded.
           const now = await read();
           const { browserIndex } = checkMove(now, { id, parentId, index });
@@ -277,7 +274,7 @@ export function mutationTools(
             ...(parentId != null && { parentId }),
             ...(browserIndex != null && { index: browserIndex }),
           });
-          return result(now, moved, snapshotId);
+          return result(now, moved, backupId);
         },
       },
     ],
@@ -290,8 +287,8 @@ export function mutationTools(
           const { id, recursive } = parse(validate.DeleteArgs, args);
           const bookmarks = await read();
           const node = checkDelete(bookmarks, { id, recursive });
-          const snapshotId = await snapshot(bookmarks, context);
-          // A change made while the snapshot uploaded is not in it, so
+          const backupId = await backup(bookmarks, context);
+          // A change made while the backup uploaded is not in it, so
           // deleting it could not be undone.
           const now = await read();
           // Protection may have changed too, and a protected folder moved in
@@ -300,7 +297,7 @@ export function mutationTools(
           checkUnchanged(bookmarks, now, bookmarks.ids(id));
           await context.recheck();
           await (node.childCount ? writes.removeTree(id) : writes.remove(id));
-          return { node, snapshotId };
+          return { node, backupId };
         },
       },
     ],

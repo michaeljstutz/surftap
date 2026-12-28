@@ -232,7 +232,7 @@ export class Bookmarks {
     return { nodes: start.map((entry) => this.toNode(entry, shape)) };
   }
 
-  /** Every node in tree order, each without `children`, for a snapshot;
+  /** Every node in tree order, each without `children`, for a backup;
    * a protected folder is its stand-in, marked `protected`. */
   flat(): BookmarkNode[] {
     return this.ordered.map((entry) => {

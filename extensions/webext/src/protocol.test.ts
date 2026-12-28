@@ -74,8 +74,8 @@ describe('tool-calls fixture', () => {
       'callError',
       'callPending',
       'status',
-      'snapshotPart',
-      'snapshotPartLast',
+      'backupPart',
+      'backupPartLast',
       'mutationResult',
       'notEmpty',
       'batchResult',
@@ -85,14 +85,14 @@ describe('tool-calls fixture', () => {
         JSON.stringify(validate.ExtensionMessage.errors),
       ).toBe(true);
     }
-    for (const key of ['snapshotSaved', 'snapshotFailed']) {
+    for (const key of ['backupSaved', 'backupFailed']) {
       expect(validate.HubMessage(fixture[key]), JSON.stringify(validate.HubMessage.errors)).toBe(
         true,
       );
     }
     expect(
-      validate.SnapshotData(fixture.snapshotData),
-      JSON.stringify(validate.SnapshotData.errors),
+      validate.BackupData(fixture.backupData),
+      JSON.stringify(validate.BackupData.errors),
     ).toBe(true);
     const { result: changed } = fixture.mutationResult as { result: unknown };
     expect(validate.MutationResult(changed), JSON.stringify(validate.MutationResult.errors)).toBe(
@@ -103,8 +103,8 @@ describe('tool-calls fixture', () => {
     );
     const { result: batch } = fixture.batchResult as { result: unknown };
     expect(validate.BatchResult(batch), JSON.stringify(validate.BatchResult.errors)).toBe(true);
-    const parts = [fixture.snapshotPart, fixture.snapshotPartLast] as { data: string }[];
-    expect(JSON.parse(parts.map((part) => part.data).join(''))).toEqual(fixture.snapshotData);
+    const parts = [fixture.backupPart, fixture.backupPartLast] as { data: string }[];
+    expect(JSON.parse(parts.map((part) => part.data).join(''))).toEqual(fixture.backupData);
     const { result } = fixture.callResult as { result: unknown };
     expect(validate.Capabilities(result), JSON.stringify(validate.Capabilities.errors)).toBe(true);
   });
@@ -114,7 +114,7 @@ describe('hub messages', () => {
   it('accepts a valid hello_ack', () => {
     const message = {
       type: 'hello_ack',
-      protocolVersion: 2,
+      protocolVersion: 3,
       hubId: 'hub_x',
       hubVersion: '0.0.0',
       hubNonce: 'AA',
