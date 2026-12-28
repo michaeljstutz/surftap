@@ -266,3 +266,73 @@ fn a_second_hub_cannot_share_a_data_dir() {
         "{stderr}"
     );
 }
+
+/// Tool errors can name bookmarks, so the default log leaves their text out.
+#[cfg(unix)]
+#[tokio::test]
+async fn default_logs_leave_out_tool_error_text() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::{Child, Stdio};
+
+    struct Killed(Child);
+    impl Drop for Killed {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let root = tempfile::tempdir().expect("temp root");
+    let data_dir = root.path().join("data");
+    let mut hub = Killed(
+        Command::new(BIN)
+            .args(["serve", "--bind", "127.0.0.1:0"])
+            .env("SURFTAP_DATA_DIR", &data_dir)
+            .env("NO_COLOR", "1")
+            .env_remove("RUST_LOG")
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn"),
+    );
+    let mut stderr = BufReader::new(hub.0.stderr.take().expect("stderr"));
+    let mut log = String::new();
+    while !log.contains("surftap hub listening") {
+        assert_ne!(stderr.read_line(&mut log).expect("read stderr"), 0, "{log}");
+    }
+    let addr = log
+        .split_once("local_addr=")
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .expect("the log names the address");
+
+    let created = Command::new(BIN)
+        .args(["tokens", "create", "agent"])
+        .env("SURFTAP_DATA_DIR", &data_dir)
+        .output()
+        .expect("spawn tokens create");
+    let created = String::from_utf8(created.stdout).unwrap();
+    let token = created
+        .split_whitespace()
+        .find(|word| word.starts_with("stp_"))
+        .expect("a token");
+
+    let answer = reqwest::Client::new()
+        .post(format!("http://{addr}/mcp"))
+        .header("accept", "application/json, text/event-stream")
+        .bearer_auth(token)
+        .json(&serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "bookmarks_get_tree", "arguments": {"target": "private-title"}}
+        }))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(answer.contains("private-title"), "{answer}");
+
+    hub.0.kill().expect("kill");
+    stderr.read_to_string(&mut log).expect("read stderr");
+    assert!(log.contains("bookmarks_get_tree"), "{log}");
+    assert!(!log.contains("private-title"), "{log}");
+}
