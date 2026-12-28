@@ -144,6 +144,16 @@ fn rejects_malformed_or_duplicate_tokens() {
     }
 }
 
+#[test]
+fn tokens_saved_without_access_keep_full_access() {
+    let dir = private_tempdir();
+    let hash = "A".repeat(43);
+    let tokens = format!(r#"{{"tokens":[{{"name":"a","hash":"{hash}","createdAt":0}}]}}"#);
+    write_private(&dir.path().join("tokens.json"), tokens.as_bytes());
+    let hub = load(dir.path()).unwrap();
+    assert_eq!(hub.tokens()[0].access.to_string(), "read,write,delete");
+}
+
 #[cfg(unix)]
 mod permissions {
     use std::fs;

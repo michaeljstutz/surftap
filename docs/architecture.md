@@ -16,8 +16,8 @@ admin web UI (/admin, session) ──────┘    │
 ## A tool call
 
 1. An agent calls a browser tool on `/mcp` with its token. The hub checks
-   the token, finds the browser by `instanceId`, and sends the call over
-   that browser's WebSocket.
+   the token and its access, finds the browser by `instanceId`, and sends
+   the call over that browser's WebSocket.
 2. The extension's background worker checks the arguments against the
    protocol schema and dispatches only into its fixed table of bundled
    handlers.

@@ -111,7 +111,7 @@ fn call(id: u64, method: &str) -> String {
 }
 
 async fn create_token(hub: &common::TestHub) -> String {
-    let response = admin_request(hub, Method::POST, "/tokens/stdio-agent", &[]).await;
+    let response = admin_request(hub, Method::POST, "/tokens/stdio-agent?access=read", &[]).await;
     assert_eq!(response.status(), 201);
     response.json::<CreatedToken>().await.unwrap().token
 }

@@ -63,6 +63,9 @@ The popup shows the connection state, with the reason under it.
   hub.
 - **`the SurfTap hub refused the token; check SURFTAP_TOKEN or --token-file`**
   from `surftap mcp`: as for HTTP 401.
+- **`token_access`**: the agent's token may not make this kind of change.
+  Allow it with `surftap tokens access <name> read,write` (add `delete` for
+  deletes) or on the admin UI's Tokens page.
 - **`approval_pending`**: the call is waiting for you to approve it in the
   SurfTap popup, or is still running after approval. The agent can call
   `surftap_await_approval` with the `requestId` to keep waiting. See

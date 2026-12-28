@@ -5,9 +5,19 @@ token, created on the hub's host (or in the [admin UI](./admin.md)):
 
 ```bash
 surftap tokens create claude-code   # prints an stp_ token once
-surftap tokens                      # lists tokens and when each was last used
+surftap tokens                      # lists tokens, their access, and last use
+surftap tokens access claude-code read,write
 surftap tokens revoke claude-code
 ```
+
+A new token can only read. Allow more with `--access` when creating it, or
+later with `surftap tokens access`: `write` covers creating, changing, and
+moving bookmarks, and `delete` covers deleting them. `read` is always
+included. A token's access only narrows what the agent can ask for: each
+browser's own [settings and approvals](./approvals.md) still apply. A change
+takes effect on the next call; a request already waiting in a browser still
+runs if you approve it. Tokens created before the hub had this setting keep
+full access until you change them.
 
 Then point the agent at the hub with the token as a bearer credential, for
 example in Claude Code:
@@ -67,7 +77,7 @@ always asks, even in an unlock window, and its card shows the counts and needs a
 to confirm them. Changes address bookmarks and folders by ID,
 never by path, and cannot touch the top-level folders or managed bookmarks.
 
-Each browser gates its bookmark tools itself; listing targets, checking
+Beyond the token's access, each browser gates its bookmark tools itself; listing targets, checking
 capabilities, and collecting an existing request's result with
 `surftap_await_approval` need no new approval. See [Approvals and browser
 settings](./approvals.md). Updates, moves, deletes, and batches (other

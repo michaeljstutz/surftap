@@ -59,7 +59,7 @@ enum Command {
         #[command(subcommand)]
         action: Option<TargetsAction>,
     },
-    /// Create, list, or revoke the named tokens MCP clients use.
+    /// Create, list, change, or revoke the named tokens MCP clients use.
     Tokens {
         #[command(flatten)]
         admin: AdminArgs,
@@ -138,7 +138,18 @@ enum TokensAction {
     /// List tokens (the default).
     List,
     /// Create a token and print it once.
-    Create { name: String },
+    Create {
+        name: String,
+        /// What the token may do: `read`, `write`, and `delete`, separated by
+        /// commas. Read is always included.
+        #[arg(long, default_value = "read")]
+        access: surftap::TokenAccess,
+    },
+    /// Change what a token may do, for example `read,write`.
+    Access {
+        name: String,
+        access: surftap::TokenAccess,
+    },
     /// Revoke a token; clients using it are refused from then on.
     Revoke { name: String },
 }
@@ -280,8 +291,11 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             let mut out = std::io::stdout();
             match action.unwrap_or(TokensAction::List) {
                 TokensAction::List => client::list_tokens(&client, &mut out).await?,
-                TokensAction::Create { name } => {
-                    client::create_token(&client, &name, &mut out).await?;
+                TokensAction::Create { name, access } => {
+                    client::create_token(&client, &name, &access, &mut out).await?;
+                }
+                TokensAction::Access { name, access } => {
+                    client::set_token_access(&client, &name, &access, &mut out).await?;
                 }
                 TokensAction::Revoke { name } => {
                     client::revoke_token(&client, &name, &mut out).await?;

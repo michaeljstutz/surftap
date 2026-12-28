@@ -49,7 +49,7 @@ of tool errors, which can name bookmarks and folders; `RUST_LOG=info` or
 | `admin.key` | The key CLI commands present to the admin API. |
 | `admin.sock` | The Unix socket the hub serves the admin API on while it runs, readable and writable only by its user. |
 | `state.json` | Paired browsers: their public keys, names, and aliases. |
-| `tokens.json` | MCP token names and SHA-256 hashes. |
+| `tokens.json` | MCP token names, SHA-256 hashes, and access. |
 | `activity.jsonl` | The [activity history](./admin.md#activity-history). |
 | `backups/` | Bookmark [backups](./backups.md), one folder per browser. |
 | `hub.lock` | Held while a hub serves from this dir, so only one can. |

@@ -6,10 +6,16 @@ use common::{
 };
 use reqwest::Method;
 use serde_json::{Value, json};
-use surftap::{ActivityEntry, CreatedToken, Hub, HubConfig, TokenSummary};
+use surftap::{ActivityEntry, CreatedToken, Hub, HubConfig, TokenAccess, TokenSummary};
 
 async fn create_token(hub: &common::TestHub, name: &str) -> String {
-    let response = admin_request(hub, Method::POST, &format!("/tokens/{name}"), &[]).await;
+    let response = admin_request(
+        hub,
+        Method::POST,
+        &format!("/tokens/{name}?access=write,delete"),
+        &[],
+    )
+    .await;
     assert_eq!(response.status(), 201);
     response.json::<CreatedToken>().await.unwrap().token
 }
@@ -52,9 +58,9 @@ async fn tokens_are_created_listed_and_revoked() {
     assert!(token.starts_with("stp_"));
     assert_eq!(token.len(), 4 + 43, "256 bits in base64url");
 
-    let duplicate = admin_request(&hub, Method::POST, "/tokens/claude-code", &[]).await;
+    let duplicate = admin_request(&hub, Method::POST, "/tokens/claude-code?access=read", &[]).await;
     assert_eq!(duplicate.status(), 409);
-    let invalid = admin_request(&hub, Method::POST, "/tokens/-bad", &[]).await;
+    let invalid = admin_request(&hub, Method::POST, "/tokens/-bad?access=read", &[]).await;
     assert_eq!(invalid.status(), 400);
 
     let listed: Vec<TokenSummary> = admin_request(&hub, Method::GET, "/tokens", &[])
@@ -246,14 +252,18 @@ async fn cli_manages_tokens() {
     let hub = spawn_hub(&[]).await;
     let client = admin_client(&hub);
     let mut out = Vec::new();
-    surftap::client::create_token(&client, "codex", &mut out)
+    let access: TokenAccess = "read".parse().unwrap();
+    surftap::client::create_token(&client, "codex", &access, &mut out)
         .await
         .unwrap();
     let printed = String::from_utf8(std::mem::take(&mut out)).unwrap();
-    assert!(printed.contains("Created MCP token codex"), "{printed}");
+    assert!(
+        printed.contains("Created MCP token codex with access read."),
+        "{printed}"
+    );
     assert!(printed.contains("stp_"), "{printed}");
 
-    let duplicate = surftap::client::create_token(&client, "codex", &mut out).await;
+    let duplicate = surftap::client::create_token(&client, "codex", &access, &mut out).await;
     assert!(
         duplicate
             .unwrap_err()
@@ -261,7 +271,7 @@ async fn cli_manages_tokens() {
             .contains("already exists")
     );
     assert!(
-        surftap::client::create_token(&client, "bad name", &mut out)
+        surftap::client::create_token(&client, "bad name", &access, &mut out)
             .await
             .is_err()
     );
@@ -270,8 +280,32 @@ async fn cli_manages_tokens() {
         .await
         .unwrap();
     let listed = String::from_utf8(std::mem::take(&mut out)).unwrap();
-    assert!(listed.starts_with("codex  created "), "{listed}");
+    assert!(listed.starts_with("codex  read  created "), "{listed}");
     assert!(listed.contains("never used"), "{listed}");
+
+    let wider: TokenAccess = "write".parse().unwrap();
+    surftap::client::set_token_access(&client, "codex", &wider, &mut out)
+        .await
+        .unwrap();
+    surftap::client::list_tokens(&client, &mut out)
+        .await
+        .unwrap();
+    let changed = String::from_utf8(std::mem::take(&mut out)).unwrap();
+    assert!(
+        changed
+            .starts_with("MCP token codex now has access read,write.\ncodex  read,write  created "),
+        "{changed}"
+    );
+    for missing in ["other", "bad name"] {
+        let result = surftap::client::set_token_access(&client, missing, &wider, &mut out).await;
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("no MCP token named"),
+            "{missing}"
+        );
+    }
 
     surftap::client::revoke_token(&client, "codex", &mut out)
         .await
@@ -368,6 +402,128 @@ async fn a_token_revoked_before_the_body_arrives_cannot_call_tools() {
     stream.read_to_string(&mut response).await.unwrap();
     assert!(response.contains("MCP token revoked"), "{response}");
     assert!(!response.contains("structuredContent"), "{response}");
+}
+
+/// The error code of `tool` called as `token` on the paired browser, which
+/// is offline: `target_offline` once the token's access allows the call.
+async fn code_offline(hub: &common::TestHub, token: &str, tool: &str, arguments: &Value) -> String {
+    let mut arguments = arguments.clone();
+    arguments["target"] = json!(extension_instance_id());
+    let body = tool_call(hub, token, tool, arguments).await;
+    body["error"]["data"]["code"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{body}"))
+        .to_owned()
+}
+
+#[tokio::test]
+async fn tokens_can_only_call_tools_their_access_allows() {
+    let hub = spawn_hub(&[]).await;
+    let create = json!({"op": "create", "parentId": "1", "title": "x"});
+    let delete = json!({"op": "delete", "id": "5"});
+    let calls = [
+        ("surftap_get_capabilities", json!({}), ""),
+        ("bookmarks_get_tree", json!({}), "read"),
+        ("bookmarks_get_children", json!({"folderId": "1"}), "read"),
+        ("bookmarks_get", json!({"ids": ["1"]}), "read"),
+        ("bookmarks_search", json!({"query": "x"}), "read"),
+        ("bookmarks_backup", json!({}), "read"),
+        (
+            "bookmarks_create",
+            json!({"parentId": "1", "title": "x"}),
+            "write",
+        ),
+        (
+            "bookmarks_update",
+            json!({"id": "5", "title": "x"}),
+            "write",
+        ),
+        (
+            "bookmarks_move",
+            json!({"id": "5", "parentId": "1"}),
+            "write",
+        ),
+        ("bookmarks_delete", json!({"id": "5"}), "delete"),
+        ("bookmarks_batch", json!({"operations": [create]}), "write"),
+        ("bookmarks_batch", json!({"operations": [delete]}), "delete"),
+        (
+            "bookmarks_batch",
+            json!({"operations": [create, delete]}),
+            "write,delete",
+        ),
+        (
+            "bookmarks_batch",
+            json!({"operations": [create, delete], "dryRun": true}),
+            "read",
+        ),
+    ];
+    for granted in ["read", "read,write", "read,delete", "read,write,delete"] {
+        let name = granted.replace(',', "-");
+        let created = admin_request(
+            &hub,
+            Method::POST,
+            &format!("/tokens/{name}?access={granted}"),
+            &[],
+        )
+        .await;
+        let token = created.json::<CreatedToken>().await.unwrap().token;
+        for (tool, arguments, needs) in &calls {
+            let allowed = needs
+                .split(',')
+                .all(|need| need.is_empty() || granted.split(',').any(|g| g == need));
+            let expected = if allowed {
+                "target_offline"
+            } else {
+                "token_access"
+            };
+            assert_eq!(
+                code_offline(&hub, &token, tool, arguments).await,
+                expected,
+                "{tool} {arguments} with {granted}"
+            );
+        }
+        let listed = tool_call(&hub, &token, "surftap_list_targets", json!({})).await;
+        assert_eq!(
+            listed["result"]["structuredContent"]["tokenAccess"],
+            json!(granted.split(',').collect::<Vec<_>>()),
+            "{listed}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn token_access_changes_apply_to_the_next_call_and_survive_a_restart() {
+    let hub = spawn_hub(&[]).await;
+    let token = create_token(&hub, "agent").await;
+    let delete = json!({"id": "5"});
+    assert_eq!(
+        code_offline(&hub, &token, "bookmarks_delete", &delete).await,
+        "target_offline"
+    );
+
+    let changed = admin_request(&hub, Method::PUT, "/tokens/agent?access=write", &[]).await;
+    assert_eq!(changed.status(), 204);
+    assert_eq!(
+        code_offline(&hub, &token, "bookmarks_delete", &delete).await,
+        "token_access"
+    );
+    let reloaded = Hub::load(HubConfig {
+        data_dir: hub.data_dir.path().to_owned(),
+        allowed_hosts: vec![],
+        public_url: "ws://127.0.0.1:8277/ws".to_owned(),
+    })
+    .unwrap();
+    assert_eq!(reloaded.tokens()[0].access.to_string(), "read,write");
+
+    for (method, path, status) in [
+        (Method::PUT, "/tokens/other?access=read", 404),
+        (Method::PUT, "/tokens/agent?access=admin", 400),
+        (Method::POST, "/tokens/new?access=admin", 400),
+        (Method::POST, "/tokens/new", 400),
+    ] {
+        let response = admin_request(&hub, method, path, &[]).await;
+        assert_eq!(response.status(), status, "{path}");
+    }
 }
 
 fn capabilities_call(target: &str) -> Value {

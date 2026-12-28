@@ -8,6 +8,8 @@ use ed25519_dalek::{SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use surftap_protocol::{hub_id, instance_id};
 
+use crate::tokens::TokenAccess;
+
 const HUB_KEY_FILE: &str = "hub.key";
 const ADMIN_KEY_FILE: &str = "admin.key";
 const STATE_FILE: &str = "state.json";
@@ -329,6 +331,7 @@ pub struct StoredToken {
     pub created_at: u64,
     /// Unix seconds.
     pub last_used_at: Option<u64>,
+    pub access: TokenAccess,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -346,6 +349,8 @@ struct TokenRecord {
     created_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_used_at: Option<u64>,
+    #[serde(default = "TokenAccess::full")]
+    access: TokenAccess,
 }
 
 /// Reads MCP tokens from `tokens.json`; a missing file means none exist.
@@ -385,6 +390,7 @@ pub fn load_tokens(data_dir: &Path) -> io::Result<Vec<StoredToken>> {
                 hash,
                 created_at: record.created_at,
                 last_used_at: record.last_used_at,
+                access: record.access,
             })
         })
         .collect()
@@ -399,6 +405,7 @@ pub fn save_tokens(data_dir: &Path, tokens: &[StoredToken]) -> io::Result<()> {
             hash: BASE64URL_NOPAD.encode(&t.hash),
             created_at: t.created_at,
             last_used_at: t.last_used_at,
+            access: t.access.clone(),
         })
         .collect();
     records.sort_by(|a, b| a.name.cmp(&b.name));

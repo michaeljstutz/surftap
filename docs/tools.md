@@ -14,13 +14,13 @@ browser, which answers even while paused; the other two run on the hub.
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `surftap_list_targets` | `query` (optional): words matched against slugs, display names, aliases, machines, browsers, and profiles | Paired browsers, online state, and, for online ones, access settings; with `query`, ranked candidates and which field matched. It never picks one. |
+| `surftap_list_targets` | `query` (optional): words matched against slugs, display names, aliases, machines, browsers, and profiles | The token's own access as `tokenAccess`, and paired browsers with their online state and, for online ones, access settings; with `query`, ranked candidates and which field matched. It never picks one. |
 | `surftap_get_capabilities` | `target` | The browser's modules, its top-level folders and their paths (such as `/bar` and `/other`), warnings for duplicate, unknown, or overridden folders, and its access settings. Never bookmark contents. |
 | `surftap_await_approval` | `requestId` from an `approval_pending` error | The original call's result under `result`, with the `tool` and browser it came from, after waiting up to 45 seconds more. Only the token that made the call can collect it. |
 
 ## Read tools
 
-These need the browser's `read` access.
+These need `read` access in the browser, which every token has.
 
 | Tool | Arguments | Returns |
 |---|---|---|
@@ -37,7 +37,8 @@ folder's path, such as `/bar/Dev`. Escape `/` in a title as `\/` and `\` as
 ## Change tools
 
 `bookmarks_create`, `bookmarks_update`, and `bookmarks_move` need `write`
-access; `bookmarks_delete` needs `delete`. All address items by ID. They
+access; `bookmarks_delete` needs `delete`. Both the browser and the agent's
+[token](./agents.md) must allow it. All address items by ID. They
 cannot change, move, or delete a top-level folder itself (though one can be
 the `parentId` of a create or move unless it is read-only), touch items in
 read-only folders such as managed bookmarks, or use URLs other than `http`
