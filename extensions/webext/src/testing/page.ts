@@ -18,7 +18,7 @@ export interface PageOptions {
 }
 
 export async function loadPage(
-  page: 'options' | 'popup',
+  page: 'options' | 'pair' | 'popup',
   { tree = [], reply = true, confirms = true }: PageOptions = {},
 ) {
   const html = readFileSync(
@@ -51,6 +51,7 @@ export async function loadPage(
       return reply;
     }),
     openOptionsPage: vi.fn(async () => {}),
+    getPlatformInfo: vi.fn(async () => ({ os: 'mac', arch: 'arm64' })),
   });
   const confirm = vi.fn(() => confirms);
   vi.stubGlobal('browser', fakeBrowser);

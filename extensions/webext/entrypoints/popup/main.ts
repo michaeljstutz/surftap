@@ -13,8 +13,6 @@ import {
   describeConnection,
   getHub,
   getSession,
-  insecureHubUrl,
-  validName,
   type PopupMessage,
   type RunningCall,
 } from '../../src/state';
@@ -32,17 +30,10 @@ function $<T extends HTMLElement>(id: string): T {
 }
 
 const views = {
-  pair: $<HTMLFormElement>('pair-view'),
-  confirm: $('confirm-view'),
-  connecting: $('connecting-view'),
+  pair: $('pair-view'),
   paired: $('paired-view'),
 };
 const statusEl = $('status');
-const pairingStringEl = $<HTMLTextAreaElement>('pairing-string');
-const machineEl = $<HTMLInputElement>('machine');
-const profileEl = $<HTMLInputElement>('profile');
-const aliasEl = $<HTMLInputElement>('alias');
-const pairErrorEl = $('pair-error');
 const retryEl = $<HTMLButtonElement>('retry-btn');
 
 function send(message: PopupMessage): Promise<unknown> {
@@ -53,11 +44,6 @@ function show(view: keyof typeof views): void {
   for (const [name, el] of Object.entries(views)) {
     el.hidden = name !== view;
   }
-}
-
-function showPairError(message: string | undefined): void {
-  pairErrorEl.textContent = message ?? '';
-  pairErrorEl.hidden = !message;
 }
 
 function describeAccess(state: AccessState, now: number): string {
@@ -220,11 +206,13 @@ function renderPrompt(prompt: PromptInfo): { card: HTMLElement; detail: HTMLElem
     });
     const yes = element('button', `Yes, apply all ${prompt.large.operations.toLocaleString()}`);
     yes.type = 'button';
+    yes.className = 'danger';
     yes.addEventListener('click', () => decide({ type: 'approve', ...chosen, confirmed: true }));
     confirmRow.append(back, yes);
   }
 
   const once = element('button', 'Approve once');
+  once.className = 'primary';
   once.type = 'button';
   once.addEventListener('click', () => approve({}));
 
@@ -300,6 +288,7 @@ async function render(): Promise<void> {
     renderPrompts(session.prompts ?? []);
     const [label, detail] = describeConnection(session.connection);
     statusEl.textContent = label;
+    statusEl.dataset.state = session.connection?.state ?? '';
     $('target').textContent = hub.targetKey;
     $('hub-url').textContent = hub.wsUrl;
     $('connection-detail').textContent = detail;
@@ -308,52 +297,17 @@ async function render(): Promise<void> {
     return;
   }
   statusEl.textContent = 'Not paired';
-  switch (session.pairing?.state) {
-    case 'connecting':
-      show('connecting');
-      return;
-    case 'confirm':
-      $('code').textContent = session.pairing.code;
-      show('confirm');
-      return;
-    case 'failed':
-      showPairError(session.pairing.error);
-      break;
-  }
+  statusEl.dataset.state = '';
   show('pair');
 }
 
-pairingStringEl.addEventListener('input', () => {
-  $('insecure').hidden = !insecureHubUrl(pairingStringEl.value);
+// Pairing gets its own tab: the popup closes, losing what was typed, as soon
+// as the user leaves it to copy the pairing string.
+$('pair-btn').addEventListener('click', () => {
+  void browser.tabs.create({ url: browser.runtime.getURL('/pair.html') });
+  window.close();
 });
-
-for (const el of [machineEl, profileEl, aliasEl]) {
-  el.addEventListener('input', () => {
-    const optional = el === aliasEl && el.value === '';
-    el.setCustomValidity(
-      optional || validName(el.value)
-        ? ''
-        : 'Use 1 to 64 characters with no "/", control characters, or surrounding spaces.',
-    );
-  });
-}
-
-views.pair.addEventListener('submit', (event) => {
-  event.preventDefault();
-  showPairError(undefined);
-  void send({
-    type: 'pair',
-    request: {
-      pairingString: pairingStringEl.value.trim(),
-      machine: machineEl.value,
-      profile: profileEl.value,
-      alias: aliasEl.value || undefined,
-    },
-  });
-});
-
 $('settings-btn').addEventListener('click', () => void browser.runtime.openOptionsPage());
-$('cancel-btn').addEventListener('click', () => void send({ type: 'cancel-pairing' }));
 retryEl.addEventListener('click', () => void send({ type: 'retry' }));
 $('forget-btn').addEventListener('click', () => {
   if (confirm('Forget this hub? This browser will need to pair again.')) {

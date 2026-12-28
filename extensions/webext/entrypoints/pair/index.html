@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Pair with a SurfTap hub</title>
+    <link rel="stylesheet" href="../../assets/theme.css" />
+    <style>
+      body {
+        padding: 48px 16px;
+      }
+      main {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 12px;
+        display: grid;
+        gap: 20px;
+        grid-template-columns: minmax(0, 1fr);
+        margin: 0 auto;
+        max-width: 480px;
+        padding: 28px;
+      }
+      h1 {
+        font-size: 20px;
+      }
+      form,
+      section {
+        display: grid;
+        gap: 16px;
+        grid-template-columns: minmax(0, 1fr);
+      }
+      label {
+        display: grid;
+        font-weight: 500;
+        gap: 4px;
+        grid-template-columns: minmax(0, 1fr);
+      }
+      label .hint {
+        font-weight: 400;
+      }
+      textarea {
+        font-family: ui-monospace, monospace;
+        resize: vertical;
+      }
+      .names {
+        display: grid;
+        gap: 16px;
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .code {
+        font-family: ui-monospace, monospace;
+        font-size: 36px;
+        letter-spacing: 6px;
+        text-align: center;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Pair with a SurfTap hub</h1>
+
+      <form id="pair-view" hidden>
+        <label
+          >Pairing string
+          <span class="hint"
+            >From <b>Pair a browser</b> in the hub's admin page, or <code>surftap pair</code>.</span
+          >
+          <textarea
+            id="pairing-string"
+            rows="3"
+            required
+            autofocus
+            autocomplete="off"
+            spellcheck="false"
+          ></textarea>
+        </label>
+        <p id="insecure" class="warning" hidden>
+          This hub uses plain ws:// to another machine. Traffic, including tool results, is not
+          encrypted.
+        </p>
+        <div class="names">
+          <label>Machine <input id="machine" required /></label>
+          <label>Browser profile <input id="profile" required /></label>
+        </div>
+        <p class="hint">
+          Agents see these names, along with the browser's own. To change them later, pair again.
+        </p>
+        <label
+          >Alias (optional)
+          <span class="hint">A short name to call this browser by, such as mini.</span>
+          <input id="alias" />
+        </label>
+        <p id="pair-error" class="error" role="alert" hidden></p>
+        <div class="controls"><button type="submit" class="primary">Pair</button></div>
+      </form>
+
+      <section id="connecting-view" hidden>
+        <p>Contacting the hub…</p>
+        <div class="controls"><button class="cancel" type="button">Cancel</button></div>
+      </section>
+
+      <section id="confirm-view" hidden>
+        <p>Check that the hub shows this code, then approve it there.</p>
+        <p id="code" class="code"></p>
+        <div class="controls"><button class="cancel" type="button">Cancel</button></div>
+      </section>
+
+      <section id="done-view" hidden>
+        <p>This browser is paired as <code id="target"></code>.</p>
+        <p class="hint">You can close this tab. SurfTap's toolbar button shows its status.</p>
+      </section>
+    </main>
+
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

@@ -85,8 +85,9 @@ surftap targets alias <instanceId> desk studio   # replaces the aliases; give no
 surftap targets revoke <instanceId>
 ```
 
-Paste the pairing string into the extension popup with a machine and profile
-name (and an optional alias), check that the popup and the CLI show the same
+Choose **Pair this browser** in the extension popup, which opens a tab, and
+paste the pairing string there. Change the machine and profile names if you
+like (and add an optional alias), check that the tab and the CLI show the same
 code, then approve it. `surftap_list_targets` matches a search against each
 target's slug, display name, and aliases. An alias must not name another
 target, and a target has at most 8. The extension keeps its key in the

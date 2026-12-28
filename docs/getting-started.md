@@ -55,10 +55,11 @@ toolbar button.
 surftap pair
 ```
 
-Copy the pairing string it prints into the SurfTap popup, with a machine and
-profile name (and an optional alias), and submit. Check that the popup and
-the terminal show the same 6-digit code, then confirm in the terminal. The
-popup then shows the browser as Online. More in
+Click the SurfTap toolbar button and choose **Pair this browser**, which
+opens a tab. Paste the pairing string there, change the machine and profile
+names if you like (and add an optional alias), and submit. Check that the tab
+and the terminal show the same 6-digit code, then confirm in the terminal.
+The popup then shows the browser as Online. More in
 [Pairing a browser](../README.md#pairing-a-browser).
 
 ## 5. Connect an agent

@@ -5,21 +5,29 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="manifest.open_in_tab" content="true" />
     <title>SurfTap settings</title>
+    <link rel="stylesheet" href="../../assets/theme.css" />
     <style>
-      :root {
-        color-scheme: light dark;
-      }
       body {
-        font-family: system-ui, sans-serif;
-        line-height: 1.5;
-        max-width: 40rem;
-        margin: 2rem auto;
-        padding: 0 1rem;
+        margin: 0 auto;
+        max-width: 44rem;
+        padding: 2rem 1rem;
+      }
+      h1 {
+        font-size: 22px;
+      }
+      h2 {
+        font-size: 16px;
+        margin: 2rem 0 0.25rem;
+      }
+      h2 + .hint {
+        margin-bottom: 0.75rem;
       }
       fieldset {
+        background: var(--surface);
+        border: 1px solid var(--line);
+        border-radius: 8px;
         margin: 0 0 1rem;
-        border: 1px solid #8886;
-        border-radius: 4px;
+        padding: 0.75rem 1rem;
       }
       legend {
         font-weight: 600;
@@ -29,8 +37,8 @@
       }
       ul.folders {
         list-style: none;
-        padding-left: 1.25rem;
         margin: 0;
+        padding-left: 1.25rem;
       }
       #protected > ul.folders {
         padding-left: 0;
@@ -41,14 +49,6 @@
       #roots fieldset label {
         display: inline;
         margin-right: 1rem;
-      }
-      .hint,
-      .status {
-        font-size: 0.9em;
-        color: GrayText;
-      }
-      [hidden] {
-        display: none !important;
       }
     </style>
   </head>

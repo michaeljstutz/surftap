@@ -338,7 +338,7 @@ async function render(): Promise<void> {
     paragraph(`Target: ${hub.targetKey}`),
     paragraph(`Hub: ${hub.wsUrl}`),
     paragraph(`${label}. ${detail}`),
-    paragraph('Pair again or forget the hub from the SurfTap toolbar button.', 'hint'),
+    paragraph('Forget the hub from the SurfTap toolbar button to pair again.', 'hint'),
   );
 }
 

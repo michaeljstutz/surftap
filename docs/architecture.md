@@ -68,8 +68,9 @@ call record), `snapshots.rs`, `diff.rs`, `restore.rs`, and `netscape.rs`
   `src/prompts.ts`: approval requests.
 - `src/bookmarks.ts`, `src/mutations.ts`, `src/batch.ts`, `src/roots.ts`: the
   read and change tools and how top-level folders map to paths.
-- `entrypoints/popup`: pairing, approval cards, unlock, and Pause all;
-  `entrypoints/options`: the settings page.
+- `entrypoints/popup`: approval cards, unlock, and Pause all;
+  `entrypoints/pair`: the pairing tab; `entrypoints/options`: the settings
+  page. They share `assets/theme.css`.
 - `src/keys.ts`: the extension's Ed25519 key, kept in IndexedDB.
 
 ## Protocol

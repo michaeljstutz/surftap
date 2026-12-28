@@ -14,8 +14,7 @@ const hub = {
   targetKey: 'mac/brave/main',
 };
 
-const visible = () =>
-  ['pair-view', 'confirm-view', 'connecting-view', 'paired-view'].filter((id) => !byId(id).hidden);
+const visible = () => ['pair-view', 'paired-view'].filter((id) => !byId(id).hidden);
 
 function prompt(overrides: Partial<PromptInfo> = {}): PromptInfo {
   return {
@@ -50,57 +49,16 @@ describe('popup', () => {
     vi.unstubAllGlobals();
   });
 
-  it('pairs a browser that has no hub', async () => {
-    const { sent } = await loadPage('popup');
+  it('opens a tab to pair a browser that has no hub', async () => {
+    const create = vi.spyOn(fakeBrowser.tabs, 'create');
+    const close = vi.spyOn(window, 'close').mockImplementation(() => {});
+    await loadPage('popup');
     expect(visible()).toEqual(['pair-view']);
     expect(byId('status').textContent).toBe('Not paired');
 
-    const pairing = byId<HTMLTextAreaElement>('pairing-string');
-    change(pairing as unknown as HTMLInputElement, 'ws://192.168.1.5:8277/ws#code');
-    expect(byId('insecure').hidden).toBe(false);
-    change(pairing as unknown as HTMLInputElement, ' ws://127.0.0.1:8277/ws#code ');
-    expect(byId('insecure').hidden).toBe(true);
-
-    change(byId<HTMLInputElement>('machine'), 'a/b');
-    expect(byId<HTMLInputElement>('machine').validationMessage).toContain('no "/"');
-    change(byId<HTMLInputElement>('machine'), 'mac');
-    change(byId<HTMLInputElement>('profile'), 'main');
-    expect(byId<HTMLInputElement>('machine').validationMessage).toBe('');
-
-    byId<HTMLFormElement>('pair-view').dispatchEvent(new Event('submit', { cancelable: true }));
-    await settle();
-    expect(sent).toEqual([
-      {
-        type: 'pair',
-        request: {
-          pairingString: 'ws://127.0.0.1:8277/ws#code',
-          machine: 'mac',
-          profile: 'main',
-          alias: undefined,
-        },
-      },
-    ]);
-  });
-
-  it('shows pairing progress and failures', async () => {
-    await fakeBrowser.storage.session.set({ pairing: { state: 'confirm', code: '1234-5678' } });
-    const { sent } = await loadPage('popup');
-    expect(visible()).toEqual(['confirm-view']);
-    expect(byId('code').textContent).toBe('1234-5678');
-    byId('cancel-btn').click();
-    await settle();
-    expect(sent).toEqual([{ type: 'cancel-pairing' }]);
-
-    await fakeBrowser.storage.session.set({
-      pairing: { state: 'failed', error: 'the hub said no' },
-    });
-    await settle();
-    expect(visible()).toEqual(['pair-view']);
-    expect(byId('pair-error')).toMatchObject({ hidden: false, textContent: 'the hub said no' });
-
-    await fakeBrowser.storage.session.set({ pairing: { state: 'connecting' } });
-    await settle();
-    expect(visible()).toEqual(['connecting-view']);
+    byId('pair-btn').click();
+    expect(create).toHaveBeenCalledWith({ url: fakeBrowser.runtime.getURL('/pair.html') });
+    expect(close).toHaveBeenCalled();
   });
 
   it('shows the hub, access, and the controls that change it', async () => {
