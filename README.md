@@ -16,6 +16,7 @@ surftap/
 ├── Dockerfile                # Multi-stage Rust hub container image
 ├── docker-compose.yml        # Self-hosted multi-machine hub example
 ├── docs/                     # User guides linked from this README
+├── scripts/                  # Worktree setup for parallel development
 ├── protocol/                 # Shared wire-protocol docs and cross-language golden fixtures
 ├── hub/                      # Rust workspace
 │   └── crates/

@@ -1,0 +1,7 @@
+project = "surftap"
+
+[[services]]
+name = "hub"
+command = ["mise", "run", "hub:dev"]
+health_url = "http://127.0.0.1:{port}/healthz"
+env.SURFTAP_BIND = "127.0.0.1:{port}"

@@ -10,6 +10,9 @@ mise run ci
 
 `mise run ci` runs every check CI runs. `mise tasks` lists the individual tasks.
 
+See [Development](./docs/development.md) to run a hub locally and to work on
+several branches at once.
+
 ## Commit Messages
 
 Use Conventional Commit-style subjects, imperative and under 72 characters:
