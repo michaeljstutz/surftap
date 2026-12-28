@@ -596,6 +596,31 @@ async fn revoking_from_the_web_ui() {
 }
 
 #[tokio::test]
+async fn pages_share_navigation_only_once_signed_in() {
+    let hub = spawn_hub(&[]).await;
+    let footer = format!("SurfTap hub {}", env!("CARGO_PKG_VERSION"));
+    let browser = Browser::signed_in(&hub).await;
+    for (path, label) in [
+        ("/admin", "Browsers"),
+        ("/admin/tokens", "Tokens"),
+        ("/admin/snapshots", "Snapshots"),
+        ("/admin/activity", "Activity"),
+    ] {
+        let html = browser.page(path).await;
+        let current = format!("<a href=\"{path}\" aria-current=\"true\">{label}</a>");
+        assert!(html.contains(&current), "{html}");
+        assert_eq!(html.matches("aria-current").count(), 1, "{html}");
+        assert!(html.contains(&footer), "{html}");
+    }
+
+    let signed_out = Browser::new(&hub);
+    for path in ["/admin", "/admin/login"] {
+        let html = signed_out.get(path).await.text().await.unwrap();
+        assert!(!html.contains("<nav>") && !html.contains(&footer), "{html}");
+    }
+}
+
+#[tokio::test]
 async fn the_dashboard_shows_presence_and_metadata() {
     let hub = spawn_hub(&[]).await;
     let browser = Browser::signed_in(&hub).await;
@@ -818,7 +843,8 @@ async fn failed_saves_leave_targets_unchanged() {
 async fn mcp_tokens_from_the_web_ui() {
     let hub = spawn_hub(&[]).await;
     let browser = Browser::signed_in(&hub).await;
-    assert!(browser.page("/admin").await.contains("No MCP tokens yet."));
+    let tokens = browser.page("/admin/tokens").await;
+    assert!(tokens.contains("No MCP tokens yet."));
 
     let created = browser
         .post("/admin/tokens", &[("name", "claude-code")])
@@ -833,11 +859,11 @@ async fn mcp_tokens_from_the_web_ui() {
     assert!(token.starts_with("stp_"), "{page}");
     assert_eq!(hub.hub.tokens()[0].name, "claude-code");
 
-    // The secret is shown once; the dashboard lists only the name.
-    let dashboard = browser.page("/admin").await;
-    assert!(dashboard.contains("<code>claude-code</code>"));
-    assert!(dashboard.contains("never used"));
-    assert!(!dashboard.contains(token));
+    // The secret is shown once; the list has only the name.
+    let tokens = browser.page("/admin/tokens").await;
+    assert!(tokens.contains("<code>claude-code</code>"));
+    assert!(tokens.contains("never used"));
+    assert!(!tokens.contains(token));
 
     for (name, status) in [("claude-code", 409), ("bad name", 400)] {
         let response = browser.post("/admin/tokens", &[("name", name)]).await;
@@ -846,6 +872,7 @@ async fn mcp_tokens_from_the_web_ui() {
 
     let revoked = browser.post("/admin/tokens/claude-code/revoke", &[]).await;
     assert_eq!(revoked.status(), 303);
+    assert_eq!(location(&revoked), "/admin/tokens");
     assert!(hub.hub.tokens().is_empty());
     let missing = browser.post("/admin/tokens/claude-code/revoke", &[]).await;
     assert_eq!(missing.status(), 404);
