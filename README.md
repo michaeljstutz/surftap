@@ -143,8 +143,8 @@ git tag -a v0.1.0 -m v0.1.0 && git push origin v0.1.0
 
 The release workflow refuses a tag that is not on `main` or does not match
 the version in `hub/Cargo.toml` and `extensions/webext/package.json`. Nightly
-images report the next patch version with a dated suffix, such as
-`0.1.1-nightly.20270102.42`.
+images and extension builds report the next patch version with a dated
+suffix, such as `0.1.1-nightly.20270102.42`.
 
 ## Documentation
 

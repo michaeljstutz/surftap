@@ -49,6 +49,16 @@ Open `brave://extensions` or `chrome://extensions`, turn on Developer mode,
 choose Load unpacked, and select the unzipped folder. Pin the SurfTap
 toolbar button.
 
+Each merge to `main` also uploads an unpacked nightly build, kept for as long
+as the repository keeps workflow artifacts (90 days by default). Download the
+newest with the [GitHub CLI](https://cli.github.com), then load the folder, or
+click reload on the extension's card if you already loaded it:
+
+```bash
+rm -rf ~/.local/share/surftap-ext
+gh run download -R michaeljstutz/surftap -n surftap-chrome-nightly -D ~/.local/share/surftap-ext
+```
+
 ## 4. Pair the browser
 
 ```bash
