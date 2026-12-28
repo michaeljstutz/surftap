@@ -63,6 +63,7 @@ Don't mutate state outside the working tree without being told to.
 
 ## Project Commands
 - Toolchain: `mise install` (first checkout needs `mise trust`). `mise tasks` lists every task.
+- Worktrees: set up with `./scripts/setup-worktree.sh`, not `mise install`, which breaks cargo in every other worktree while it runs. Start the hub with `bindport run hub`. `docs/development.md` lists the files to keep to one open PR at a time.
 - Full gate: `mise run ci`. CI runs the same `repo:ci`, `hub:ci`, and `webext:ci` tasks.
 - Coverage gate: 90% hub line coverage (`mise run hub:coverage`). Raise it as tests grow; never lower without recording why.
 

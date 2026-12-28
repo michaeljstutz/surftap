@@ -48,6 +48,18 @@ description = "Build the release binary"
 dir = "{{config_root}}/hub"
 run = "cargo build --release --locked"
 
+[tasks."hub:dev"]
+description = "Run a development hub that keeps its data in this checkout's data/"
+dir = "{{config_root}}/hub"
+env = { SURFTAP_DATA_DIR = "{{config_root}}/data" }
+run = "cargo run --locked --bin surftap -- serve"
+
+[tasks."hub:cli"]
+description = "Run a surftap command against this checkout's development hub"
+dir = "{{config_root}}/hub"
+env = { SURFTAP_DATA_DIR = "{{config_root}}/data" }
+run = "cargo run --quiet --locked --bin surftap --"
+
 [tasks."hub:ci"]
 description = "Run all hub checks"
 run = [

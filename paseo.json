@@ -1,0 +1,43 @@
+{
+  "worktree": {
+    "setup": "./scripts/setup-worktree.sh",
+    "servicePorts": {
+      "portScript": "./scripts/bindport-port.sh"
+    }
+  },
+  "scripts": {
+    "hub": {
+      "type": "service",
+      "command": "bindport run hub"
+    },
+    "admin-link": {
+      "command": "mise run hub:cli admin"
+    },
+    "extension": {
+      "command": "mise run webext:build"
+    },
+    "check": {
+      "command": "mise run hub:fmt && mise run hub:clippy && mise run webext:check"
+    },
+    "test": {
+      "command": "mise run hub:test && mise run webext:test"
+    },
+    "ci": {
+      "command": "flock \"$(git rev-parse --path-format=absolute --git-common-dir)/surftap-ci.lock\" mise run ci"
+    }
+  },
+  "metadataGeneration": {
+    "title": {
+      "instructions": "Name the area first (hub, admin, cli, webext, protocol, docs, ci, deps or dev), then the task in a few words. Do not start with a verb."
+    },
+    "branchName": {
+      "instructions": "Use <type>/<short-description> in lowercase kebab-case. Types: feat, fix, docs, ci, build, deps, docker, test, refactor, chore, perf. Example: feat/token-permissions."
+    },
+    "commitMessage": {
+      "instructions": "Use <type>: <imperative summary> with a type listed in CONTRIBUTING.md. Keep the subject under 72 characters with no trailing period. Add a body only to explain why. Do not add attribution trailers."
+    },
+    "pullRequest": {
+      "instructions": "Use the same title style as commit subjects. In the body, state what changes and why, then how it was tested, including any skipped checks. Do not add attribution footers."
+    }
+  }
+}
