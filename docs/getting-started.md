@@ -51,13 +51,17 @@ toolbar button.
 
 Each merge to `main` also uploads an unpacked nightly build, kept for as long
 as the repository keeps workflow artifacts (90 days by default). Download the
-newest with the [GitHub CLI](https://cli.github.com), then load the folder, or
-click reload on the extension's card if you already loaded it:
+one that matches the newest nightly image with the
+[GitHub CLI](https://cli.github.com), then load the folder, or click reload on
+the extension's card if you already loaded it:
 
 ```bash
+run=$(gh run list -R michaeljstutz/surftap -w ci.yml -b main -s success -L 1 --json databaseId -q '.[0].databaseId')
 rm -rf ~/.local/share/surftap-ext
-gh run download -R michaeljstutz/surftap -n surftap-chrome-nightly -D ~/.local/share/surftap-ext
+gh run download "$run" -R michaeljstutz/surftap -n surftap-chrome-nightly -D ~/.local/share/surftap-ext
 ```
+
+Keep the run ID: without it, `gh` can pick an older build.
 
 ## 4. Pair the browser
 

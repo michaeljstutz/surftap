@@ -41,6 +41,8 @@ The popup shows the connection state, with the reason under it.
 - **`a different hub answered at this address`**: the hub at that URL has
   another identity key, usually because its data dir was replaced or lost.
   Restore the old data dir, or use **Forget hub** and pair again.
+- **`unsupported protocol version`**: the extension and the hub are from
+  different releases. Update both to the same one; the pairing is kept.
 - **Needs pairing** (`unknown instance; pair again`, `instance was revoked;
   pair again`, or `the hub no longer trusts this browser`): the hub no longer
   knows this browser. Use **Forget hub** in the popup and pair again.
