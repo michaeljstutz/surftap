@@ -11,3 +11,8 @@ paths = ['''^protocol/fixtures/pairing-vectors\.json$''']
 [[allowlists]]
 description = "Crockford base32 alphabet"
 regexes = ['''^0123456789ABCDEFGHJKMNPQRSTVWXYZ$''']
+
+# A browser's target key is its machine/browser/profile name, not a credential.
+[[allowlists]]
+description = "Target key in the pairing page test"
+regexes = ['''^mac/brave/default$''']
