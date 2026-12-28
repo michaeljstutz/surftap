@@ -1,4 +1,4 @@
-//! Snapshot pages: list, show, compare, export, and restore. Bookmark titles
+//! Backup pages: list, show, compare, export, and restore. Bookmark titles
 //! and URLs are the browser's data: always escaped, and URLs are shown as
 //! text, never as links.
 
@@ -13,9 +13,9 @@ use surftap_protocol::{BatchOp, BatchStatus, BookmarkKind, BookmarkNode};
 
 use super::{Section, ago, esc, page_with_action};
 use crate::admin::{self, Failure};
+use crate::backups::BackupSummary;
 use crate::client::unix_time;
-use crate::diff::{self, DiffItem, SnapshotDiff};
-use crate::snapshots::SnapshotSummary;
+use crate::diff::{self, BackupDiff, DiffItem};
 use crate::{Hub, restore};
 
 const BROWSER_WAIT: &str = "Waiting for the browser. Approve the request there if it asks.";
@@ -26,7 +26,7 @@ fn failed(title: &str, failure: Failure, back: &str) -> Response {
 }
 
 fn page(title: &str, body: &str) -> Html<String> {
-    page_with_action(Section::Snapshots, title, "", body)
+    page_with_action(Section::Backups, title, "", body)
 }
 
 fn back_to(href: &str, label: &str) -> String {
@@ -34,11 +34,11 @@ fn back_to(href: &str, label: &str) -> String {
 }
 
 fn list_href(instance_id: &str) -> String {
-    format!("/admin/snapshots?target={}", esc(instance_id))
+    format!("/admin/backups?target={}", esc(instance_id))
 }
 
-fn snapshot_href(id: &str) -> String {
-    format!("/admin/snapshots/{}", esc(id))
+fn backup_href(id: &str) -> String {
+    format!("/admin/backups/{}", esc(id))
 }
 
 /// The browser's display name, or its instance ID once it is unpaired.
@@ -47,7 +47,7 @@ fn browser_name(hub: &Hub, instance_id: &str) -> String {
         .map_or_else(|| instance_id.to_owned(), |e| e.display_name)
 }
 
-fn taken(summary: &SnapshotSummary) -> String {
+fn taken(summary: &BackupSummary) -> String {
     format!(
         "{} ({})",
         unix_time(summary.taken_at / 1000),
@@ -62,12 +62,12 @@ pub(super) struct ListQuery {
 
 pub(super) async fn list(State(hub): State<Arc<Hub>>, Query(query): Query<ListQuery>) -> Response {
     let back = match &query.target {
-        Some(_) => back_to("/admin/snapshots", "All snapshots"),
+        Some(_) => back_to("/admin/backups", "All backups"),
         None => String::new(),
     };
-    let list = match admin::list_snapshots(&hub, query.target.clone()).await {
+    let list = match admin::list_backups(&hub, query.target.clone()).await {
         Ok(list) => list,
-        Err(failure) => return failed("Snapshots", failure, &back),
+        Err(failure) => return failed("Backups", failure, &back),
     };
     let mut body = String::new();
     let mut action = String::new();
@@ -75,17 +75,17 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, Query(query): Query<ListQu
         Some(target) => {
             if hub.extension(target).is_some() {
                 action = format!(
-                    "<form method=\"post\" action=\"/admin/targets/{}/snapshot\" data-wait=\"{BROWSER_WAIT}\">\
-                     <button class=\"primary\">Take a snapshot now</button></form>",
+                    "<form method=\"post\" action=\"/admin/targets/{}/backup\" data-wait=\"{BROWSER_WAIT}\">\
+                     <button class=\"primary\">Take a backup now</button></form>",
                     esc(target)
                 );
             }
-            format!("Snapshots of {}", browser_name(&hub, target))
+            format!("Bookmark backups of {}", browser_name(&hub, target))
         }
-        None => "Snapshots".to_owned(),
+        None => "Bookmark backups".to_owned(),
     };
     if list.is_empty() {
-        body.push_str("<p class=\"empty\">No snapshots.</p>");
+        body.push_str("<p class=\"empty\">No backups.</p>");
     } else {
         body.push_str("<div class=\"scroll\"><table><thead><tr><th>Taken</th>");
         if query.target.is_none() {
@@ -97,7 +97,7 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, Query(query): Query<ListQu
         for s in &list {
             body.push_str(&format!(
                 "<tr><td><a href=\"{}\">{}</a></td>",
-                snapshot_href(&s.snapshot_id),
+                backup_href(&s.backup_id),
                 esc(&taken(s))
             ));
             if query.target.is_none() {
@@ -117,41 +117,41 @@ pub(super) async fn list(State(hub): State<Arc<Hub>>, Query(query): Query<ListQu
         body.push_str("</tbody></table></div>");
     }
     body.push_str(&back);
-    page_with_action(Section::Snapshots, &title, &action, &body).into_response()
+    page_with_action(Section::Backups, &title, &action, &body).into_response()
 }
 
-/// Takes a snapshot of the browser's bookmarks now and shows it.
+/// Takes a backup of the browser's bookmarks now and shows it.
 pub(super) async fn take(State(hub): State<Arc<Hub>>, Path(instance_id): Path<String>) -> Response {
-    match admin::stored_snapshot_now(&hub, &instance_id, "requested from the admin").await {
-        // A stored snapshot's ID is checked to be safe in a path.
+    match admin::stored_backup_now(&hub, &instance_id, "requested from the admin").await {
+        // A stored backup's ID is checked to be safe in a path.
         Ok(taken) => {
-            Redirect::to(&format!("/admin/snapshots/{}", taken.summary.snapshot_id)).into_response()
+            Redirect::to(&format!("/admin/backups/{}", taken.summary.backup_id)).into_response()
         }
         Err(failure) => failed(
-            "No snapshot taken",
+            "No backup taken",
             failure,
-            &back_to(&list_href(&instance_id), "Back to the snapshots"),
+            &back_to(&list_href(&instance_id), "Back to the backups"),
         ),
     }
 }
 
 pub(super) async fn show(State(hub): State<Arc<Hub>>, Path(id): Path<String>) -> Response {
-    let snapshot = match admin::read_snapshot(&hub, id).await {
-        Ok(snapshot) => snapshot,
+    let backup = match admin::read_backup(&hub, id).await {
+        Ok(backup) => backup,
         Err(failure) => {
             return failed(
-                "Snapshot",
+                "Backup",
                 failure,
-                &back_to("/admin/snapshots", "Back to the snapshots"),
+                &back_to("/admin/backups", "Back to the backups"),
             );
         }
     };
-    let s = &snapshot.summary;
-    let id = esc(&s.snapshot_id);
+    let s = &backup.summary;
+    let id = esc(&s.backup_id);
     let instance = &s.instance_id;
     let paired = hub.extension(instance).is_some();
     let mut body = format!(
-        "<dl><dt>Snapshot</dt><dd><code>{id}</code></dd>\
+        "<dl><dt>Backup</dt><dd><code>{id}</code></dd>\
          <dt>Browser</dt><dd>{}</dd><dt>Taken</dt><dd>{}</dd>\
          <dt>By</dt><dd><code>{}</code></dd>",
         esc(&browser_name(&hub, instance)),
@@ -163,15 +163,15 @@ pub(super) async fn show(State(hub): State<Arc<Hub>>, Path(id): Path<String>) ->
     }
     body.push_str(&format!(
         "<dt>Contents</dt><dd>{} folders, {} bookmarks</dd></dl>\
-         <p><a href=\"/admin/snapshots/{id}/export\">Download as an HTML bookmark file</a> \
+         <p><a href=\"/admin/backups/{id}/export\">Download as an HTML bookmark file</a> \
          (every major browser imports it)</p>",
         s.folder_count, s.bookmark_count
     ));
-    let others: Vec<_> = admin::list_snapshots(&hub, Some(instance.clone()))
+    let others: Vec<_> = admin::list_backups(&hub, Some(instance.clone()))
         .await
         .unwrap_or_default()
         .into_iter()
-        .filter(|other| other.snapshot_id != s.snapshot_id)
+        .filter(|other| other.backup_id != s.backup_id)
         .collect();
     if !others.is_empty() {
         let options: String = others
@@ -184,30 +184,30 @@ pub(super) async fn show(State(hub): State<Arc<Hub>>, Path(id): Path<String>) ->
                     .unwrap_or_default();
                 format!(
                     "<option value=\"{}\">{}{}</option>",
-                    esc(&other.snapshot_id),
+                    esc(&other.backup_id),
                     esc(&taken(other)),
                     esc(&note)
                 )
             })
             .collect();
         body.push_str(&format!(
-            "<form method=\"get\" action=\"/admin/snapshots/{id}/diff\" class=\"edit\">\
+            "<form method=\"get\" action=\"/admin/backups/{id}/diff\" class=\"edit\">\
              <label>Compare with <select name=\"to\">{options}</select></label>\
              <button>Compare</button></form>"
         ));
     }
     if paired {
         body.push_str(&format!(
-            "<div class=\"actions\"><form method=\"post\" action=\"/admin/snapshots/{id}/compare-now\" data-wait=\"{BROWSER_WAIT}\">\
+            "<div class=\"actions\"><form method=\"post\" action=\"/admin/backups/{id}/compare-now\" data-wait=\"{BROWSER_WAIT}\">\
              <button>Compare with the browser now</button></form>\
-             <form method=\"post\" action=\"/admin/snapshots/{id}/restore\" data-wait=\"{BROWSER_WAIT}\">\
+             <form method=\"post\" action=\"/admin/backups/{id}/restore\" data-wait=\"{BROWSER_WAIT}\">\
              <button>Plan a restore</button></form></div>"
         ));
     }
     body.push_str("<h2>Bookmarks</h2>");
-    body.push_str(&tree(&snapshot.nodes));
-    body.push_str(&back_to(&list_href(instance), "Back to the snapshots"));
-    page("Snapshot", &body).into_response()
+    body.push_str(&tree(&backup.nodes));
+    body.push_str(&back_to(&list_href(instance), "Back to the backups"));
+    page("Bookmark backup", &body).into_response()
 }
 
 /// The nodes, in tree order, as nested lists.
@@ -230,7 +230,7 @@ fn tree(nodes: &[BookmarkNode]) -> String {
             &node.title
         };
         match node.kind {
-            // Holds nothing in the snapshot, so nothing to open.
+            // Holds nothing in the backup, so nothing to open.
             BookmarkKind::Folder if node.protected => {
                 html.push_str("<li class=\"protected\">(protected folder)</li>");
             }
@@ -257,12 +257,12 @@ fn tree(nodes: &[BookmarkNode]) -> String {
 }
 
 pub(super) async fn export(State(hub): State<Arc<Hub>>, Path(id): Path<String>) -> Response {
-    match admin::read_snapshot(&hub, id).await {
-        Ok(snapshot) => admin::export_response(&snapshot),
+    match admin::read_backup(&hub, id).await {
+        Ok(backup) => admin::export_response(&backup),
         Err(failure) => failed(
-            "Snapshot",
+            "Backup",
             failure,
-            &back_to("/admin/snapshots", "Back to the snapshots"),
+            &back_to("/admin/backups", "Back to the backups"),
         ),
     }
 }
@@ -272,14 +272,14 @@ pub(super) struct DiffQuery {
     to: String,
 }
 
-/// Compares two snapshots, the older first.
+/// Compares two backups, the older first.
 pub(super) async fn diff(
     State(hub): State<Arc<Hub>>,
     Path(id): Path<String>,
     Query(query): Query<DiffQuery>,
 ) -> Response {
-    let back = back_to(&snapshot_href(&id), "Back to the snapshot");
-    // Snapshot IDs start with the time they were taken.
+    let back = back_to(&backup_href(&id), "Back to the backup");
+    // Backup IDs start with the time they were taken.
     let (from, to) = if query.to < id {
         (query.to, id)
     } else {
@@ -291,41 +291,41 @@ pub(super) async fn diff(
     }
 }
 
-/// Takes a snapshot of the browser's bookmarks now and compares with it.
-/// The snapshot compared with is already read, so it does not matter if
+/// Takes a backup of the browser's bookmarks now and compares with it.
+/// The backup compared with is already read, so it does not matter if
 /// retention removes it once the new one is saved.
 pub(super) async fn compare_now(State(hub): State<Arc<Hub>>, Path(id): Path<String>) -> Response {
-    let back = back_to(&snapshot_href(&id), "Back to the snapshot");
-    let snapshot = match admin::read_snapshot(&hub, id).await {
-        Ok(snapshot) => snapshot,
+    let back = back_to(&backup_href(&id), "Back to the backup");
+    let backup = match admin::read_backup(&hub, id).await {
+        Ok(backup) => backup,
         Err(failure) => return failed("Changes", failure, &back),
     };
-    let instance_id = &snapshot.summary.instance_id;
-    let now = match admin::stored_snapshot_now(&hub, instance_id, "compared from the admin").await {
+    let instance_id = &backup.summary.instance_id;
+    let now = match admin::stored_backup_now(&hub, instance_id, "compared from the admin").await {
         Ok(now) => now,
         Err(failure) => return failed("Changes", failure, &back),
     };
-    let kept = still_stored(&hub, &snapshot.summary.snapshot_id).await;
-    let back = back_to(&list_href(instance_id), "Back to the snapshots");
+    let kept = still_stored(&hub, &backup.summary.backup_id).await;
+    let back = back_to(&list_href(instance_id), "Back to the backups");
     page(
         "Changes",
-        &(diff_html(&diff::diff(&snapshot, &now), kept) + &back),
+        &(diff_html(&diff::diff(&backup, &now), kept) + &back),
     )
     .into_response()
 }
 
-/// Whether snapshot `id` is still stored: taking a snapshot can make
+/// Whether backup `id` is still stored: taking a backup can make
 /// retention remove an older one.
 async fn still_stored(hub: &Hub, id: &str) -> bool {
-    admin::read_snapshot(hub, id.to_owned()).await.is_ok()
+    admin::read_backup(hub, id.to_owned()).await.is_ok()
 }
 
-/// Snapshot `id`, linked to its page if it is still stored.
-fn snapshot_ref(id: &str, stored: bool) -> String {
+/// Backup `id`, linked to its page if it is still stored.
+fn backup_ref(id: &str, stored: bool) -> String {
     if stored {
         format!(
             "<a href=\"{}\"><code>{}</code></a>",
-            snapshot_href(id),
+            backup_href(id),
             esc(id)
         )
     } else {
@@ -333,13 +333,13 @@ fn snapshot_ref(id: &str, stored: bool) -> String {
     }
 }
 
-/// `from_stored`: whether the older snapshot is still stored; the newer
+/// `from_stored`: whether the older backup is still stored; the newer
 /// one always is.
-fn diff_html(diff: &SnapshotDiff, from_stored: bool) -> String {
+fn diff_html(diff: &BackupDiff, from_stored: bool) -> String {
     let mut html = format!(
         "<p>From {} to {}</p>",
-        snapshot_ref(&diff.from, from_stored),
-        snapshot_ref(&diff.to, true)
+        backup_ref(&diff.from, from_stored),
+        backup_ref(&diff.to, true)
     );
     if diff.removed.is_empty()
         && diff.added.is_empty()
@@ -410,17 +410,17 @@ fn diff_html(diff: &SnapshotDiff, from_stored: bool) -> String {
 
 /// Works out a restore and shows the plan, with a button to apply it.
 pub(super) async fn plan(State(hub): State<Arc<Hub>>, Path(id): Path<String>) -> Response {
-    let back = back_to(&snapshot_href(&id), "Back to the snapshot");
+    let back = back_to(&backup_href(&id), "Back to the backup");
     let plan = match admin::plan(&hub, id).await {
         Ok(plan) => plan,
         Err(failure) => return failed("Restore", failure, &back),
     };
-    let kept = still_stored(&hub, &plan.snapshot_id).await;
-    let back = back_to(&list_href(&plan.instance_id), "Back to the snapshots");
+    let kept = still_stored(&hub, &plan.backup_id).await;
+    let back = back_to(&list_href(&plan.instance_id), "Back to the backups");
     let mut body = format!(
         "<p>Restoring {} over the bookmarks now ({}). A restore never deletes.</p>",
-        snapshot_ref(&plan.snapshot_id, kept),
-        snapshot_ref(&plan.basis_id, true)
+        backup_ref(&plan.backup_id, kept),
+        backup_ref(&plan.basis_id, true)
     );
     if !plan.steps.is_empty() {
         let list: String = plan.steps.iter().map(step_html).collect();
@@ -442,7 +442,7 @@ pub(super) async fn plan(State(hub): State<Arc<Hub>>, Path(id): Path<String>) ->
     }
     if plan.kept > 0 {
         body.push_str(&format!(
-            "<p>Keeping {} items added since the snapshot.</p>",
+            "<p>Keeping {} items added since the backup.</p>",
             plan.kept
         ));
     }
@@ -494,7 +494,7 @@ pub(super) async fn apply(State(hub): State<Arc<Hub>>, Path(plan_id): Path<Strin
             return failed(
                 "Restore",
                 failure,
-                &back_to("/admin/snapshots", "Back to the snapshots"),
+                &back_to("/admin/backups", "Back to the backups"),
             );
         }
     };
@@ -517,15 +517,15 @@ pub(super) async fn apply(State(hub): State<Arc<Hub>>, Path(plan_id): Path<Strin
     if !failures.is_empty() {
         body.push_str(&format!("<h2>Failed</h2><ul>{failures}</ul>"));
     }
-    if let Some(id) = &result.snapshot_id {
+    if let Some(id) = &result.backup_id {
         body.push_str(&format!(
-            "<p>The bookmarks before the restore are in snapshot \
+            "<p>The bookmarks before the restore are in backup \
              <a href=\"{}\"><code>{}</code></a>.</p>",
-            snapshot_href(id),
+            backup_href(id),
             esc(id)
         ));
     }
-    body.push_str(&back_to(&list_href(&instance_id), "Back to the snapshots"));
+    body.push_str(&back_to(&list_href(&instance_id), "Back to the backups"));
     let status = if result.complete {
         StatusCode::OK
     } else {

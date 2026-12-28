@@ -10,6 +10,12 @@ export type CapabilitySetting = "not_offered" | "prompt" | "silent" | "always";
  * document. Bookmark tools need `read`, `write`, or `delete`.
  */
 export type Capability = "read" | "write" | "delete";
+export type BookmarkKind = "bookmark" | "folder" | "separator";
+export type RootRole = ("bar" | "other" | "menu" | "mobile") | "managed";
+/**
+ * Whether a root syncs with the browser account or stays on this device.
+ */
+export type RootStorage = "account" | "local";
 /**
  * One step of `bookmarks_batch`. Any `id` or `parentId` may name an earlier
  * create's `ref` instead of a browser ID.
@@ -61,16 +67,10 @@ export type ToolErrorCode =
   | "ambiguous_path"
   | "read_only"
   | "not_empty"
-  | "snapshot_failed"
+  | "backup_failed"
   | "conflict"
   | "batch_too_large";
 export type BatchOpKind = "create" | "update" | "move" | "delete";
-export type BookmarkKind = "bookmark" | "folder" | "separator";
-export type RootRole = ("bar" | "other" | "menu" | "mobile") | "managed";
-/**
- * Whether a root syncs with the browser account or stays on this device.
- */
-export type RootStorage = "account" | "local";
 export type BatchStatus = ("applied" | "failed") | "planned";
 export type ErrorCode =
   | ("unsupported_version" | "repair_needed" | "auth_failed" | "invalid_message" | "timeout")
@@ -142,7 +142,7 @@ export type ExtensionMessage =
       callId: number;
       data: string;
       last: boolean;
-      type: "snapshot_part";
+      type: "backup_part";
     }
   | {
       callId: number;
@@ -190,14 +190,14 @@ export type HubMessage =
       type: "call";
     }
   | {
+      backup: BackupResult;
       callId: number;
-      snapshot: SnapshotResult;
-      type: "snapshot_saved";
+      type: "backup_saved";
     }
   | {
       callId: number;
       message: string;
-      type: "snapshot_failed";
+      type: "backup_failed";
     }
   | {
       code: ErrorCode;
@@ -237,6 +237,60 @@ export interface Unlock {
    * ISO 8601.
    */
   expiresAt: string;
+}
+/**
+ * `bookmarks_backup` arguments, after the hub removes `target`.
+ */
+export interface BackupArgs {
+  /**
+   * Saved with the backup to say why it was taken; up to 200 characters.
+   */
+  note?: string | null;
+}
+/**
+ * What the browser sends the hub to save, before a call changes anything or
+ * for `bookmarks_backup`: every node, flat and in tree order, each
+ * without `children`.
+ */
+export interface BackupData {
+  nodes: BookmarkNode[];
+  note?: string | null;
+}
+/**
+ * A bookmark, folder, or separator as tools return it. Like every
+ * extension message, unknown fields are tolerated.
+ */
+export interface BookmarkNode {
+  childCount?: number | null;
+  children?: BookmarkNode[] | null;
+  dateAdded?: string | null;
+  id: string;
+  index: number;
+  kind: BookmarkKind;
+  parentId?: string | null;
+  path: string;
+  /**
+   * Only in backups: a folder the user protected, standing in for it
+   * with an empty title and nothing inside.
+   */
+  protected?: boolean;
+  /**
+   * Only on top-level folders: the browser refuses changes in it, as the
+   * roots report says.
+   */
+  readOnly?: boolean;
+  role?: RootRole | null;
+  storage?: RootStorage | null;
+  title: string;
+  url?: string | null;
+}
+/**
+ * A backup the hub saved; also the `bookmarks_backup` result.
+ */
+export interface BackupResult {
+  backupId: string;
+  bookmarkCount: number;
+  folderCount: number;
 }
 /**
  * `bookmarks_batch` arguments, after the hub removes `target`.
@@ -281,37 +335,14 @@ export interface BatchOutcome {
   status: BatchStatus;
 }
 /**
- * A bookmark, folder, or separator as tools return it. Like every
- * extension message, unknown fields are tolerated.
- */
-export interface BookmarkNode {
-  childCount?: number | null;
-  children?: BookmarkNode[] | null;
-  dateAdded?: string | null;
-  id: string;
-  index: number;
-  kind: BookmarkKind;
-  parentId?: string | null;
-  path: string;
-  /**
-   * Only in snapshots: a folder the user protected, standing in for it
-   * with an empty title and nothing inside.
-   */
-  protected?: boolean;
-  /**
-   * Only on top-level folders: the browser refuses changes in it, as the
-   * roots report says.
-   */
-  readOnly?: boolean;
-  role?: RootRole | null;
-  storage?: RootStorage | null;
-  title: string;
-  url?: string | null;
-}
-/**
  * What `bookmarks_batch` did or, in a dry run, would do.
  */
 export interface BatchResult {
+  /**
+   * The backup saved before the batch, to restore from. Dry runs and
+   * batches of only creates do not take one.
+   */
+  backupId?: string | null;
   /**
    * Every operation was applied or, in a dry run, would be.
    */
@@ -321,11 +352,6 @@ export interface BatchResult {
    * `stopOnError`, the rest are absent.
    */
   operations: BatchOutcome[];
-  /**
-   * The snapshot saved before the batch, to restore from. Dry runs and
-   * batches of only creates do not take one.
-   */
-  snapshotId?: string | null;
 }
 /**
  * A top-level bookmark folder, such as the bookmarks bar.
@@ -408,15 +434,6 @@ export interface DuplicateGroup {
   url: string;
 }
 /**
- * `bookmarks_export_snapshot` arguments, after the hub removes `target`.
- */
-export interface ExportSnapshotArgs {
-  /**
-   * Saved with the snapshot to say why it was taken; up to 200 characters.
-   */
-  note?: string | null;
-}
-/**
  * Self-reported and informational only; never grants access.
  */
 export interface ExtensionMeta {
@@ -477,14 +494,6 @@ export interface GetTreeArgs {
   path?: string | null;
 }
 /**
- * A snapshot the hub saved; also the `bookmarks_export_snapshot` result.
- */
-export interface SnapshotResult {
-  bookmarkCount: number;
-  folderCount: number;
-  snapshotId: string;
-}
-/**
  * `bookmarks_move` arguments, after the hub removes `target`. Give at least
  * one of `parentId` and `index`.
  */
@@ -505,12 +514,12 @@ export interface MoveArgs {
  * `bookmarks_delete` changed.
  */
 export interface MutationResult {
-  node: BookmarkNode1;
   /**
-   * The snapshot saved before the change, to restore from. Creates do not
+   * The backup saved before the change, to restore from. Creates do not
    * take one.
    */
-  snapshotId?: string | null;
+  backupId?: string | null;
+  node: BookmarkNode1;
 }
 /**
  * A bookmark, folder, or separator as tools return it. Like every
@@ -526,7 +535,7 @@ export interface BookmarkNode1 {
   parentId?: string | null;
   path: string;
   /**
-   * Only in snapshots: a folder the user protected, standing in for it
+   * Only in backups: a folder the user protected, standing in for it
    * with an empty title and nothing inside.
    */
   protected?: boolean;
@@ -632,15 +641,6 @@ export interface SearchResult {
    * More matched than `limit`.
    */
   truncated: boolean;
-}
-/**
- * What the browser sends the hub to save, before a call changes anything or
- * for `bookmarks_export_snapshot`: every node, flat and in tree order, each
- * without `children`.
- */
-export interface SnapshotData {
-  nodes: BookmarkNode[];
-  note?: string | null;
 }
 export interface TargetIdentity {
   aliases?: string[];

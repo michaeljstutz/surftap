@@ -25,7 +25,7 @@ describe('top-level folder overrides', () => {
       result: { nodes: [] },
     });
 
-    await call('bookmarks_export_snapshot', {});
+    await call('bookmarks_backup', {});
     const nodes = saved[0]!.nodes;
     expect(nodes.find((n) => n.id === '1')).toMatchObject({
       role: 'bar',
@@ -48,7 +48,7 @@ describe('top-level folder overrides', () => {
       });
     }
     expect(writes.create).not.toHaveBeenCalled();
-    await call('bookmarks_export_snapshot', {});
+    await call('bookmarks_backup', {});
     const roots = saved[0]!.nodes.filter((n) => n.parentId === '0');
     expect(roots.map((n) => [n.id, n.readOnly])).toEqual([
       ['1', undefined],
@@ -88,7 +88,7 @@ describe('top-level folder overrides', () => {
     expect(JSON.stringify(capabilities)).not.toContain('Vendor');
   });
 
-  it('keep their titles out of snapshots and unknown-root warnings', async () => {
+  it('keep their titles out of backups and unknown-root warnings', async () => {
     const tree: TreeNode[] = [
       {
         id: '0',

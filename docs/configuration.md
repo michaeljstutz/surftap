@@ -18,7 +18,7 @@ other machines.
 
 ## CLI commands
 
-`pair`, `targets`, `tokens`, `admin`, `activity`, and `snapshots` talk to a
+`pair`, `targets`, `tokens`, `admin`, `activity`, and `backups` talk to a
 running hub on the same machine, through the Unix socket `admin.sock` in its
 data dir. They run on Linux and macOS only:
 
@@ -49,12 +49,12 @@ Logs go to stderr at `info` level. Set `RUST_LOG` to change it, for example
 | `state.json` | Paired browsers: their public keys, names, and aliases. |
 | `tokens.json` | MCP token names and SHA-256 hashes. |
 | `activity.jsonl` | The [activity history](./admin.md#activity-history). |
-| `snapshots/` | Bookmark [snapshots](./snapshots.md), one folder per browser. |
+| `backups/` | Bookmark [backups](./backups.md), one folder per browser. |
 | `hub.lock` | Held while a hub serves from this dir, so only one can. |
 
 The hub creates the dir and files private to its user (`0700` and `0600`).
 It refuses to start if the dir, `state.json`, `tokens.json`, or a key is
 owned by another user, if the dir or `state.json` can be written by others,
-or if the keys or `tokens.json` have any group or other permissions. Back up
-the whole dir to keep pairings, tokens, and snapshots; restoring an old
-backup also restores revoked pairings and tokens.
+or if the keys or `tokens.json` have any group or other permissions. Copy
+the whole dir to keep pairings, tokens, and backups; putting back an old
+copy also restores revoked pairings and tokens.

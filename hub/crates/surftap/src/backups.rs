@@ -1,6 +1,6 @@
-//! Bookmark snapshots the browser sends before a call changes anything, and
-//! for `bookmarks_export_snapshot`. Each is a gzipped JSON file under
-//! `<data dir>/snapshots/<instanceId>/`, named by its ID.
+//! Bookmark backups the browser sends before a call changes anything, and
+//! for `bookmarks_backup`. Each is a gzipped JSON file under
+//! `<data dir>/backups/<instanceId>/`, named by its ID.
 
 use std::collections::HashSet;
 use std::fs;
@@ -12,11 +12,11 @@ use flate2::Compression;
 use flate2::read::GzDecoder;
 use flate2::write::GzEncoder;
 use serde::{Deserialize, Serialize};
-use surftap_protocol::{BookmarkKind, BookmarkNode, SnapshotData, SnapshotResult};
+use surftap_protocol::{BackupData, BackupResult, BookmarkKind, BookmarkNode};
 
 use crate::store;
 
-const DIR: &str = "snapshots";
+const DIR: &str = "backups";
 const SUFFIX: &str = ".json.gz";
 const FORMAT_VERSION: u32 = 1;
 const MAX_NOTE_CHARS: usize = 200;
@@ -26,11 +26,11 @@ const KEEP_LATEST: usize = 50;
 const KEEP_DAYS: u64 = 14;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
-/// A saved snapshot without its nodes.
+/// A saved backup without its nodes.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SnapshotSummary {
-    pub snapshot_id: String,
+pub struct BackupSummary {
+    pub backup_id: String,
     pub instance_id: String,
     /// Unix milliseconds.
     pub taken_at: u64,
@@ -45,10 +45,10 @@ pub struct SnapshotSummary {
 /// The file format.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct StoredSnapshot {
+pub struct StoredBackup {
     pub version: u32,
     #[serde(flatten)]
-    pub summary: SnapshotSummary,
+    pub summary: BackupSummary,
     pub nodes: Vec<BookmarkNode>,
 }
 
@@ -57,9 +57,9 @@ pub fn save(
     data_dir: &Path,
     instance_id: &str,
     tool: &str,
-    mut data: SnapshotData,
+    mut data: BackupData,
     now_ms: u64,
-) -> io::Result<SnapshotResult> {
+) -> io::Result<BackupResult> {
     if !valid_id(instance_id) {
         return Err(invalid(format!("invalid instance ID {instance_id:?}")));
     }
@@ -82,11 +82,11 @@ pub fn save(
             BookmarkKind::Separator => {}
         }
     }
-    let snapshot_id = new_id(now_ms);
-    let stored = StoredSnapshot {
+    let backup_id = new_id(now_ms);
+    let stored = StoredBackup {
         version: FORMAT_VERSION,
-        summary: SnapshotSummary {
-            snapshot_id: snapshot_id.clone(),
+        summary: BackupSummary {
+            backup_id: backup_id.clone(),
             instance_id: instance_id.to_owned(),
             taken_at: now_ms,
             tool: tool.to_owned(),
@@ -107,52 +107,52 @@ pub fn save(
     // Synced on every save, so a retry after a failed sync still syncs them.
     store::sync_dir(data_dir)?;
     store::sync_dir(&root)?;
-    let tmp = dir.join(format!("{snapshot_id}.tmp"));
+    let tmp = dir.join(format!("{backup_id}.tmp"));
     let written = store::write_private_file(&tmp, &compressed)
-        .and_then(|()| fs::rename(&tmp, dir.join(format!("{snapshot_id}{SUFFIX}"))));
+        .and_then(|()| fs::rename(&tmp, dir.join(format!("{backup_id}{SUFFIX}"))));
     if let Err(err) = written {
         let _ = fs::remove_file(&tmp);
         return Err(err);
     }
-    // A call that changes bookmarks relies on this snapshot surviving a crash.
+    // A call that changes bookmarks relies on this backup surviving a crash.
     store::sync_dir(&dir)?;
-    // The snapshot is saved; failing to trim old ones must not undo that.
-    if let Err(err) = apply_retention(&dir, now_ms, &snapshot_id) {
-        tracing::warn!(%err, %instance_id, "could not remove old snapshots");
+    // The backup is saved; failing to trim old ones must not undo that.
+    if let Err(err) = apply_retention(&dir, now_ms, &backup_id) {
+        tracing::warn!(%err, %instance_id, "could not remove old backups");
     }
-    Ok(SnapshotResult {
-        snapshot_id,
+    Ok(BackupResult {
+        backup_id,
         folder_count,
         bookmark_count,
     })
 }
 
-/// Summaries of every snapshot, or of one browser's, newest first.
-pub fn list(data_dir: &Path, instance_id: Option<&str>) -> io::Result<Vec<SnapshotSummary>> {
+/// Summaries of every backup, or of one browser's, newest first.
+pub fn list(data_dir: &Path, instance_id: Option<&str>) -> io::Result<Vec<BackupSummary>> {
     let mut summaries = Vec::new();
     for dir in instance_dirs(data_dir, instance_id)? {
-        for id in snapshot_ids(&dir)? {
+        for id in backup_ids(&dir)? {
             match read_file(&dir.join(format!("{id}{SUFFIX}"))) {
-                Ok(snapshot) => summaries.push(snapshot.summary),
+                Ok(backup) => summaries.push(backup.summary),
                 // Removed by retention since the directory was read.
                 Err(err) if err.kind() == io::ErrorKind::NotFound => {}
                 Err(err) => return Err(err),
             }
         }
     }
-    summaries.sort_by(|a, b| b.snapshot_id.cmp(&a.snapshot_id));
+    summaries.sort_by(|a, b| b.backup_id.cmp(&a.backup_id));
     Ok(summaries)
 }
 
-/// The snapshot with `snapshot_id`, from any browser.
-pub fn read(data_dir: &Path, snapshot_id: &str) -> io::Result<Option<StoredSnapshot>> {
-    if !valid_id(snapshot_id) {
+/// The backup with `backup_id`, from any browser.
+pub fn read(data_dir: &Path, backup_id: &str) -> io::Result<Option<StoredBackup>> {
+    if !valid_id(backup_id) {
         return Ok(None);
     }
     for dir in instance_dirs(data_dir, None)? {
-        let path = dir.join(format!("{snapshot_id}{SUFFIX}"));
+        let path = dir.join(format!("{backup_id}{SUFFIX}"));
         match read_file(&path) {
-            Ok(snapshot) => return Ok(Some(snapshot)),
+            Ok(backup) => return Ok(Some(backup)),
             Err(err) if err.kind() == io::ErrorKind::NotFound => {}
             Err(err) => return Err(err),
         }
@@ -160,20 +160,20 @@ pub fn read(data_dir: &Path, snapshot_id: &str) -> io::Result<Option<StoredSnaps
     Ok(None)
 }
 
-fn read_file(path: &Path) -> io::Result<StoredSnapshot> {
+fn read_file(path: &Path) -> io::Result<StoredBackup> {
     let compressed = store::read_private(path, 0o077)?;
     let mut json = Vec::new();
     GzDecoder::new(compressed.as_slice()).read_to_end(&mut json)?;
-    let snapshot: StoredSnapshot = serde_json::from_slice(&json)
+    let backup: StoredBackup = serde_json::from_slice(&json)
         .map_err(|err| invalid(format!("{}: {err}", path.display())))?;
-    if snapshot.version != FORMAT_VERSION {
+    if backup.version != FORMAT_VERSION {
         return Err(invalid(format!(
-            "{}: unsupported snapshot version {}",
+            "{}: unsupported backup version {}",
             path.display(),
-            snapshot.version
+            backup.version
         )));
     }
-    Ok(snapshot)
+    Ok(backup)
 }
 
 fn instance_dirs(data_dir: &Path, instance_id: Option<&str>) -> io::Result<Vec<PathBuf>> {
@@ -206,8 +206,8 @@ fn instance_dirs(data_dir: &Path, instance_id: Option<&str>) -> io::Result<Vec<P
     Ok(dirs)
 }
 
-/// Snapshot IDs in `dir`, oldest first.
-fn snapshot_ids(dir: &Path) -> io::Result<Vec<String>> {
+/// Backup IDs in `dir`, oldest first.
+fn backup_ids(dir: &Path) -> io::Result<Vec<String>> {
     let mut ids = Vec::new();
     for entry in fs::read_dir(dir)? {
         let name = entry?.file_name();
@@ -221,10 +221,10 @@ fn snapshot_ids(dir: &Path) -> io::Result<Vec<String>> {
     Ok(ids)
 }
 
-/// Removes snapshots retention does not keep; never `saved`, even if a clock
+/// Removes backups retention does not keep; never `saved`, even if a clock
 /// that moved back makes it look old.
 fn apply_retention(dir: &Path, now_ms: u64, saved: &str) -> io::Result<()> {
-    let ids = snapshot_ids(dir)?;
+    let ids = backup_ids(dir)?;
     let mut keep = retained(&ids, now_ms);
     keep.insert(saved);
     for id in ids.iter().filter(|id| !keep.contains(id.as_str())) {
@@ -255,18 +255,18 @@ fn retained(ids: &[String], now_ms: u64) -> HashSet<&str> {
     keep
 }
 
-/// `snap_<unix ms, 13 digits>_<random>`, so IDs sort by time.
+/// `bak_<unix ms, 13 digits>_<random>`, so IDs sort by time.
 fn new_id(now_ms: u64) -> String {
     let mut bytes = [0u8; 5];
     getrandom::fill(&mut bytes).expect("OS random number generator unavailable");
     format!(
-        "snap_{now_ms:013}_{}",
+        "bak_{now_ms:013}_{}",
         BASE32_NOPAD.encode(&bytes).to_ascii_lowercase()
     )
 }
 
 fn taken_at(id: &str) -> Option<u64> {
-    let rest = id.strip_prefix("snap_")?;
+    let rest = id.strip_prefix("bak_")?;
     let (ms, random) = rest.split_once('_')?;
     (ms.len() == 13 && valid_id(random)).then(|| ms.parse().ok())?
 }
@@ -310,9 +310,9 @@ mod tests {
     const NOW: u64 = 1_800_000_000_000;
 
     #[test]
-    fn saves_lists_and_reads_snapshots() {
+    fn saves_lists_and_reads_backups() {
         let dir = tempfile::tempdir().unwrap();
-        let data = SnapshotData {
+        let data = BackupData {
             note: Some("before cleanup".into()),
             nodes: vec![
                 node("2", BookmarkKind::Folder),
@@ -320,44 +320,42 @@ mod tests {
                 node("4", BookmarkKind::Separator),
             ],
         };
-        let saved = save(dir.path(), "tgt_a", "bookmarks_export_snapshot", data, NOW).unwrap();
+        let saved = save(dir.path(), "tgt_a", "bookmarks_backup", data, NOW).unwrap();
         assert_eq!((saved.folder_count, saved.bookmark_count), (1, 1));
-        assert!(saved.snapshot_id.starts_with("snap_1800000000000_"));
+        assert!(saved.backup_id.starts_with("bak_1800000000000_"));
 
-        let later = SnapshotData {
+        let later = BackupData {
             note: None,
             nodes: vec![],
         };
         let other = save(dir.path(), "tgt_b", "bookmarks_delete", later, NOW + 1).unwrap();
         let all = list(dir.path(), None).unwrap();
         assert_eq!(
-            all.iter()
-                .map(|s| s.snapshot_id.as_str())
-                .collect::<Vec<_>>(),
-            [other.snapshot_id.as_str(), saved.snapshot_id.as_str()]
+            all.iter().map(|s| s.backup_id.as_str()).collect::<Vec<_>>(),
+            [other.backup_id.as_str(), saved.backup_id.as_str()]
         );
         assert_eq!(list(dir.path(), Some("tgt_a")).unwrap().len(), 1);
         assert!(list(dir.path(), Some("tgt_none")).unwrap().is_empty());
         assert!(list(dir.path(), Some("../x")).unwrap().is_empty());
 
-        let read_back = read(dir.path(), &saved.snapshot_id).unwrap().unwrap();
-        assert_eq!(read_back.summary.tool, "bookmarks_export_snapshot");
+        let read_back = read(dir.path(), &saved.backup_id).unwrap().unwrap();
+        assert_eq!(read_back.summary.tool, "bookmarks_backup");
         assert_eq!(read_back.summary.note.as_deref(), Some("before cleanup"));
         assert_eq!(read_back.nodes.len(), 3);
         assert!(read_back.nodes.iter().all(|n| n.children.is_none()));
-        assert!(read(dir.path(), "snap_nope").unwrap().is_none());
+        assert!(read(dir.path(), "bak_nope").unwrap().is_none());
         assert!(read(dir.path(), "../../etc").unwrap().is_none());
     }
 
     #[test]
     fn rejects_long_notes_and_bad_instance_ids() {
         let dir = tempfile::tempdir().unwrap();
-        let long = SnapshotData {
+        let long = BackupData {
             note: Some("x".repeat(201)),
             nodes: vec![],
         };
         assert!(save(dir.path(), "tgt_a", "t", long, NOW).is_err());
-        let empty = SnapshotData {
+        let empty = BackupData {
             note: None,
             nodes: vec![],
         };
@@ -368,7 +366,7 @@ mod tests {
     fn keeps_the_newest_fifty_and_the_first_of_each_recent_day() {
         let ids: Vec<String> = (0..80u64)
             // One every 6 hours, ending at NOW.
-            .map(|i| format!("snap_{:013}_aaaaaaaa", NOW - (79 - i) * 6 * 60 * 60 * 1000))
+            .map(|i| format!("bak_{:013}_aaaaaaaa", NOW - (79 - i) * 6 * 60 * 60 * 1000))
             .collect();
         let keep = retained(&ids, NOW);
         for id in ids.iter().rev().take(50) {
@@ -387,20 +385,20 @@ mod tests {
         assert_eq!(days.len(), older.len());
         assert!(!older.is_empty());
 
-        let ancient = vec![format!("snap_{:013}_aaaaaaaa", NOW - 20 * DAY_MS)];
+        let ancient = vec![format!("bak_{:013}_aaaaaaaa", NOW - 20 * DAY_MS)];
         let mut with_ancient = ancient.clone();
         with_ancient.extend(ids.clone());
         assert!(!retained(&with_ancient, NOW).contains(ancient[0].as_str()));
     }
 
     #[test]
-    fn a_new_snapshot_survives_retention_even_if_the_clock_moved_back() {
+    fn a_new_backup_survives_retention_even_if_the_clock_moved_back() {
         let dir = tempfile::tempdir().unwrap();
-        let empty = || SnapshotData {
+        let empty = || BackupData {
             note: None,
             nodes: vec![],
         };
-        // The day's first snapshot and the newest fifty are all kept anyway,
+        // The day's first backup and the newest fifty are all kept anyway,
         // so only the rule for the just-saved one protects the last save.
         let earlier_day = (NOW / DAY_MS - 5) * DAY_MS;
         save(dir.path(), "tgt_a", "t", empty(), earlier_day).unwrap();
@@ -408,14 +406,14 @@ mod tests {
             save(dir.path(), "tgt_a", "t", empty(), NOW + i).unwrap();
         }
         let saved = save(dir.path(), "tgt_a", "t", empty(), earlier_day + 1000).unwrap();
-        assert!(read(dir.path(), &saved.snapshot_id).unwrap().is_some());
+        assert!(read(dir.path(), &saved.backup_id).unwrap().is_some());
     }
 
     #[cfg(unix)]
     #[test]
     fn refuses_directories_others_can_reach_or_symlinks() {
         use std::os::unix::fs::PermissionsExt;
-        let empty = || SnapshotData {
+        let empty = || BackupData {
             note: None,
             nodes: vec![],
         };
@@ -439,7 +437,7 @@ mod tests {
     fn retention_removes_files() {
         let dir = tempfile::tempdir().unwrap();
         for i in 0..55u64 {
-            let data = SnapshotData {
+            let data = BackupData {
                 note: None,
                 nodes: vec![],
             };

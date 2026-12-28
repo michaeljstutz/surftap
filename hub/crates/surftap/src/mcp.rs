@@ -18,9 +18,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use surftap_protocol::{
-    Access, BatchArgs, BatchResult, Capabilities, CreateArgs, DeleteArgs, ExportSnapshotArgs,
+    Access, BackupArgs, BackupResult, BatchArgs, BatchResult, Capabilities, CreateArgs, DeleteArgs,
     GetArgs, GetChildrenArgs, GetTreeArgs, MoveArgs, MutationResult, NodesResult, SearchArgs,
-    SearchResult, SnapshotResult, UpdateArgs,
+    SearchResult, UpdateArgs,
 };
 
 use crate::approvals::Waited;
@@ -276,20 +276,15 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Save a snapshot of a browser's whole bookmark tree on the hub, with an optional `note`, and return its `snapshotId` and folder and bookmark counts. The user can list and view snapshots with `surftap snapshots`. Needs the browser's read access, like bookmarks_get_tree."
+        description = "Save a backup of a browser's whole bookmark tree on the hub, with an optional `note`, and return its `backupId` and folder and bookmark counts. The user can list and view backups with `surftap backups`. Needs the browser's read access, like bookmarks_get_tree."
     )]
-    async fn bookmarks_export_snapshot(
+    async fn bookmarks_backup(
         &self,
-        Parameters(args): Parameters<ToolArgs<ExportSnapshotArgs>>,
+        Parameters(args): Parameters<ToolArgs<BackupArgs>>,
         Extension(parts): Extension<Parts>,
-    ) -> Result<Json<Targeted<SnapshotResult>>, ErrorData> {
-        self.forward(
-            &parts,
-            "bookmarks_export_snapshot",
-            &args.target,
-            &args.args,
-        )
-        .await
+    ) -> Result<Json<Targeted<BackupResult>>, ErrorData> {
+        self.forward(&parts, "bookmarks_backup", &args.target, &args.args)
+            .await
     }
 
     #[tool(
@@ -305,7 +300,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Rename a bookmark or folder, or change a bookmark's http or https URL, by ID. Roots and managed bookmarks cannot be changed. The browser saves a snapshot of the whole tree on the hub first and returns its `snapshotId`; if the snapshot cannot be saved, nothing changes (code snapshot_failed). Needs the browser's write access, like bookmarks_create."
+        description = "Rename a bookmark or folder, or change a bookmark's http or https URL, by ID. Roots and managed bookmarks cannot be changed. The browser saves a backup of the whole tree on the hub first and returns its `backupId`; if the backup cannot be saved, nothing changes (code backup_failed). Needs the browser's write access, like bookmarks_create."
     )]
     async fn bookmarks_update(
         &self,
@@ -317,7 +312,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Move a bookmark or folder, by ID, into the folder `parentId` and/or to `index`, its position counting from 0 once moved (the end by default). A folder cannot move into itself or a folder inside it; roots and managed bookmarks cannot move. Snapshots first like bookmarks_update. Needs the browser's write access, like bookmarks_create."
+        description = "Move a bookmark or folder, by ID, into the folder `parentId` and/or to `index`, its position counting from 0 once moved (the end by default). A folder cannot move into itself or a folder inside it; roots and managed bookmarks cannot move. Backups first like bookmarks_update. Needs the browser's write access, like bookmarks_create."
     )]
     async fn bookmarks_move(
         &self,
@@ -329,7 +324,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Delete a bookmark or folder by ID and return it as it was. A folder that is not empty needs `recursive: true` (otherwise code not_empty, with its childCount). Roots and managed bookmarks cannot be deleted. Snapshots first like bookmarks_update, so the user can recover what was deleted; if the folder changed while the snapshot was saved, nothing is deleted (code conflict) and you should read it again. Needs the browser's delete access, which the user grants separately from write access."
+        description = "Delete a bookmark or folder by ID and return it as it was. A folder that is not empty needs `recursive: true` (otherwise code not_empty, with its childCount). Roots and managed bookmarks cannot be deleted. Backups first like bookmarks_update, so the user can recover what was deleted; if the folder changed while the backup was saved, nothing is deleted (code conflict) and you should read it again. Needs the browser's delete access, which the user grants separately from write access."
     )]
     async fn bookmarks_delete(
         &self,
@@ -341,7 +336,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Run up to 5,000 create, update, move, and delete operations in order, with one approval and one snapshot. Each operation takes the same fields as its single tool plus `op`; a create may declare `ref` (such as `$daily`) and later operations can use it as an `id` or `parentId`, for example to create a folder and fill it. Every operation is checked against the tree as the earlier ones leave it before anything changes, so a batch that cannot run changes nothing. `dryRun: true` returns the planned changes with paths and needs only read access. Otherwise it needs write access for creates, updates, and moves and delete access for deletes, and saves a snapshot first unless it only creates. Unless it is a dry run, a batch of more than 200 operations, or whose deletes remove more than 50 items, always asks the user to approve and confirm it, even in an unlock window. With `stopOnError` (default true) it stops at the first failure; the result lists each operation's status, the IDs refs were given, and the `snapshotId` to restore from; if the nodes would make the result too large, later outcomes leave them out, so read those again."
+        description = "Run up to 5,000 create, update, move, and delete operations in order, with one approval and one backup. Each operation takes the same fields as its single tool plus `op`; a create may declare `ref` (such as `$daily`) and later operations can use it as an `id` or `parentId`, for example to create a folder and fill it. Every operation is checked against the tree as the earlier ones leave it before anything changes, so a batch that cannot run changes nothing. `dryRun: true` returns the planned changes with paths and needs only read access. Otherwise it needs write access for creates, updates, and moves and delete access for deletes, and saves a backup first unless it only creates. Unless it is a dry run, a batch of more than 200 operations, or whose deletes remove more than 50 items, always asks the user to approve and confirm it, even in an unlock window. With `stopOnError` (default true) it stops at the first failure; the result lists each operation's status, the IDs refs were given, and the `backupId` to restore from; if the nodes would make the result too large, later outcomes leave them out, so read those again."
     )]
     async fn bookmarks_batch(
         &self,
@@ -515,7 +510,7 @@ fn checked_result(tool: &str, result: serde_json::Value) -> Result<serde_json::V
             via::<NodesResult>(result)
         }
         "bookmarks_search" => via::<SearchResult>(result),
-        "bookmarks_export_snapshot" => via::<SnapshotResult>(result),
+        "bookmarks_backup" => via::<BackupResult>(result),
         "bookmarks_create" | "bookmarks_update" | "bookmarks_move" | "bookmarks_delete" => {
             via::<MutationResult>(result)
         }

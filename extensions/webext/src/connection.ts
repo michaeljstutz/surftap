@@ -12,8 +12,8 @@ import {
   type ExtensionMessage,
   type ExtensionMeta,
   type HubMessage,
-  type SnapshotData,
-  type SnapshotResult,
+  type BackupData,
+  type BackupResult,
 } from './protocol';
 import { ToolError } from './errors';
 
@@ -21,8 +21,8 @@ export type ToolCall = Extract<HubMessage, { type: 'call' }>;
 export type StatusMessage = Extract<ExtensionMessage, { type: 'status' }>;
 /** A call is waiting for the user; its answer follows on the same call ID. */
 export type OnPending = (pending: { requestId: string; expiresAt: string }) => void;
-/** Sends a snapshot to the hub for this call; rejects if it was not saved. */
-export type SaveSnapshot = (data: SnapshotData) => Promise<SnapshotResult>;
+/** Sends a backup to the hub for this call; rejects if it was not saved. */
+export type SaveBackup = (data: BackupData) => Promise<BackupResult>;
 /**
  * Runs a tool call; resolves to `call_result` or `call_error`, never
  * rejects. Calls `onPending` first if the call waits for approval.
@@ -30,7 +30,7 @@ export type SaveSnapshot = (data: SnapshotData) => Promise<SnapshotResult>;
 export type Dispatch = (
   call: ToolCall,
   onPending: OnPending,
-  saveSnapshot?: SaveSnapshot,
+  saveBackup?: SaveBackup,
 ) => Promise<ExtensionMessage>;
 
 /** How long to wait for `pong` before treating the socket as dead. */
@@ -75,10 +75,10 @@ export class Connection {
   /** The channel once the handshake completed. */
   private ready: Channel | undefined;
   private statusQueue: Promise<void> = Promise.resolve();
-  /** Calls waiting for the hub to save their snapshot, by call ID. */
-  private readonly snapshots = new Map<
+  /** Calls waiting for the hub to save their backup, by call ID. */
+  private readonly backups = new Map<
     number,
-    { resolve(result: SnapshotResult): void; reject(error: Error): void }
+    { resolve(result: BackupResult): void; reject(error: Error): void }
   >();
   private readonly stopping = new AbortController();
   private wake: (() => void) | undefined;
@@ -109,7 +109,7 @@ export class Connection {
 
   /**
    * Reports the gate state to the hub, if connected. Reports go one at a
-   * time, so an older snapshot never lands after a newer one.
+   * time, so an older report never lands after a newer one.
    */
   sendStatus(): Promise<void> {
     const report = async () => {
@@ -229,12 +229,12 @@ export class Connection {
       this.channel = undefined;
       this.ready = undefined;
       channel.close();
-      for (const waiter of this.snapshots.values()) {
+      for (const waiter of this.backups.values()) {
         waiter.reject(
-          new ToolError('internal', 'the hub connection closed before the snapshot was saved'),
+          new ToolError('internal', 'the hub connection closed before the backup was saved'),
         );
       }
-      this.snapshots.clear();
+      this.backups.clear();
       this.options.onClosed?.();
     }
   }
@@ -262,13 +262,13 @@ export class Connection {
         void this.runCall(channel, message);
         continue;
       }
-      if (message.type === 'snapshot_saved' || message.type === 'snapshot_failed') {
-        const waiter = this.snapshots.get(message.callId);
-        this.snapshots.delete(message.callId);
-        if (message.type === 'snapshot_saved') {
-          waiter?.resolve(message.snapshot);
+      if (message.type === 'backup_saved' || message.type === 'backup_failed') {
+        const waiter = this.backups.get(message.callId);
+        this.backups.delete(message.callId);
+        if (message.type === 'backup_saved') {
+          waiter?.resolve(message.backup);
         } else {
-          waiter?.reject(new ToolError('internal', `snapshot not saved: ${message.message}`));
+          waiter?.reject(new ToolError('internal', `backup not saved: ${message.message}`));
         }
         continue;
       }
@@ -295,7 +295,7 @@ export class Connection {
         ({ requestId, expiresAt }) => {
           trySend(channel, { type: 'call_pending', callId: call.callId, requestId, expiresAt });
         },
-        (data) => this.saveSnapshot(channel, call.callId, data),
+        (data) => this.saveBackup(channel, call.callId, data),
       );
       for (const message of splitReply(reply)) {
         trySend(channel, message);
@@ -305,23 +305,19 @@ export class Connection {
     }
   }
 
-  private saveSnapshot(
-    channel: Channel,
-    callId: number,
-    data: SnapshotData,
-  ): Promise<SnapshotResult> {
-    if (this.ready !== channel || this.snapshots.has(callId)) {
-      return Promise.reject(new ToolError('internal', 'cannot send a snapshot now'));
+  private saveBackup(channel: Channel, callId: number, data: BackupData): Promise<BackupResult> {
+    if (this.ready !== channel || this.backups.has(callId)) {
+      return Promise.reject(new ToolError('internal', 'cannot send a backup now'));
     }
-    return new Promise<SnapshotResult>((resolve, reject) => {
-      this.snapshots.set(callId, { resolve, reject });
+    return new Promise<BackupResult>((resolve, reject) => {
+      this.backups.set(callId, { resolve, reject });
       try {
         for (const piece of splitText(JSON.stringify(data))) {
-          channel.send({ type: 'snapshot_part', callId, ...piece });
+          channel.send({ type: 'backup_part', callId, ...piece });
         }
       } catch {
-        this.snapshots.delete(callId);
-        reject(new ToolError('internal', 'the hub connection closed before the snapshot was sent'));
+        this.backups.delete(callId);
+        reject(new ToolError('internal', 'the hub connection closed before the backup was sent'));
       }
     });
   }

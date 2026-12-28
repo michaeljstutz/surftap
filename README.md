@@ -62,7 +62,7 @@ The hub listens on port `8277` inside the container (published on host
 loopback only) and exposes `GET /healthz` for health checks. `/data` is a
 named volume holding the hub's identity key (`hub.key`), the local admin key
 (`admin.key`) and admin socket (`admin.sock`), paired-extension state, MCP token hashes, and bookmark
-snapshots (`snapshots/`). Outside Docker the data dir defaults to
+backups (`backups/`). Outside Docker the data dir defaults to
 `$XDG_DATA_HOME/surftap` or `~/.local/share/surftap` (`SURFTAP_DATA_DIR`
 overrides). Only one hub can serve from a data dir at a time. The hub refuses to
 start unless the data dir, its state, and both keys are owned by the user
@@ -110,7 +110,7 @@ Tailscale, start the hub with `SURFTAP_PUBLIC_URL` (for example
   connections, and the tools the hub offers
 - [Approvals and browser settings](./docs/approvals.md): approval cards,
   unlock windows, Pause all, access settings, and protected folders
-- [Snapshots and restore](./docs/snapshots.md): automatic snapshots, export,
+- [Backups and restore](./docs/backups.md): automatic backups, export,
   diff, and restore
 - [Admin web UI and activity](./docs/admin.md): signing in, managing browsers
   and tokens, and the record of calls to browsers

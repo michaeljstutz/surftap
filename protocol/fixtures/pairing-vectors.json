@@ -74,7 +74,7 @@
     }
   ],
   "profile": "main",
-  "protocolVersion": 2,
+  "protocolVersion": 3,
   "secret": "3a5c910ef72268b40dc3",
   "secretEncodings": [
     {

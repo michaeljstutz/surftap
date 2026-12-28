@@ -2,7 +2,7 @@ mod common;
 
 use common::{
     admin_client, admin_request, bookmark, extension_instance_id, extension_key, folder,
-    handshake_as, recv, send, send_snapshot, spawn_hub,
+    handshake_as, recv, send, send_backup, spawn_hub,
 };
 use reqwest::Method;
 use serde_json::{Value, json};
@@ -171,10 +171,10 @@ async fn list_targets_ranks_matches_and_records_token_use() {
     assert_eq!(
         names,
         [
+            "bookmarks_backup",
             "bookmarks_batch",
             "bookmarks_create",
             "bookmarks_delete",
-            "bookmarks_export_snapshot",
             "bookmarks_get",
             "bookmarks_get_children",
             "bookmarks_get_tree",
@@ -1156,14 +1156,14 @@ async fn list_targets_shows_the_reported_status() {
 }
 
 #[tokio::test]
-async fn export_snapshot_saves_what_the_browser_sends() {
+async fn export_backup_saves_what_the_browser_sends() {
     let hub = spawn_hub(&[]).await;
     let token = create_token(&hub, "agent").await;
     let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
     let request = tool_call(
         &hub,
         &token,
-        "bookmarks_export_snapshot",
+        "bookmarks_backup",
         json!({"target": extension_instance_id(), "note": "before cleanup"}),
     );
     let extension = async {
@@ -1179,57 +1179,57 @@ async fn export_snapshot_saves_what_the_browser_sends() {
         for (piece, last) in [(first, false), (rest, true)] {
             send(
                 &mut socket,
-                json!({"type": "snapshot_part", "callId": id, "data": piece, "last": last}),
+                json!({"type": "backup_part", "callId": id, "data": piece, "last": last}),
             )
             .await;
         }
         let saved = recv(&mut socket).await;
-        assert_eq!(saved["type"], "snapshot_saved", "{saved}");
+        assert_eq!(saved["type"], "backup_saved", "{saved}");
         assert_eq!(saved["callId"], id);
         send(
             &mut socket,
-            json!({"type": "call_result", "callId": id, "result": saved["snapshot"]}),
+            json!({"type": "call_result", "callId": id, "result": saved["backup"]}),
         )
         .await;
-        saved["snapshot"]["snapshotId"].as_str().unwrap().to_owned()
+        saved["backup"]["backupId"].as_str().unwrap().to_owned()
     };
-    let (body, snapshot_id) = tokio::join!(request, extension);
+    let (body, backup_id) = tokio::join!(request, extension);
     let result = &body["result"]["structuredContent"];
-    assert_eq!(result["snapshotId"], snapshot_id.as_str(), "{body}");
+    assert_eq!(result["backupId"], backup_id.as_str(), "{body}");
     assert_eq!(result["folderCount"], 1);
     assert_eq!(result["bookmarkCount"], 1);
 
     let client = admin_client(&hub);
     let mut out = Vec::new();
-    surftap::client::list_snapshots(&client, Some(&extension_instance_id()), &mut out)
+    surftap::client::list_backups(&client, Some(&extension_instance_id()), &mut out)
         .await
         .unwrap();
     let listed = String::from_utf8(std::mem::take(&mut out)).unwrap();
-    assert!(listed.starts_with(&snapshot_id), "{listed}");
+    assert!(listed.starts_with(&backup_id), "{listed}");
     assert!(
-        listed.contains("bookmarks_export_snapshot  1 folders, 1 bookmarks  \"before cleanup\""),
+        listed.contains("bookmarks_backup  1 folders, 1 bookmarks  \"before cleanup\""),
         "{listed}"
     );
-    surftap::client::list_snapshots(&client, Some("tgt_other"), &mut out)
+    surftap::client::list_backups(&client, Some("tgt_other"), &mut out)
         .await
         .unwrap();
     assert_eq!(
         String::from_utf8(std::mem::take(&mut out)).unwrap(),
-        "No snapshots.\n"
+        "No backups.\n"
     );
 
-    surftap::client::show_snapshot(&client, &snapshot_id, &mut out)
+    surftap::client::show_backup(&client, &backup_id, &mut out)
         .await
         .unwrap();
     let shown: Value = serde_json::from_slice(&out).unwrap();
     assert_eq!(shown["instanceId"], extension_instance_id());
     assert_eq!(shown["nodes"][1]["path"], "/bar/T");
     assert!(
-        surftap::client::show_snapshot(&client, "snap_nope", &mut Vec::new())
+        surftap::client::show_backup(&client, "bak_nope", &mut Vec::new())
             .await
             .unwrap_err()
             .to_string()
-            .contains("no snapshot snap_nope")
+            .contains("no backup bak_nope")
     );
 }
 
@@ -1242,17 +1242,17 @@ async fn comparing_with_the_browser_keeps_a_baseline_retention_removes() {
         folder("1", "0", "Bar", "/bar"),
         bookmark("5", "1", "Rust", "/bar/Rust")
     ]);
-    // The day's first snapshot is kept regardless; the baseline after it
+    // The day's first backup is kept regardless; the baseline after it
     // is not once 50 newer ones exist.
     let mut ids = Vec::new();
     for _ in 0..51 {
         let request = tool_call(
             &hub,
             &token,
-            "bookmarks_export_snapshot",
+            "bookmarks_backup",
             json!({"target": extension_instance_id()}),
         );
-        let ((_, id), _) = tokio::join!(send_snapshot(&mut socket, nodes.clone(), false), request);
+        let ((_, id), _) = tokio::join!(send_backup(&mut socket, nodes.clone(), false), request);
         ids.push(id);
         // Distinct milliseconds keep the IDs in the order they were taken.
         tokio::time::sleep(std::time::Duration::from_millis(2)).await;
@@ -1262,8 +1262,8 @@ async fn comparing_with_the_browser_keeps_a_baseline_retention_removes() {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let now = json!([folder("1", "0", "Bar", "/bar")]);
     let (diffed, _) = tokio::join!(
-        surftap::client::diff_snapshots(&client, baseline, None, &mut out, &mut err),
-        send_snapshot(&mut socket, now, false),
+        surftap::client::diff_backups(&client, baseline, None, &mut out, &mut err),
+        send_backup(&mut socket, now, false),
     );
     diffed.unwrap();
     let out = String::from_utf8(out).unwrap();
@@ -1271,7 +1271,7 @@ async fn comparing_with_the_browser_keeps_a_baseline_retention_removes() {
         out.contains("Removed (1):\n  /bar/Rust  https://5.example/\n"),
         "{out}"
     );
-    let gone = admin_request(&hub, Method::GET, &format!("/snapshots/{baseline}"), &[]).await;
+    let gone = admin_request(&hub, Method::GET, &format!("/backups/{baseline}"), &[]).await;
     assert_eq!(gone.status(), 404, "retention removed the baseline");
 }
 
@@ -1291,10 +1291,10 @@ async fn restores_run_as_one_batch_the_browser_approves() {
     let request = tool_call(
         &hub,
         &token,
-        "bookmarks_export_snapshot",
+        "bookmarks_backup",
         json!({"target": extension_instance_id()}),
     );
-    let ((_, snapshot), _) = tokio::join!(send_snapshot(&mut socket, then, false), request);
+    let ((_, backup), _) = tokio::join!(send_backup(&mut socket, then, false), request);
     let now = json!([
         bar,
         bookmark("5", "1", "Rust Lang", "/bar/Rust Lang"),
@@ -1308,10 +1308,10 @@ async fn restores_run_as_one_batch_the_browser_approves() {
 
     let client = admin_client(&hub);
     let (mut out, mut yes) = (Vec::new(), "y\n".as_bytes());
-    let (restored, batch_snapshot) = tokio::join!(
-        surftap::client::restore_snapshot(&client, &snapshot, false, &mut yes, &mut out),
+    let (restored, batch_backup) = tokio::join!(
+        surftap::client::restore_backup(&client, &backup, false, &mut yes, &mut out),
         async {
-            let (call, _) = send_snapshot(&mut socket, now.clone(), true).await;
+            let (call, _) = send_backup(&mut socket, now.clone(), true).await;
             assert_eq!(call["args"], json!({"note": "before planning a restore"}));
             // The batch, under the admin's name, through the usual gate.
             let call = recv(&mut socket).await;
@@ -1328,12 +1328,12 @@ async fn restores_run_as_one_batch_the_browser_approves() {
             let data = json!({"nodes": now}).to_string();
             send(
                 &mut socket,
-                json!({"type": "snapshot_part", "callId": id, "data": data, "last": true}),
+                json!({"type": "backup_part", "callId": id, "data": data, "last": true}),
             )
             .await;
             let saved = recv(&mut socket).await;
-            assert_eq!(saved["type"], "snapshot_saved", "{saved}");
-            let snapshot_id = saved["snapshot"]["snapshotId"].clone();
+            assert_eq!(saved["type"], "backup_saved", "{saved}");
+            let backup_id = saved["backup"]["backupId"].clone();
             send(
                 &mut socket,
                 json!({"type": "call_result", "callId": id, "result": {
@@ -1343,11 +1343,11 @@ async fn restores_run_as_one_batch_the_browser_approves() {
                         {"index": 2, "op": "create", "status": "failed", "error": {"code": "internal", "message": "the browser said no"}}
                     ],
                     "complete": false,
-                    "snapshotId": snapshot_id
+                    "backupId": backup_id
                 }}),
             )
             .await;
-            snapshot_id.as_str().unwrap().to_owned()
+            backup_id.as_str().unwrap().to_owned()
         },
     );
     assert!(
@@ -1358,29 +1358,27 @@ async fn restores_run_as_one_batch_the_browser_approves() {
     );
     let out = String::from_utf8(out).unwrap();
     assert!(
-        out.contains(&format!("Restoring {snapshot} over the bookmarks now (")),
+        out.contains(&format!("Restoring {backup} over the bookmarks now (")),
         "{out}"
     );
     for line in [
         "  update  /bar/Rust Lang  title \"Rust\"\n",
         "  create  /bar/Dev  (folder)\n",
         "  create  /bar/Dev/Docs  https://7.example/\n",
-        "Keeping 1 items added since the snapshot.\n",
+        "Keeping 1 items added since the backup.\n",
         "Apply these 3 changes? [y/N] ",
         "Applied 2 of 3 changes.\n",
         "Failed at /bar/Dev/Docs: the browser said no\n",
     ] {
         assert!(out.contains(line), "missing {line:?} in {out}");
     }
-    assert!(out.contains(&format!(
-        "before the restore are in snapshot {batch_snapshot}."
-    )));
+    assert!(out.contains(&format!("before the restore are in backup {batch_backup}.")));
 
     // Declining sends nothing to the browser.
     let (mut out, mut no) = (Vec::new(), "n\n".as_bytes());
     let (declined, _) = tokio::join!(
-        surftap::client::restore_snapshot(&client, &snapshot, false, &mut no, &mut out),
-        send_snapshot(&mut socket, now.clone(), false),
+        surftap::client::restore_backup(&client, &backup, false, &mut no, &mut out),
+        send_backup(&mut socket, now.clone(), false),
     );
     declined.unwrap();
     assert!(
@@ -1392,9 +1390,9 @@ async fn restores_run_as_one_batch_the_browser_approves() {
     // What the browser says comes back escaped.
     let (mut out, mut yes) = (Vec::new(), "y\n".as_bytes());
     let (refused, _) = tokio::join!(
-        surftap::client::restore_snapshot(&client, &snapshot, false, &mut yes, &mut out),
+        surftap::client::restore_backup(&client, &backup, false, &mut yes, &mut out),
         async {
-            send_snapshot(&mut socket, now.clone(), false).await;
+            send_backup(&mut socket, now.clone(), false).await;
             let call = recv(&mut socket).await;
             send(
                 &mut socket,
@@ -1410,10 +1408,10 @@ async fn restores_run_as_one_batch_the_browser_approves() {
     );
 
     // A plan applies once, refused or not.
-    let plan_path = format!("/snapshots/{snapshot}/restore");
+    let plan_path = format!("/backups/{backup}/restore");
     let (planned, _) = tokio::join!(
         admin_request(&hub, Method::POST, &plan_path, &[]),
-        send_snapshot(&mut socket, now, false),
+        send_backup(&mut socket, now, false),
     );
     let plan: Value = planned.json().await.unwrap();
     let apply = format!("/restores/{}", plan["planId"].as_str().unwrap());
@@ -1434,11 +1432,11 @@ async fn restores_run_as_one_batch_the_browser_approves() {
     );
 }
 
-/// Saves a copy of snapshot `id` as another browser's; returns its ID.
+/// Saves a copy of backup `id` as another browser's; returns its ID.
 fn copy_to_other_browser(hub: &common::TestHub, id: &str) -> String {
     use std::io::{Read, Write};
     use std::os::unix::fs::PermissionsExt;
-    let root = hub.data_dir.path().join("snapshots");
+    let root = hub.data_dir.path().join("backups");
     let file = std::fs::read(
         root.join(extension_instance_id())
             .join(format!("{id}.json.gz")),
@@ -1448,15 +1446,15 @@ fn copy_to_other_browser(hub: &common::TestHub, id: &str) -> String {
     flate2::read::GzDecoder::new(file.as_slice())
         .read_to_end(&mut json)
         .unwrap();
-    let mut snapshot: Value = serde_json::from_slice(&json).unwrap();
+    let mut backup: Value = serde_json::from_slice(&json).unwrap();
     let copy = format!("{}_other", &id[..18]);
-    snapshot["snapshotId"] = json!(copy);
-    snapshot["instanceId"] = json!("tgt_other");
+    backup["backupId"] = json!(copy);
+    backup["instanceId"] = json!("tgt_other");
     let dir = root.join("tgt_other");
     std::fs::create_dir(&dir).unwrap();
     std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-    encoder.write_all(snapshot.to_string().as_bytes()).unwrap();
+    encoder.write_all(backup.to_string().as_bytes()).unwrap();
     let path = dir.join(format!("{copy}.json.gz"));
     std::fs::write(&path, encoder.finish().unwrap()).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
@@ -1464,7 +1462,7 @@ fn copy_to_other_browser(hub: &common::TestHub, id: &str) -> String {
 }
 
 #[tokio::test]
-async fn snapshots_compare_with_the_browser_now_and_export() {
+async fn backups_compare_with_the_browser_now_and_export() {
     let hub = spawn_hub(&[]).await;
     let token = create_token(&hub, "agent").await;
     let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
@@ -1479,10 +1477,10 @@ async fn snapshots_compare_with_the_browser_now_and_export() {
     let request = tool_call(
         &hub,
         &token,
-        "bookmarks_export_snapshot",
+        "bookmarks_backup",
         json!({"target": extension_instance_id()}),
     );
-    let ((_, from), _) = tokio::join!(send_snapshot(&mut socket, before, false), request);
+    let ((_, from), _) = tokio::join!(send_backup(&mut socket, before, false), request);
 
     let client = admin_client(&hub);
     let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -1492,12 +1490,12 @@ async fn snapshots_compare_with_the_browser_now_and_export() {
         bookmark("8", "1", "New", "/bar/New"),
     ]);
     let (diffed, (call, to)) = tokio::join!(
-        surftap::client::diff_snapshots(&client, &from, None, &mut out, &mut err),
-        send_snapshot(&mut socket, now, true),
+        surftap::client::diff_backups(&client, &from, None, &mut out, &mut err),
+        send_backup(&mut socket, now, true),
     );
     diffed.unwrap();
     // The hub asks under its own name, through the browser's usual gate.
-    assert_eq!(call["tool"], "bookmarks_export_snapshot");
+    assert_eq!(call["tool"], "bookmarks_backup");
     assert_eq!(call["caller"], "SurfTap admin");
     assert_eq!(call["callerId"], "admin");
     assert_eq!(call["args"], json!({"note": "requested from the admin"}));
@@ -1520,9 +1518,9 @@ Changed (1):
         )
     );
 
-    // Two saved snapshots compare without asking the browser.
+    // Two saved backups compare without asking the browser.
     let mut out = Vec::new();
-    surftap::client::diff_snapshots(&client, &to, Some(&to), &mut out, &mut Vec::new())
+    surftap::client::diff_backups(&client, &to, Some(&to), &mut out, &mut Vec::new())
         .await
         .unwrap();
     assert_eq!(
@@ -1531,7 +1529,7 @@ Changed (1):
     );
 
     let mut html = Vec::new();
-    surftap::client::export_snapshot(&client, &from, &mut html)
+    surftap::client::export_backup(&client, &from, &mut html)
         .await
         .unwrap();
     let html = String::from_utf8(html).unwrap();
@@ -1541,8 +1539,7 @@ Changed (1):
     );
     assert!(html.contains("<DT><H3 PERSONAL_TOOLBAR_FOLDER=\"true\">Bookmarks bar</H3>"));
     assert!(html.contains("<DT><A HREF=\"https://7.example/\">Docs</A>"));
-    let response =
-        admin_request(&hub, Method::GET, &format!("/snapshots/{from}/export"), &[]).await;
+    let response = admin_request(&hub, Method::GET, &format!("/backups/{from}/export"), &[]).await;
     assert_eq!(response.headers()["content-security-policy"], "sandbox");
     assert!(
         response.headers()["content-disposition"]
@@ -1558,7 +1555,7 @@ Changed (1):
         async {
             let started = std::time::Instant::now();
             let diffed =
-                surftap::client::diff_snapshots(&client, &from, None, &mut out, &mut err).await;
+                surftap::client::diff_backups(&client, &from, None, &mut out, &mut err).await;
             assert!(started.elapsed() >= std::time::Duration::from_millis(500));
             diffed
         },
@@ -1583,40 +1580,37 @@ Changed (1):
         "{message}"
     );
 
-    // Snapshots of different browsers do not compare: their IDs differ.
+    // Backups of different browsers do not compare: their IDs differ.
     let other = copy_to_other_browser(&hub, &to);
     let response = admin_request(
         &hub,
         Method::GET,
-        &format!("/snapshots/{from}/diff/{other}"),
+        &format!("/backups/{from}/diff/{other}"),
         &[],
     )
     .await;
     assert_eq!(response.status(), 400);
-    // Nor when the browser answers with another browser's snapshot.
+    // Nor when the browser answers with another browser's backup.
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let (diffed, _) = tokio::join!(
-        surftap::client::diff_snapshots(&client, &from, None, &mut out, &mut err),
+        surftap::client::diff_backups(&client, &from, None, &mut out, &mut err),
         async {
             let call = recv(&mut socket).await;
             send(
                 &mut socket,
                 json!({"type": "call_result", "callId": call["callId"], "result": {
-                    "snapshotId": other, "folderCount": 1, "bookmarkCount": 1
+                    "backupId": other, "folderCount": 1, "bookmarkCount": 1
                 }}),
             )
             .await;
         },
     );
     let message = diffed.unwrap_err().to_string();
-    assert!(
-        message.contains("a snapshot of another browser"),
-        "{message}"
-    );
+    assert!(message.contains("a backup of another browser"), "{message}");
 
     for (path, status) in [
-        ("/targets/tgt_nope/snapshot", 404),
-        ("/snapshots/snap_nope/export", 404),
+        ("/targets/tgt_nope/backup", 404),
+        ("/backups/bak_nope/export", 404),
     ] {
         let method = if path.starts_with("/targets") {
             Method::POST
@@ -1629,7 +1623,7 @@ Changed (1):
 }
 
 #[tokio::test]
-async fn mutations_forward_and_snapshot_under_their_own_name() {
+async fn mutations_forward_and_backup_under_their_own_name() {
     let hub = spawn_hub(&[]).await;
     let token = create_token(&hub, "agent").await;
     let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
@@ -1646,28 +1640,28 @@ async fn mutations_forward_and_snapshot_under_their_own_name() {
         let data = json!({"nodes": [node("5", "/bar/T")]}).to_string();
         send(
             &mut socket,
-            json!({"type": "snapshot_part", "callId": id, "data": data, "last": true}),
+            json!({"type": "backup_part", "callId": id, "data": data, "last": true}),
         )
         .await;
         let saved = recv(&mut socket).await;
-        assert_eq!(saved["type"], "snapshot_saved", "{saved}");
-        let snapshot_id = saved["snapshot"]["snapshotId"].clone();
+        assert_eq!(saved["type"], "backup_saved", "{saved}");
+        let backup_id = saved["backup"]["backupId"].clone();
         send(
             &mut socket,
             json!({"type": "call_result", "callId": id, "result": {
-                "node": node("5", "/bar/New"), "snapshotId": snapshot_id
+                "node": node("5", "/bar/New"), "backupId": backup_id
             }}),
         )
         .await;
-        snapshot_id
+        backup_id
     };
-    let (body, snapshot_id) = tokio::join!(request, extension);
+    let (body, backup_id) = tokio::join!(request, extension);
     let result = &body["result"]["structuredContent"];
     assert_eq!(result["node"]["path"], "/bar/New", "{body}");
-    assert_eq!(result["snapshotId"], snapshot_id);
+    assert_eq!(result["backupId"], backup_id);
 
     let mut out = Vec::new();
-    surftap::client::list_snapshots(&admin_client(&hub), None, &mut out)
+    surftap::client::list_backups(&admin_client(&hub), None, &mut out)
         .await
         .unwrap();
     let listed = String::from_utf8(out).unwrap();
@@ -1688,7 +1682,7 @@ async fn mutations_report_browser_refusals_and_check_results() {
     .await;
     let result = &created["result"]["structuredContent"];
     assert_eq!(result["node"]["id"], "9", "{created}");
-    assert!(result.get("snapshotId").is_none());
+    assert!(result.get("backupId").is_none());
 
     let moved = browser_tool(
         "bookmarks_move",
@@ -1725,7 +1719,7 @@ async fn batches_forward_operations_and_check_results() {
                 {"index": 1, "op": "move", "status": "failed", "error": {"code": "internal", "message": "no"}}
             ],
             "complete": false,
-            "snapshotId": "snap_1"
+            "backupId": "bak_1"
         }}),
     )
     .await;
@@ -1774,14 +1768,14 @@ async fn a_full_batch_reaches_the_browser() {
 }
 
 #[tokio::test]
-async fn an_oversized_snapshot_gets_one_answer_and_saves_nothing() {
+async fn an_oversized_backup_gets_one_answer_and_saves_nothing() {
     let hub = spawn_hub(&[]).await;
     let token = create_token(&hub, "agent").await;
     let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
     let request = tool_call(
         &hub,
         &token,
-        "bookmarks_export_snapshot",
+        "bookmarks_backup",
         json!({"target": extension_instance_id()}),
     );
     let extension = async {
@@ -1792,43 +1786,43 @@ async fn an_oversized_snapshot_gets_one_answer_and_saves_nothing() {
         for _ in 0..300 {
             send(
                 &mut socket,
-                json!({"type": "snapshot_part", "callId": id, "data": piece, "last": false}),
+                json!({"type": "backup_part", "callId": id, "data": piece, "last": false}),
             )
             .await;
         }
         send(
             &mut socket,
-            json!({"type": "snapshot_part", "callId": id, "data": "{\"nodes\": []}", "last": true}),
+            json!({"type": "backup_part", "callId": id, "data": "{\"nodes\": []}", "last": true}),
         )
         .await;
         send(&mut socket, json!({"type": "ping"})).await;
         let failed = recv(&mut socket).await;
-        assert_eq!(failed["type"], "snapshot_failed", "{failed}");
+        assert_eq!(failed["type"], "backup_failed", "{failed}");
         assert!(
             failed["message"].as_str().unwrap().contains("larger"),
             "{failed}"
         );
         assert_eq!(recv(&mut socket).await, json!({"type": "pong"}));
-        send(&mut socket, json!({"type": "call_error", "callId": id, "code": "internal", "message": "snapshot not saved"})).await;
+        send(&mut socket, json!({"type": "call_error", "callId": id, "code": "internal", "message": "backup not saved"})).await;
     };
     let (body, ()) = tokio::join!(request, extension);
     assert_eq!(body["error"]["data"]["code"], "internal", "{body}");
-    let listed = admin_request(&hub, Method::GET, "/snapshots", &[]).await;
+    let listed = admin_request(&hub, Method::GET, "/backups", &[]).await;
     assert_eq!(listed.json::<Value>().await.unwrap(), json!([]));
 }
 
 #[tokio::test]
-async fn snapshots_fail_for_calls_not_waiting_or_bad_data() {
+async fn backups_fail_for_calls_not_waiting_or_bad_data() {
     let hub = spawn_hub(&[]).await;
     let token = create_token(&hub, "agent").await;
     let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
     send(
         &mut socket,
-        json!({"type": "snapshot_part", "callId": 99, "data": "{}", "last": true}),
+        json!({"type": "backup_part", "callId": 99, "data": "{}", "last": true}),
     )
     .await;
     let failed = recv(&mut socket).await;
-    assert_eq!(failed["type"], "snapshot_failed", "{failed}");
+    assert_eq!(failed["type"], "backup_failed", "{failed}");
     assert!(
         failed["message"]
             .as_str()
@@ -1839,7 +1833,7 @@ async fn snapshots_fail_for_calls_not_waiting_or_bad_data() {
     let request = tool_call(
         &hub,
         &token,
-        "bookmarks_export_snapshot",
+        "bookmarks_backup",
         json!({"target": extension_instance_id()}),
     );
     let extension = async {
@@ -1847,20 +1841,20 @@ async fn snapshots_fail_for_calls_not_waiting_or_bad_data() {
         let id = call["callId"].clone();
         send(
             &mut socket,
-            json!({"type": "snapshot_part", "callId": id, "data": "{\"nodes\": 1}", "last": true}),
+            json!({"type": "backup_part", "callId": id, "data": "{\"nodes\": 1}", "last": true}),
         )
         .await;
         let failed = recv(&mut socket).await;
-        assert_eq!(failed["type"], "snapshot_failed", "{failed}");
+        assert_eq!(failed["type"], "backup_failed", "{failed}");
         assert!(
             failed["message"]
                 .as_str()
                 .unwrap()
-                .contains("invalid snapshot")
+                .contains("invalid backup")
         );
         send(
             &mut socket,
-            json!({"type": "snapshot_part", "callId": id, "data": "not json", "last": true}),
+            json!({"type": "backup_part", "callId": id, "data": "not json", "last": true}),
         )
         .await;
         let failed = recv(&mut socket).await;
@@ -1871,12 +1865,12 @@ async fn snapshots_fail_for_calls_not_waiting_or_bad_data() {
                 .contains("not valid JSON"),
             "{failed}"
         );
-        send(&mut socket, json!({"type": "call_error", "callId": id, "code": "internal", "message": "snapshot not saved"})).await;
+        send(&mut socket, json!({"type": "call_error", "callId": id, "code": "internal", "message": "backup not saved"})).await;
     };
     let (body, ()) = tokio::join!(request, extension);
     assert_eq!(body["error"]["data"]["code"], "internal", "{body}");
-    let listed = admin_request(&hub, Method::GET, "/snapshots", &[]).await;
+    let listed = admin_request(&hub, Method::GET, "/backups", &[]).await;
     assert_eq!(listed.json::<Value>().await.unwrap(), json!([]));
-    let missing = admin_request(&hub, Method::GET, "/snapshots/snap_nope", &[]).await;
+    let missing = admin_request(&hub, Method::GET, "/backups/bak_nope", &[]).await;
     assert_eq!(missing.status(), 404);
 }

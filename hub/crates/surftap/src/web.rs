@@ -17,7 +17,7 @@ use tokio::time::Instant;
 
 use crate::admin::{LoginLink, PairingStatus};
 
-mod snapshots;
+mod backups;
 use crate::tokens::TokenError;
 use crate::{Hub, PairedExtension, Presence, UpdateError, filter};
 
@@ -177,20 +177,17 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
         .route("/admin/activity", get(activity))
         .route("/admin/tokens", get(tokens_page).post(create_token))
         .route("/admin/tokens/{name}/revoke", post(revoke_token))
-        .route("/admin/snapshots", get(snapshots::list))
+        .route("/admin/backups", get(backups::list))
+        .route("/admin/targets/{instance_id}/backup", post(backups::take))
+        .route("/admin/backups/{id}", get(backups::show))
+        .route("/admin/backups/{id}/export", get(backups::export))
+        .route("/admin/backups/{id}/diff", get(backups::diff))
         .route(
-            "/admin/targets/{instance_id}/snapshot",
-            post(snapshots::take),
+            "/admin/backups/{id}/compare-now",
+            post(backups::compare_now),
         )
-        .route("/admin/snapshots/{id}", get(snapshots::show))
-        .route("/admin/snapshots/{id}/export", get(snapshots::export))
-        .route("/admin/snapshots/{id}/diff", get(snapshots::diff))
-        .route(
-            "/admin/snapshots/{id}/compare-now",
-            post(snapshots::compare_now),
-        )
-        .route("/admin/snapshots/{id}/restore", post(snapshots::plan))
-        .route("/admin/restores/{plan_id}", post(snapshots::apply))
+        .route("/admin/backups/{id}/restore", post(backups::plan))
+        .route("/admin/restores/{plan_id}", post(backups::apply))
         .route_layer(middleware::from_fn_with_state(hub.clone(), require_session));
     Router::new()
         .route("/admin/login", get(login_page).post(login))
@@ -418,7 +415,7 @@ fn target_section(target: &PairedExtension, presence: &Presence) -> String {
         "<section class=\"card\"><div class=\"head\"><h2>{name}</h2>\
          <p class=\"presence {state}\">{status}</p></div>\
          {slug}<dl>{details}</dl>\
-         <p><a href=\"/admin/snapshots?target={id}\">Snapshots</a></p>\
+         <p><a href=\"/admin/backups?target={id}\">Backups</a></p>\
          <details><summary>Rename or revoke</summary>\
          <form method=\"post\" action=\"/admin/targets/{id}\" class=\"edit\">\
          <label>Display name <input name=\"display_name\" value=\"{name}\" required maxlength=\"64\"></label>\
@@ -783,14 +780,14 @@ async fn stylesheet() -> impl IntoResponse {
 enum Section {
     Browsers,
     Tokens,
-    Snapshots,
+    Backups,
     Activity,
 }
 
 const SECTIONS: [(Section, &str, &str); 4] = [
     (Section::Browsers, "/admin", "Browsers"),
     (Section::Tokens, "/admin/tokens", "Tokens"),
-    (Section::Snapshots, "/admin/snapshots", "Snapshots"),
+    (Section::Backups, "/admin/backups", "Backups"),
     (Section::Activity, "/admin/activity", "Activity"),
 ];
 

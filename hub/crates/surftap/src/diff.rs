@@ -1,4 +1,4 @@
-//! What changed between two snapshots of one browser. Browser IDs stay the
+//! What changed between two backups of one browser. Browser IDs stay the
 //! same for the life of a profile, so nodes are matched by ID.
 
 use std::collections::{HashMap, HashSet};
@@ -6,11 +6,11 @@ use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use surftap_protocol::{BookmarkKind, BookmarkNode};
 
-use crate::snapshots::StoredSnapshot;
+use crate::backups::StoredBackup;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SnapshotDiff {
+pub struct BackupDiff {
     pub from: String,
     pub to: String,
     /// In `from` but not `to`; a removed folder stands for what was in it.
@@ -65,10 +65,10 @@ pub struct Change {
     pub to: String,
 }
 
-/// Compares two snapshots of the same browser; the caller checks that they
+/// Compares two backups of the same browser; the caller checks that they
 /// are. Order within a folder is not compared, and neither are folders
-/// protected in either snapshot nor anything in them.
-pub fn diff(from: &StoredSnapshot, to: &StoredSnapshot) -> SnapshotDiff {
+/// protected in either backup nor anything in them.
+pub fn diff(from: &StoredBackup, to: &StoredBackup) -> BackupDiff {
     let shielded = shielded(&from.nodes, &to.nodes);
     let visible = |nodes: &[BookmarkNode]| -> Vec<BookmarkNode> {
         nodes
@@ -116,9 +116,9 @@ pub fn diff(from: &StoredSnapshot, to: &StoredSnapshot) -> SnapshotDiff {
             });
         }
     }
-    SnapshotDiff {
-        from: from.summary.snapshot_id.clone(),
-        to: to.summary.snapshot_id.clone(),
+    BackupDiff {
+        from: from.summary.backup_id.clone(),
+        to: to.summary.backup_id.clone(),
         removed: only_in(&from_nodes, &after),
         added: only_in(&to_nodes, &before),
         moved,
@@ -126,7 +126,7 @@ pub fn diff(from: &StoredSnapshot, to: &StoredSnapshot) -> SnapshotDiff {
     }
 }
 
-/// IDs of folders protected in either snapshot, and of everything inside
+/// IDs of folders protected in either backup, and of everything inside
 /// one in either. Nodes come in tree order, parents first.
 fn shielded(from: &[BookmarkNode], to: &[BookmarkNode]) -> HashSet<String> {
     let protected: HashSet<&str> = from
@@ -195,7 +195,7 @@ fn only_in(nodes: &[BookmarkNode], other: &HashMap<&str, &BookmarkNode>) -> Vec<
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::snapshots::SnapshotSummary;
+    use crate::backups::BackupSummary;
 
     pub(crate) fn node(
         id: &str,
@@ -216,14 +216,14 @@ pub(crate) mod tests {
         .unwrap()
     }
 
-    pub(crate) fn snapshot(id: &str, nodes: Vec<BookmarkNode>) -> StoredSnapshot {
-        StoredSnapshot {
+    pub(crate) fn backup(id: &str, nodes: Vec<BookmarkNode>) -> StoredBackup {
+        StoredBackup {
             version: 1,
-            summary: SnapshotSummary {
-                snapshot_id: id.into(),
+            summary: BackupSummary {
+                backup_id: id.into(),
                 instance_id: "tgt_a".into(),
                 taken_at: 0,
-                tool: "bookmarks_export_snapshot".into(),
+                tool: "bookmarks_backup".into(),
                 note: None,
                 folder_count: 0,
                 bookmark_count: 0,
@@ -241,8 +241,8 @@ pub(crate) mod tests {
             node.protected = true;
             node
         };
-        let from = snapshot(
-            "snap_a",
+        let from = backup(
+            "bak_a",
             vec![
                 node("1", "0", Folder, "", "/bar"),
                 node("5", "1", Folder, "Private", "/bar/Private"),
@@ -251,8 +251,8 @@ pub(crate) mod tests {
                 node("7", "1", Bookmark, "Old", "/bar/Old"),
             ],
         );
-        let to = snapshot(
-            "snap_b",
+        let to = backup(
+            "bak_b",
             vec![
                 node("1", "0", Folder, "", "/bar"),
                 stand_in("5"),
@@ -269,8 +269,8 @@ pub(crate) mod tests {
 
     #[test]
     fn finds_removed_added_moved_and_changed_items() {
-        let from = snapshot(
-            "snap_a",
+        let from = backup(
+            "bak_a",
             vec![
                 node("1", "0", Folder, "Bar", "/bar"),
                 node("5", "1", Bookmark, "Rust", "/bar/Rust"),
@@ -284,8 +284,8 @@ pub(crate) mod tests {
         );
         let mut renamed = node("5", "2", Bookmark, "Rust Lang", "/other/Rust Lang");
         renamed.url = Some("https://rust-lang.org/".into());
-        let to = snapshot(
-            "snap_b",
+        let to = backup(
+            "bak_b",
             vec![
                 node("1", "0", Folder, "Bar", "/bar"),
                 // Moved out of Dev before Dev was deleted.
@@ -297,7 +297,7 @@ pub(crate) mod tests {
             ],
         );
         let diff = diff(&from, &to);
-        assert_eq!((diff.from.as_str(), diff.to.as_str()), ("snap_a", "snap_b"));
+        assert_eq!((diff.from.as_str(), diff.to.as_str()), ("bak_a", "bak_b"));
         let ids = |items: &[DiffItem]| {
             items
                 .iter()
@@ -339,15 +339,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn equal_snapshots_have_no_differences() {
+    fn equal_backups_have_no_differences() {
         let nodes = vec![
             node("1", "0", Folder, "Bar", "/bar"),
             node("5", "1", Bookmark, "Rust", "/bar/Rust"),
         ];
-        let diff = diff(
-            &snapshot("snap_a", nodes.clone()),
-            &snapshot("snap_b", nodes),
-        );
+        let diff = diff(&backup("bak_a", nodes.clone()), &backup("bak_b", nodes));
         assert!(diff.removed.is_empty() && diff.added.is_empty());
         assert!(diff.moved.is_empty() && diff.changed.is_empty());
     }

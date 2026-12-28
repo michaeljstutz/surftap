@@ -86,7 +86,7 @@
     },
     "pendingApprovals": 1
   },
-  "snapshotData": {
+  "backupData": {
     "note": "before cleanup",
     "nodes": [
       {
@@ -119,31 +119,31 @@
       }
     ]
   },
-  "snapshotPart": {
-    "type": "snapshot_part",
+  "backupPart": {
+    "type": "backup_part",
     "callId": 7,
     "data": "{\"note\":\"before cleanup\",\"nodes\":[{\"id\":\"1\",\"parentId\":\"0\",\"index\":0,\"kind\":\"folder\",\"title\":\"Bookmarks bar\",\"path\":\"/bar\",\"childCou",
     "last": false
   },
-  "snapshotPartLast": {
-    "type": "snapshot_part",
+  "backupPartLast": {
+    "type": "backup_part",
     "callId": 7,
     "data": "nt\":1},{\"id\":\"10\",\"parentId\":\"1\",\"index\":0,\"kind\":\"bookmark\",\"title\":\"Example\",\"path\":\"/bar/Example\",\"url\":\"https://example.com/\"},{\"id\":\"11\",\"parentId\":\"1\",\"index\":1,\"kind\":\"folder\",\"title\":\"\",\"path\":\"/bar/\\\"\\\"\",\"childCount\":0,\"protected\":true}]}",
     "last": true
   },
-  "snapshotSaved": {
-    "type": "snapshot_saved",
+  "backupSaved": {
+    "type": "backup_saved",
     "callId": 7,
-    "snapshot": {
-      "snapshotId": "snap_1798321775538_abcdefgh",
+    "backup": {
+      "backupId": "bak_1798321775538_abcdefgh",
       "folderCount": 1,
       "bookmarkCount": 1
     }
   },
-  "snapshotFailed": {
-    "type": "snapshot_failed",
+  "backupFailed": {
+    "type": "backup_failed",
     "callId": 7,
-    "message": "the snapshot is not valid JSON"
+    "message": "the backup is not valid JSON"
   },
   "mutationResult": {
     "type": "call_result",
@@ -158,7 +158,7 @@
         "path": "/bar/Example docs",
         "url": "https://example.com/docs"
       },
-      "snapshotId": "snap_1798321775538_abcdefgh"
+      "backupId": "bak_1798321775538_abcdefgh"
     }
   },
   "notEmpty": {
@@ -231,7 +231,7 @@
         }
       ],
       "complete": false,
-      "snapshotId": "snap_1798321775538_abcdefgh"
+      "backupId": "bak_1798321775538_abcdefgh"
     }
   }
 }

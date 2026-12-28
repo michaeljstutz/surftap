@@ -28,7 +28,7 @@ These need the browser's `read` access.
 | `bookmarks_get_children` | `folderId` or `path` (exactly one) | `nodes`: the folder's direct children, in order. |
 | `bookmarks_get` | `ids` (1 to 1,000) | `nodes`: each item with its path. |
 | `bookmarks_search` | `query`, `url`, `domain`, `pathPrefix`, `kind`, `findDuplicates`, `limit` (1 to 1,000; 100 by default); every given filter must match | `nodes` (or `duplicates`, groups sharing a URL), and `truncated` when `limit` cut it short. |
-| `bookmarks_export_snapshot` | `note` (optional, up to 200 characters) | `snapshotId` and folder and bookmark counts. The tree is saved on the hub. |
+| `bookmarks_backup` | `note` (optional, up to 200 characters) | `backupId` and folder and bookmark counts. The tree is saved on the hub. |
 
 Paths are exact folder titles joined by `/`, starting at a top-level
 folder's path, such as `/bar/Dev`. Escape `/` in a title as `\/` and `\` as
@@ -45,11 +45,11 @@ and `https`.
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `bookmarks_create` | `parentId`, `title`, `url` (omit for a folder), `index` (the end by default) | `node`. No snapshot. |
-| `bookmarks_update` | `id`, and `title` and/or `url` | `node` and the `snapshotId` saved first. |
-| `bookmarks_move` | `id`, and `parentId` and/or `index` (counted once moved; the end by default) | `node` and `snapshotId`. |
-| `bookmarks_delete` | `id`, `recursive` (needed for a folder that is not empty) | `node` as it was, and `snapshotId`. |
-| `bookmarks_batch` | `operations` (1 to 5,000), `dryRun`, `stopOnError` (`true` by default) | One outcome per operation attempted (`planned`, `applied`, or `failed`, with its `node` or `error`; later nodes are left out when the result would be too large), `complete`, and `snapshotId` when one was taken. |
+| `bookmarks_create` | `parentId`, `title`, `url` (omit for a folder), `index` (the end by default) | `node`. No backup. |
+| `bookmarks_update` | `id`, and `title` and/or `url` | `node` and the `backupId` saved first. |
+| `bookmarks_move` | `id`, and `parentId` and/or `index` (counted once moved; the end by default) | `node` and `backupId`. |
+| `bookmarks_delete` | `id`, `recursive` (needed for a folder that is not empty) | `node` as it was, and `backupId`. |
+| `bookmarks_batch` | `operations` (1 to 5,000), `dryRun`, `stopOnError` (`true` by default) | One outcome per operation attempted (`planned`, `applied`, or `failed`, with its `node` or `error`; later nodes are left out when the result would be too large), `complete`, and `backupId` when one was taken. |
 
 Each batch operation has `op` (`create`, `update`, `move`, or `delete`) and
 the fields of its single tool. A create can declare `ref`, `$` followed by
@@ -60,7 +60,7 @@ create, update, or move and `delete` for any delete; a dry run needs only
 operations, or whose deletes remove more than 50 items, always asks the
 user, even in an unlock window. See
 [Approvals](./approvals.md) for when the browser asks, and
-[Snapshots](./snapshots.md) for what the saved snapshots are for.
+[Backups](./backups.md) for what the saved backups are for.
 
 ## Bookmark nodes
 

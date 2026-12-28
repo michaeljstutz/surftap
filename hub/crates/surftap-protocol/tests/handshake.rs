@@ -136,7 +136,7 @@ fn transcripts_are_domain_separated() {
 
 #[test]
 fn hello_round_trips() {
-    let json = r#"{"type":"hello","protocolVersion":2,"instanceId":"tgt_x","extNonce":"AA","meta":{"extensionVersion":"0.0.0","browser":"brave","os":"linux"}}"#;
+    let json = r#"{"type":"hello","protocolVersion":3,"instanceId":"tgt_x","extNonce":"AA","meta":{"extensionVersion":"0.0.0","browser":"brave","os":"linux"}}"#;
     let message: ExtensionMessage = serde_json::from_str(json).unwrap();
     let ExtensionMessage::Hello {
         protocol_version,

@@ -5,7 +5,7 @@ use std::time::Duration;
 use common::{
     TestExtension, TestHub, admin_client, admin_request, assert_closed, bookmark, connect,
     extension_instance_id, extension_key, folder, handshake_as, pairing_secret, recv, send,
-    send_snapshot, spawn_hub, spawn_hub_with,
+    send_backup, spawn_hub, spawn_hub_with,
 };
 use reqwest::{Method, StatusCode, header};
 use serde_json::{Value, json};
@@ -603,7 +603,7 @@ async fn pages_share_navigation_only_once_signed_in() {
     for (path, label) in [
         ("/admin", "Browsers"),
         ("/admin/tokens", "Tokens"),
-        ("/admin/snapshots", "Snapshots"),
+        ("/admin/backups", "Backups"),
         ("/admin/activity", "Activity"),
     ] {
         let html = browser.page(path).await;
@@ -924,13 +924,13 @@ async fn the_activity_page_lists_recent_calls() {
 }
 
 #[tokio::test]
-async fn snapshots_through_the_web_ui() {
+async fn backups_through_the_web_ui() {
     let hub = spawn_hub(&[]).await;
     let browser = Browser::signed_in(&hub).await;
     let (mut socket, ready) = handshake_as(&hub, &extension_key()).await;
     assert_eq!(ready["type"], "ready");
     let target = extension_instance_id();
-    let list = format!("/admin/snapshots?target={target}");
+    let list = format!("/admin/backups?target={target}");
     assert!(
         browser
             .page("/admin")
@@ -938,7 +938,7 @@ async fn snapshots_through_the_web_ui() {
             .contains(&format!("href=\"{list}\""))
     );
     let html = browser.page(&list).await;
-    assert!(html.contains("No snapshots.") && html.contains("Take a snapshot now"));
+    assert!(html.contains("No backups.") && html.contains("Take a backup now"));
 
     let mut evil = bookmark("5", "1", "<b>Rust</b>", "/bar/<b>Rust</b>");
     evil["url"] = json!("javascript:alert(1)");
@@ -950,14 +950,14 @@ async fn snapshots_through_the_web_ui() {
         folder("6", "1", "Dev", "/bar/Dev"),
         bookmark("7", "6", "Docs", "/bar/Dev/Docs"),
     ]);
-    let take = format!("/admin/targets/{target}/snapshot");
+    let take = format!("/admin/targets/{target}/backup");
     let (response, (call, first)) = tokio::join!(
         browser.post(&take, &[]),
-        send_snapshot(&mut socket, then, true),
+        send_backup(&mut socket, then, true),
     );
     assert_eq!(call["caller"], "SurfTap admin");
     assert_eq!(response.status(), 303);
-    let shown = format!("/admin/snapshots/{first}");
+    let shown = format!("/admin/backups/{first}");
     assert_eq!(location(&response), shown);
 
     // Bookmark text is escaped, and URLs are never links.
@@ -999,12 +999,12 @@ async fn snapshots_through_the_web_ui() {
             .starts_with("<!DOCTYPE NETSCAPE-Bookmark-file-1>")
     );
 
-    // Comparing with the browser now takes a snapshot first.
+    // Comparing with the browser now takes a backup first.
     let now = json!([bar, bookmark("5", "1", "Rust Lang", "/bar/Rust Lang"),]);
     let compare_now = format!("{shown}/compare-now");
     let (response, (_, second)) = tokio::join!(
         browser.post(&compare_now, &[]),
-        send_snapshot(&mut socket, now.clone(), false),
+        send_backup(&mut socket, now.clone(), false),
     );
     assert_eq!(response.status(), 200);
     let html = response.text().await.unwrap();
@@ -1015,9 +1015,9 @@ async fn snapshots_through_the_web_ui() {
     ] {
         assert!(html.contains(part), "missing {part:?} in {html}");
     }
-    // The older snapshot comes first either way.
+    // The older backup comes first either way.
     let html = browser
-        .page(&format!("/admin/snapshots/{second}/diff?to={first}"))
+        .page(&format!("/admin/backups/{second}/diff?to={first}"))
         .await;
     assert!(
         html.contains(&format!("From <a href=\"{shown}\">")),
@@ -1034,7 +1034,7 @@ async fn snapshots_through_the_web_ui() {
     let plan = format!("{shown}/restore");
     let (response, _) = tokio::join!(
         browser.post(&plan, &[]),
-        send_snapshot(&mut socket, now, false),
+        send_backup(&mut socket, now, false),
     );
     assert_eq!(response.status(), 200);
     let html = response.text().await.unwrap();
@@ -1107,43 +1107,40 @@ async fn snapshots_through_the_web_ui() {
             .unwrap()
             .contains("the browser is offline")
     );
-    assert_eq!(
-        browser.get("/admin/snapshots/snap_nope").await.status(),
-        404
-    );
+    assert_eq!(browser.get("/admin/backups/bak_nope").await.status(), 404);
 }
 
 #[tokio::test]
-async fn web_snapshots_keep_their_baseline_and_check_the_browser_answer() {
+async fn web_backups_keep_their_baseline_and_check_the_browser_answer() {
     let hub = spawn_hub(&[]).await;
     let browser = Browser::signed_in(&hub).await;
     let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
-    let take = format!("/admin/targets/{}/snapshot", extension_instance_id());
+    let take = format!("/admin/targets/{}/backup", extension_instance_id());
     let mut bar = folder("1", "0", "", "/bar");
     bar["role"] = json!("bar");
     let nodes = json!([bar, bookmark("5", "1", "Rust", "/bar/Rust")]);
 
-    // The day's first snapshot is kept regardless; the second is not once
+    // The day's first backup is kept regardless; the second is not once
     // 50 newer ones exist.
     let mut ids = Vec::new();
     for _ in 0..51 {
         let ((_, id), _) = tokio::join!(
-            send_snapshot(&mut socket, nodes.clone(), false),
+            send_backup(&mut socket, nodes.clone(), false),
             browser.post(&take, &[])
         );
         ids.push(id);
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
-    let compare_now = format!("/admin/snapshots/{}/compare-now", ids[1]);
+    let compare_now = format!("/admin/backups/{}/compare-now", ids[1]);
     let changed = json!([nodes[0], bookmark("5", "1", "Rust Lang", "/bar/Rust Lang")]);
     let (response, _) = tokio::join!(
         browser.post(&compare_now, &[]),
-        send_snapshot(&mut socket, changed, false)
+        send_backup(&mut socket, changed, false)
     );
     assert_eq!(response.status(), 200);
     let html = response.text().await.unwrap();
     assert!(html.contains("<h2>Changed (1)</h2>"), "{html}");
-    let gone = format!("/admin/snapshots/{}", ids[1]);
+    let gone = format!("/admin/backups/{}", ids[1]);
     assert!(
         html.contains(&format!("From <code>{}</code> (no longer stored)", ids[1])),
         "{html}"
@@ -1151,19 +1148,19 @@ async fn web_snapshots_keep_their_baseline_and_check_the_browser_answer() {
     assert!(!html.contains(&format!("href=\"{gone}\"")), "{html}");
     assert_eq!(browser.get(&gone).await.status(), 404);
 
-    // An answer naming a snapshot the hub did not take for this browser.
-    for wrong in ["../tokens", "snap_1798243260000_aaaaaaaa"] {
+    // An answer naming a backup the hub did not take for this browser.
+    for wrong in ["../tokens", "bak_1798243260000_aaaaaaaa"] {
         let (response, _) = tokio::join!(browser.post(&take, &[]), async {
             let call = recv(&mut socket).await;
             let id = call["callId"].clone();
             let data = json!({"nodes": nodes}).to_string();
             send(
                 &mut socket,
-                json!({"type": "snapshot_part", "callId": id, "data": data, "last": true}),
+                json!({"type": "backup_part", "callId": id, "data": data, "last": true}),
             )
             .await;
-            let mut saved = recv(&mut socket).await["snapshot"].clone();
-            saved["snapshotId"] = json!(wrong);
+            let mut saved = recv(&mut socket).await["backup"].clone();
+            saved["backupId"] = json!(wrong);
             send(
                 &mut socket,
                 json!({"type": "call_result", "callId": id, "result": saved}),

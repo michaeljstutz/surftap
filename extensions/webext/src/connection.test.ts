@@ -82,7 +82,7 @@ async function fakeHub(behaviors: Behavior[]) {
           );
           channel.push({
             type: 'hello_ack',
-            protocolVersion: 2,
+            protocolVersion: 3,
             hubId: behavior === 'other_hub' ? 'hub_aaaaaaaaaaaaaaaa' : pinned.hubId,
             hubVersion: '1.2.3',
             hubNonce: base64UrlEncode(hubNonce),
@@ -380,7 +380,7 @@ describe('Connection', () => {
     await until(() => closed === 1);
   });
 
-  it('sends snapshots in parts and waits for the hub to save them', async () => {
+  it('sends backups in parts and waits for the hub to save them', async () => {
     const hub = await fakeHub(['ok']);
     const results: unknown[] = [];
     const connection = new Connection({
@@ -388,9 +388,9 @@ describe('Connection', () => {
       hub: hub.pinned,
       keyPair: hub.extKeys,
       meta: async () => META,
-      dispatch: async (call, _onPending, saveSnapshot) => {
+      dispatch: async (call, _onPending, saveBackup) => {
         try {
-          results.push(await saveSnapshot!({ note: 'x'.repeat(PART_UNITS), nodes: [] }));
+          results.push(await saveBackup!({ note: 'x'.repeat(PART_UNITS), nodes: [] }));
         } catch (error) {
           results.push((error as Error).message);
         }
@@ -414,32 +414,28 @@ describe('Connection', () => {
       });
 
     call(1);
-    await until(() => channel.sent.some((m) => m.type === 'snapshot_part' && m.last));
-    const parts = channel.sent.filter((m) => m.type === 'snapshot_part');
+    await until(() => channel.sent.some((m) => m.type === 'backup_part' && m.last));
+    const parts = channel.sent.filter((m) => m.type === 'backup_part');
     expect(parts.length).toBe(2);
     expect(JSON.parse(parts.map((m) => (m as { data: string }).data).join(''))).toMatchObject({
       nodes: [],
     });
     channel.push({
-      type: 'snapshot_saved',
+      type: 'backup_saved',
       callId: 1,
-      snapshot: { snapshotId: 'snap_1', folderCount: 0, bookmarkCount: 0 },
+      backup: { backupId: 'bak_1', folderCount: 0, bookmarkCount: 0 },
     });
     await until(() => results.length === 1);
-    expect(results[0]).toEqual({ snapshotId: 'snap_1', folderCount: 0, bookmarkCount: 0 });
+    expect(results[0]).toEqual({ backupId: 'bak_1', folderCount: 0, bookmarkCount: 0 });
 
     call(2);
-    await until(
-      () => channel.sent.filter((m) => m.type === 'snapshot_part' && m.last).length === 2,
-    );
-    channel.push({ type: 'snapshot_failed', callId: 2, message: 'disk full' });
+    await until(() => channel.sent.filter((m) => m.type === 'backup_part' && m.last).length === 2);
+    channel.push({ type: 'backup_failed', callId: 2, message: 'disk full' });
     await until(() => results.length === 2);
-    expect(results[1]).toBe('snapshot not saved: disk full');
+    expect(results[1]).toBe('backup not saved: disk full');
 
     call(3);
-    await until(
-      () => channel.sent.filter((m) => m.type === 'snapshot_part' && m.last).length === 3,
-    );
+    await until(() => channel.sent.filter((m) => m.type === 'backup_part' && m.last).length === 3);
     connection.stop();
     await until(() => results.length === 3);
     expect(results[2]).toMatch(/connection closed/);
@@ -471,7 +467,7 @@ describe('Connection', () => {
     await until(() => releases.length === 1);
     const second = connection.sendStatus();
     const third = connection.sendStatus();
-    // Each snapshot is taken only after the previous report went out.
+    // Each backup is taken only after the previous report went out.
     releases[0]!();
     await until(() => releases.length === 2);
     releases[1]!();

@@ -65,12 +65,12 @@ The admin key and admin web sessions are not accepted as MCP credentials,
 and nothing on the hub can approve a request for the browser. An admin can
 create MCP tokens, though, and a token can call tools subject to each
 browser's settings. The browser
-calls the admin can start are a snapshot request, which the browser gates
+calls the admin can start are a backup request, which the browser gates
 like any read, and a restore. A restore runs only a plan the hub worked out
-from its stored snapshots, never operations the admin supplies; it reaches
+from its stored backups, never operations the admin supplies; it reaches
 the browser as one `bookmarks_batch` that the browser gates like any other
 and always asks the user to approve, even in an unlock window. It never
-deletes, and saves a snapshot first unless it only recreates items.
+deletes, and saves a backup first unless it only recreates items.
 
 Every `/mcp` request needs a named token (`stp_` plus 256 random bits) as a
 bearer credential, including from loopback. The hub keeps only each token's
@@ -104,11 +104,11 @@ change only from that page, and the hub has no way to make it. `surftap_get_capa
 gated and returns only the top-level folders and access settings.
 
 Protected folders, chosen on the same page, are cut out of the tree before
-any tool reads it: reads, searches, and snapshots see only an empty,
+any tool reads it: reads, searches, and backups see only an empty,
 untitled stand-in with the folder's ID and position, and a change that names
 a protected folder or anything in it, or moves something into it, fails as
 not found. A folder holding a protected folder cannot be deleted. A change
-that saves a snapshot checks its targets again once the snapshot is saved,
+that saves a backup checks its targets again once the backup is saved,
 so protecting a folder while one uploads stops it. A batch also checks
 before each change against the protection settings as they are then: the
 item it changes, and a move's destination, must not be inside a protected
@@ -117,7 +117,7 @@ fails this check fails with `conflict`; changes made before it stay, and
 `stopOnError` decides whether later steps run. The hub leaves stand-ins out of comparisons,
 restores, and exports. Protection keeps contents away from agents and the
 hub from then on; it does not hide that a folder exists or where it sits,
-and snapshots taken before it still hold the folder in full. If the stored
+and backups taken before it still hold the folder in full. If the stored
 settings cannot be read, the browser offers no capability until they are
 saved again from the settings page.
 
@@ -132,12 +132,12 @@ Changes go through the same gate: creating, renaming, and moving need the
 change names its target by ID, refuses the top-level folders and anything in
 a folder the browser marks read-only (such as managed bookmarks), and accepts
 only `http` and `https` URLs, so an agent cannot plant a `javascript:`
-bookmarklet. Before an update, move, or delete, the browser saves a snapshot
+bookmarklet. Before an update, move, or delete, the browser saves a backup
 on the hub and refuses to change anything if that fails. A delete then reads
 its target again and stops if it or anything in it changed during the
 upload; this narrows, but cannot close, the window in which another change
 could slip in before the browser deletes. Last, the browser checks the
-gate once more, since an unlock window can close while the snapshot uploads.
+gate once more, since an unlock window can close while the backup uploads.
 
 A batch needs `write` for any create, update, or move and `delete` for any
 delete; each setting must allow it, and one approval covers both. A batch
@@ -152,24 +152,24 @@ make the result larger than planned, later outcomes leave out their nodes. A dry
 needs only `read` and changes nothing. The browser checks every step against
 the tree as the earlier steps leave it before changing anything, so a batch
 that cannot run as a whole is refused outright. Unless it only creates, it
-then takes one snapshot for all of it and, as for a single delete, stops if
+then takes one backup for all of it and, as for a single delete, stops if
 anything a delete would remove changed during the upload, including items
 earlier steps move into a deleted folder. Before each delete it checks that
 the folder holds exactly what the plan expects, so a failed earlier step
 cannot make it remove items the plan meant to keep. It checks the gate right
 before each step's change, after any read the step makes, so a closing unlock window or Pause all stops a batch partway; the
-result lists what was applied and, when one was taken, the snapshot to
+result lists what was applied and, when one was taken, the backup to
 restore from.
 
-Snapshots hold a browser's whole tree, titles and URLs included. The browser
-sends one only while running a call it has allowed: `bookmarks_export_snapshot`
+Backups hold a browser's whole tree, titles and URLs included. The browser
+sends one only while running a call it has allowed: `bookmarks_backup`
 needs the `read` capability, and a change sends one after its own gate
 allows it. The hub
 writes each as a gzipped file readable only by its user, under
-`snapshots/<instanceId>/` in the data dir, keeps the newest 50 per browser
+`backups/<instanceId>/` in the data dir, keeps the newest 50 per browser
 plus the first of each day for 14 days, and shows them only through the admin
-API, `surftap snapshots`, and the signed-in admin web UI. The web UI escapes
-bookmark titles and URLs and shows URLs as text, never as links. The admin can ask a browser for a snapshot (to
+API, `surftap backups`, and the signed-in admin web UI. The web UI escapes
+bookmark titles and URLs and shows URLs as text, never as links. The admin can ask a browser for a backup (to
 compare against its bookmarks now); the request goes through that browser's
 `read` gate like any call and shows on the card as `SurfTap admin`. Its
 caller ID is outside the namespace token IDs use, so no token can collect
@@ -191,7 +191,7 @@ state.
 The hub refuses to start unless its data dir, both keys, and `state.json` are
 owned by the user running it and private (see the [README](./README.md#docker-multi-machine-hub)). It trusts the
 directories above the data dir: anyone who can rename an ancestor can swap in
-another hub-owned data dir, such as an old backup with revoked pairings. Keep
+another hub-owned data dir, such as an old copy with revoked pairings. Keep
 the data dir under a path only you and root can modify, such as your home
 directory or the Docker volume.
 

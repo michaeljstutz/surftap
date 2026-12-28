@@ -190,7 +190,7 @@ describe('Controller', () => {
             );
             channel.push({
               type: 'hello_ack',
-              protocolVersion: 2,
+              protocolVersion: 3,
               hubId: pinned.hubId,
               hubVersion: '0.0.0',
               hubNonce: base64UrlEncode(hubNonce),

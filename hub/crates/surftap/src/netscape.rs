@@ -1,4 +1,4 @@
-//! Snapshots as Netscape bookmark files, the HTML format every major
+//! Backups as Netscape bookmark files, the HTML format every major
 //! browser imports and exports.
 
 use std::collections::{HashMap, HashSet};
@@ -23,7 +23,7 @@ const MAX_INDENT: usize = 16;
 /// The top-level folders and everything in them, in order. Managed
 /// bookmarks are left out: the administrator's policy brings them back.
 /// So are protected folders' stand-ins, which hold nothing.
-/// Every node is written at most once, even in a malformed snapshot.
+/// Every node is written at most once, even in a malformed backup.
 pub fn to_html(nodes: &[BookmarkNode]) -> String {
     let mut children: HashMap<&str, Vec<&BookmarkNode>> = HashMap::new();
     for node in nodes {
@@ -35,7 +35,7 @@ pub fn to_html(nodes: &[BookmarkNode]) -> String {
         list.sort_by_key(|node| node.index);
     }
     // The top-level folders are those whose parent (the browser's own root)
-    // is not in the snapshot, including ones the extension does not
+    // is not in the backup, including ones the extension does not
     // recognize.
     let ids: HashSet<&str> = nodes.iter().map(|node| node.id.as_str()).collect();
     let roots = nodes.iter().filter(|node| {

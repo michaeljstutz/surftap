@@ -1,7 +1,7 @@
 // `bookmarks_batch`: plans every operation against a copy of the tree with
 // the same checks as the single tools, so a batch that cannot run as a whole
 // changes nothing. A large batch needs the user to confirm its size. Then it
-// saves one snapshot (unless it only creates),
+// saves one backup (unless it only creates),
 // checks access before each step, and applies the steps in order, mapping
 // each create's `ref` to the ID the browser gives it.
 import { Bookmarks, type NodeContent, type TreeNode } from './bookmarks';
@@ -12,7 +12,7 @@ import {
   checkMove,
   checkUnchanged,
   checkUpdate,
-  snapshot,
+  backup,
   type BookmarkWrites,
 } from './mutations';
 import type {
@@ -328,10 +328,10 @@ export function batchTool(
       }
 
       const before = new Bookmarks(tree);
-      let snapshotId: string | undefined;
+      let backupId: string | undefined;
       if (operations.some((op) => op.op !== 'create')) {
-        snapshotId = await snapshot(before, context);
-        // A change made while the snapshot uploaded is not in it, so
+        backupId = await backup(before, context);
+        // A change made while the backup uploaded is not in it, so
         // deleting it could not be undone. That covers everything a delete
         // would remove, including what earlier steps move into it.
         const removed = steps.flatMap((step) =>
@@ -348,14 +348,14 @@ export function batchTool(
         } catch (error) {
           throw new ToolError(
             'conflict',
-            `the bookmarks changed while the snapshot was saved and nothing was changed: ${message(error)}`,
+            `the bookmarks changed while the backup was saved and nothing was changed: ${message(error)}`,
           );
         }
         checkUnchanged(before, new Bookmarks(now), removed);
         if (JSON.stringify(replanned) !== JSON.stringify(steps)) {
           throw new ToolError(
             'conflict',
-            'the bookmarks changed while the snapshot was saved and nothing was changed; read them again and retry',
+            'the bookmarks changed while the backup was saved and nothing was changed; read them again and retry',
           );
         }
       }
@@ -497,9 +497,9 @@ export function batchTool(
       fit(results);
       const complete =
         results.length === steps.length && results.every((r) => r.status === 'applied');
-      return snapshotId == null
+      return backupId == null
         ? { operations: results, complete }
-        : { operations: results, complete, snapshotId };
+        : { operations: results, complete, backupId };
     },
   };
 }
@@ -571,8 +571,8 @@ async function prepare(
         if (found.length !== expected.size || found.some((each) => !expected.has(each))) {
           return true;
         }
-        // A title or URL changed since the snapshot (by sync, say) would be
-        // in neither the snapshot nor the browser once deleted.
+        // A title or URL changed since the backup (by sync, say) would be
+        // in neither the backup nor the browser once deleted.
         // The node's own parent too: sync may have moved it, perhaps into a
         // protected folder, which the batch must not delete from.
         const browser = contentsOf(actual!, actual!.parentId);

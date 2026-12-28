@@ -1,5 +1,5 @@
 //! CLI side of the admin API: `surftap pair`, `surftap targets`,
-//! `surftap tokens`, `surftap snapshots`, and `surftap admin`.
+//! `surftap tokens`, `surftap backups`, and `surftap admin`.
 
 use std::io::{self, BufRead, Write};
 use std::path::Path;
@@ -12,9 +12,9 @@ use crate::activity::ActivityEntry;
 use crate::admin::{
     LoginLink, PairingRequest, PairingStatus, StartedPairing, TargetSummary, TargetUpdate,
 };
-use crate::diff::{self, SnapshotDiff};
+use crate::backups::{BackupSummary, StoredBackup};
+use crate::diff::{self, BackupDiff};
 use crate::restore::RestorePlan;
-use crate::snapshots::{SnapshotSummary, StoredSnapshot};
 #[cfg(unix)]
 use crate::store::admin_socket;
 use crate::store::{open_data_dir, read_admin_key};
@@ -456,25 +456,25 @@ pub async fn list_tokens(client: &AdminClient, out: &mut impl Write) -> Result<(
     Ok(())
 }
 
-pub async fn list_snapshots(
+pub async fn list_backups(
     client: &AdminClient,
     target: Option<&str>,
     out: &mut impl Write,
 ) -> Result<(), Error> {
     let path = match target {
-        Some(target) => format!("/snapshots?target={}", url_component(target)),
-        None => "/snapshots".to_owned(),
+        Some(target) => format!("/backups?target={}", url_component(target)),
+        None => "/backups".to_owned(),
     };
-    let snapshots: Vec<SnapshotSummary> = client.json(Method::GET, &path).await?;
-    if snapshots.is_empty() {
-        writeln!(out, "No snapshots.")?;
+    let backups: Vec<BackupSummary> = client.json(Method::GET, &path).await?;
+    if backups.is_empty() {
+        writeln!(out, "No backups.")?;
     }
-    for s in snapshots {
+    for s in backups {
         let note = s.note.map(|note| format!("  {note:?}")).unwrap_or_default();
         writeln!(
             out,
             "{}  {}  {}  {}  {} folders, {} bookmarks{note}",
-            s.snapshot_id,
+            s.backup_id,
             s.instance_id,
             unix_time(s.taken_at / 1000),
             s.tool,
@@ -485,40 +485,40 @@ pub async fn list_snapshots(
     Ok(())
 }
 
-/// Prints a snapshot's full JSON, nodes included.
-pub async fn show_snapshot(
+/// Prints a backup's full JSON, nodes included.
+pub async fn show_backup(
     client: &AdminClient,
     id: &str,
     out: &mut impl Write,
 ) -> Result<(), Error> {
     let response = client
-        .call(Method::GET, &format!("/snapshots/{}", url_component(id)))
+        .call(Method::GET, &format!("/backups/{}", url_component(id)))
         .await?;
     match response.status() {
         StatusCode::OK => {
-            let snapshot: StoredSnapshot = response.json().await?;
-            serde_json::to_writer_pretty(&mut *out, &snapshot)?;
+            let backup: StoredBackup = response.json().await?;
+            serde_json::to_writer_pretty(&mut *out, &backup)?;
             writeln!(out)?;
             Ok(())
         }
-        StatusCode::NOT_FOUND => Err(format!("no snapshot {id}").into()),
+        StatusCode::NOT_FOUND => Err(format!("no backup {id}").into()),
         _ => Err(http_error(response).await),
     }
 }
 
-async fn snapshot(client: &AdminClient, id: &str) -> Result<StoredSnapshot, Error> {
+async fn backup(client: &AdminClient, id: &str) -> Result<StoredBackup, Error> {
     let response = client
-        .call(Method::GET, &format!("/snapshots/{}", url_component(id)))
+        .call(Method::GET, &format!("/backups/{}", url_component(id)))
         .await?;
     match response.status() {
         StatusCode::OK => Ok(response.json().await?),
-        StatusCode::NOT_FOUND => Err(format!("no snapshot {id}").into()),
+        StatusCode::NOT_FOUND => Err(format!("no backup {id}").into()),
         _ => Err(http_error(response).await),
     }
 }
 
-/// Prints a snapshot as a Netscape bookmark file, which browsers import.
-pub async fn export_snapshot(
+/// Prints a backup as a Netscape bookmark file, which browsers import.
+pub async fn export_backup(
     client: &AdminClient,
     id: &str,
     out: &mut impl Write,
@@ -526,7 +526,7 @@ pub async fn export_snapshot(
     let response = client
         .call(
             Method::GET,
-            &format!("/snapshots/{}/export", url_component(id)),
+            &format!("/backups/{}/export", url_component(id)),
         )
         .await?;
     match response.status() {
@@ -534,16 +534,16 @@ pub async fn export_snapshot(
             out.write_all(&response.bytes().await?)?;
             Ok(())
         }
-        StatusCode::NOT_FOUND => Err(format!("no snapshot {id}").into()),
+        StatusCode::NOT_FOUND => Err(format!("no backup {id}").into()),
         _ => Err(http_error(response).await),
     }
 }
 
-/// Prints what changed from snapshot `from` to `to`. Without `to`, the
-/// browser `from` came from first saves a snapshot of its bookmarks now,
+/// Prints what changed from backup `from` to `to`. Without `to`, the
+/// browser `from` came from first saves a backup of its bookmarks now,
 /// which it may ask the user to approve; `from` is read first, since saving
 /// the new one may remove it under retention.
-pub async fn diff_snapshots(
+pub async fn diff_backups(
     client: &AdminClient,
     from: &str,
     to: Option<&str>,
@@ -551,23 +551,21 @@ pub async fn diff_snapshots(
     err: &mut impl Write,
 ) -> Result<(), Error> {
     let Some(to) = to else {
-        let before = snapshot(client, from).await?;
+        let before = backup(client, from).await?;
         let instance_id = &before.summary.instance_id;
         writeln!(
             err,
             "Asking {instance_id} for its bookmarks now; approve the request in that browser if it asks."
         )?;
-        let taken: surftap_protocol::SnapshotResult = client
+        let taken: surftap_protocol::BackupResult = client
             .json(
                 Method::POST,
-                &format!("/targets/{}/snapshot", url_component(instance_id)),
+                &format!("/targets/{}/backup", url_component(instance_id)),
             )
             .await?;
-        let now = snapshot(client, &taken.snapshot_id).await?;
+        let now = backup(client, &taken.backup_id).await?;
         if now.summary.instance_id != before.summary.instance_id {
-            return Err(
-                format!("{instance_id} answered with a snapshot of another browser").into(),
-            );
+            return Err(format!("{instance_id} answered with a backup of another browser").into());
         }
         write_diff(&diff::diff(&before, &now), out)?;
         return Ok(());
@@ -576,7 +574,7 @@ pub async fn diff_snapshots(
         .call(
             Method::GET,
             &format!(
-                "/snapshots/{}/diff/{}",
+                "/backups/{}/diff/{}",
                 url_component(from),
                 url_component(to)
             ),
@@ -585,16 +583,16 @@ pub async fn diff_snapshots(
     if !response.status().is_success() {
         return Err(http_error(response).await);
     }
-    let diff: SnapshotDiff = response.json().await?;
+    let diff: BackupDiff = response.json().await?;
     write_diff(&diff, out)?;
     Ok(())
 }
 
-/// Restores snapshot `id`: the hub compares it with the browser's bookmarks
+/// Restores backup `id`: the hub compares it with the browser's bookmarks
 /// now (which the browser may ask the user to approve), this prints the
 /// plan, and after `yes` or a typed "y" the hub sends it as one batch for
 /// the browser to approve.
-pub async fn restore_snapshot(
+pub async fn restore_backup(
     client: &AdminClient,
     id: &str,
     yes: bool,
@@ -608,12 +606,12 @@ pub async fn restore_snapshot(
     let response = client
         .call(
             Method::POST,
-            &format!("/snapshots/{}/restore", url_component(id)),
+            &format!("/backups/{}/restore", url_component(id)),
         )
         .await?;
     let plan: RestorePlan = match response.status() {
         StatusCode::OK => response.json().await?,
-        StatusCode::NOT_FOUND => return Err(format!("no snapshot {id}").into()),
+        StatusCode::NOT_FOUND => return Err(format!("no backup {id}").into()),
         _ => return Err(http_error(response).await),
     };
     write_plan(&plan, out)?;
@@ -662,11 +660,11 @@ pub async fn restore_snapshot(
             )?;
         }
     }
-    if let Some(snapshot_id) = result.snapshot_id {
+    if let Some(backup_id) = result.backup_id {
         writeln!(
             out,
-            "The bookmarks before the restore are in snapshot {}.",
-            shown(&snapshot_id)
+            "The bookmarks before the restore are in backup {}.",
+            shown(&backup_id)
         )?;
     }
     if !result.complete {
@@ -679,7 +677,7 @@ fn write_plan(plan: &RestorePlan, out: &mut impl Write) -> io::Result<()> {
     writeln!(
         out,
         "Restoring {} over the bookmarks now ({}):",
-        plan.snapshot_id, plan.basis_id
+        plan.backup_id, plan.basis_id
     )?;
     for step in &plan.steps {
         let path = shown(&step.path);
@@ -712,7 +710,7 @@ fn write_plan(plan: &RestorePlan, out: &mut impl Write) -> io::Result<()> {
         )?;
     }
     if plan.kept > 0 {
-        writeln!(out, "Keeping {} items added since the snapshot.", plan.kept)?;
+        writeln!(out, "Keeping {} items added since the backup.", plan.kept)?;
     }
     Ok(())
 }
@@ -732,7 +730,7 @@ fn shown(text: &str) -> String {
         .collect()
 }
 
-fn write_diff(diff: &SnapshotDiff, out: &mut impl Write) -> io::Result<()> {
+fn write_diff(diff: &BackupDiff, out: &mut impl Write) -> io::Result<()> {
     writeln!(out, "From {} to {}", diff.from, diff.to)?;
     if diff.removed.is_empty()
         && diff.added.is_empty()
@@ -838,12 +836,12 @@ mod tests {
 
     #[test]
     fn diff_output_escapes_control_characters() {
-        use crate::diff::{Change, Changed, DiffItem, Moved, SnapshotDiff};
+        use crate::diff::{BackupDiff, Change, Changed, DiffItem, Moved};
         use surftap_protocol::BookmarkKind;
         let evil = "/bar/A\u{1b}[2J\rB\nRemoved (9):";
-        let diff = SnapshotDiff {
-            from: "snap_a".into(),
-            to: "snap_b".into(),
+        let diff = BackupDiff {
+            from: "bak_a".into(),
+            to: "bak_b".into(),
             removed: vec![DiffItem {
                 id: "5".into(),
                 kind: BookmarkKind::Bookmark,

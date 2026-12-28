@@ -200,33 +200,33 @@ pub struct NodesResult {
     pub nodes: Vec<BookmarkNode>,
 }
 
-/// `bookmarks_export_snapshot` arguments, after the hub removes `target`.
+/// `bookmarks_backup` arguments, after the hub removes `target`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ExportSnapshotArgs {
-    /// Saved with the snapshot to say why it was taken; up to 200 characters.
+pub struct BackupArgs {
+    /// Saved with the backup to say why it was taken; up to 200 characters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 200))]
     pub note: Option<String>,
 }
 
 /// What the browser sends the hub to save, before a call changes anything or
-/// for `bookmarks_export_snapshot`: every node, flat and in tree order, each
+/// for `bookmarks_backup`: every node, flat and in tree order, each
 /// without `children`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct SnapshotData {
+pub struct BackupData {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(length(max = 200))]
     pub note: Option<String>,
     pub nodes: Vec<BookmarkNode>,
 }
 
-/// A snapshot the hub saved; also the `bookmarks_export_snapshot` result.
+/// A backup the hub saved; also the `bookmarks_backup` result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
-pub struct SnapshotResult {
-    pub snapshot_id: String,
+pub struct BackupResult {
+    pub backup_id: String,
     pub folder_count: u32,
     pub bookmark_count: u32,
 }
@@ -291,10 +291,10 @@ pub struct DeleteArgs {
 pub struct MutationResult {
     /// The node after the change; for a delete, as it was before.
     pub node: BookmarkNode,
-    /// The snapshot saved before the change, to restore from. Creates do not
+    /// The backup saved before the change, to restore from. Creates do not
     /// take one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub snapshot_id: Option<String>,
+    pub backup_id: Option<String>,
 }
 
 /// The most operations one `bookmarks_batch` call may hold.
@@ -368,10 +368,10 @@ pub struct BatchResult {
     pub operations: Vec<BatchOutcome>,
     /// Every operation was applied or, in a dry run, would be.
     pub complete: bool,
-    /// The snapshot saved before the batch, to restore from. Dry runs and
+    /// The backup saved before the batch, to restore from. Dry runs and
     /// batches of only creates do not take one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub snapshot_id: Option<String>,
+    pub backup_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -501,10 +501,10 @@ pub enum ToolErrorCode {
     /// The folder has children and `recursive` was not set; the message
     /// gives `childCount`.
     NotEmpty,
-    /// The hub could not save the snapshot taken before a change, so nothing
+    /// The hub could not save the backup taken before a change, so nothing
     /// changed.
-    SnapshotFailed,
-    /// The bookmarks a change would remove changed while its snapshot was
+    BackupFailed,
+    /// The bookmarks a change would remove changed while its backup was
     /// saved, so nothing changed; read them again and retry.
     Conflict,
     /// A batch has more than 5,000 operations.
