@@ -1,5 +1,6 @@
 import { CAPABILITIES, loadAccess, MAX_PROTECTED } from '../../src/access';
 import { applyPolicy, type TreeNode } from '../../src/bookmarks';
+import { extensionVersion } from '../../src/meta';
 import { describeRoots } from '../../src/roots';
 import type {
   BookmarkRoot,
@@ -338,10 +339,14 @@ async function render(): Promise<void> {
     paragraph(`Target: ${hub.targetKey}`),
     paragraph(`Hub: ${hub.wsUrl}`),
     paragraph(`${label}. ${detail}`),
+    ...(session.connection?.state === 'connected'
+      ? [paragraph(`Hub version: ${session.connection.hubVersion}`)]
+      : []),
     paragraph('Forget the hub from the SurfTap toolbar button to pair again.', 'hint'),
   );
 }
 
+document.getElementById('version')!.textContent = extensionVersion();
 browser.storage.onChanged.addListener(() => void render());
 for (const event of [
   browser.bookmarks.onCreated,

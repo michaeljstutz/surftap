@@ -148,7 +148,8 @@ jobs:
   nightly-version:
     name: nightly version
     # Each merge to main publishes a nightly image whose hub reports the next
-    # patch version with a dated pre-release suffix.
+    # patch version with a dated pre-release suffix, and uploads the Chromium
+    # extension built with the same version.
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: [repo, hub, webext]
     runs-on: ubuntu-latest
@@ -167,7 +168,7 @@ jobs:
           version: 2026.12.10
           sha256: 9de5b9bcd0b7e06762581ec0294a6b3bca49da30833a63256287a6ef87572470
           install: true
-          install_args: --locked rust
+          install_args: --locked rust node pnpm
           cache: true
 
       - name: Set nightly version
@@ -190,6 +191,20 @@ jobs:
             hub/crates/surftap/Cargo.toml
           if-no-files-found: error
           retention-days: 1
+
+      - name: Build the extension
+        run: |
+          mise run webext:install
+          mise run webext:build
+
+      - name: Upload the extension
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: surftap-chrome-nightly
+          path: extensions/webext/.output/chrome-mv3
+          # WXT writes to the hidden .output directory.
+          include-hidden-files: true
+          if-no-files-found: error
 
   publish-nightly:
     name: publish nightly image

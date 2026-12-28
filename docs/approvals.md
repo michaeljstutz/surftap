@@ -24,8 +24,8 @@ large batches and changes the hub admin starts still ask), or Not offered.
 Setting `write` or `delete` to Always asks you to confirm. Taking a
 capability out of the gated settings also takes it out of an open unlock
 window. The page
-also shows the hub this browser is paired with and whether it is connected;
-pairing starts from the popup.
+also shows the hub this browser is paired with, whether it is connected, and
+the hub's and extension's versions; pairing starts from the popup.
 
 ## Protected folders
 

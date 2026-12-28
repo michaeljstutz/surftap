@@ -51,6 +51,7 @@ export async function loadPage(
       return reply;
     }),
     openOptionsPage: vi.fn(async () => {}),
+    getManifest: vi.fn(() => ({ version: '0.0.1', version_name: '0.0.1-nightly.1' })),
     getPlatformInfo: vi.fn(async () => ({ os: 'mac', arch: 'arm64' })),
   });
   const confirm = vi.fn(() => confirms);

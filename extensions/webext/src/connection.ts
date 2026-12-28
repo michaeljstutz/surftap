@@ -42,7 +42,7 @@ export const MAX_RUNNING_CALLS = 64;
 
 export type ConnectionStatus =
   | { state: 'connecting' }
-  | { state: 'connected'; targetKey: string }
+  | { state: 'connected'; targetKey: string; hubVersion: string }
   | { state: 'offline'; reason: string; retryAt: number }
   /** The hub no longer trusts this browser; reconnecting cannot help. */
   | { state: 'repair_needed'; reason: string };
@@ -218,7 +218,11 @@ export class Connection {
       const ready = expectMessage(await channel.next(STEP_TIMEOUT_MS), 'ready');
       onReady();
       this.ready = channel;
-      this.options.onStatus({ state: 'connected', targetKey: ready.targetKey });
+      this.options.onStatus({
+        state: 'connected',
+        targetKey: ready.targetKey,
+        hubVersion: ack.hubVersion,
+      });
       void this.sendStatus();
       await this.keepalive(channel);
     } finally {
