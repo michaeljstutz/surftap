@@ -47,6 +47,19 @@ hub refuses the token, cannot be reached, or does not answer within its
 longest call time plus 30 seconds, the bridge answers that request with a
 JSON-RPC error saying so. It stops if it can no longer write to stdout.
 
+## Agent skill
+
+[`skills/surftap`](../skills/surftap/SKILL.md) teaches an agent to work
+through SurfTap carefully: ask which browser you mean, preview large changes,
+wait for approvals, and point you to a restore after a mistake. For agents
+that load skills from a folder, copy it there from a checkout of this
+repository. For Claude Code:
+
+```bash
+mkdir -p ~/.claude/skills
+cp -R skills/surftap ~/.claude/skills/
+```
+
 ## Tools
 
 So far the hub offers `surftap_list_targets` (paired browsers, ranked by an
