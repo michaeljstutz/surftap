@@ -8,6 +8,23 @@ document.addEventListener("DOMContentLoaded", () => {
   const pairing = document.getElementById("pairing");
   if (pairing && ["waiting", "pending"].includes(pairing.dataset.state)) poll(pairing);
 
+  // Browsers offer the clipboard only over HTTPS or loopback.
+  if (navigator.clipboard) {
+    for (const button of document.querySelectorAll("button[data-copy]")) {
+      button.hidden = false;
+      button.addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(
+            document.querySelector(button.dataset.copy).textContent,
+          );
+          button.textContent = "Copied";
+        } catch {
+          button.textContent = "Copy failed";
+        }
+      });
+    }
+  }
+
   for (const form of document.querySelectorAll("form[data-confirm]")) {
     form.addEventListener("submit", (event) => {
       if (!confirm(form.dataset.confirm)) event.preventDefault();
