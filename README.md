@@ -17,6 +17,7 @@ surftap/
 ├── docker-compose.yml        # Self-hosted multi-machine hub example
 ├── docs/                     # User guides linked from this README
 ├── scripts/                  # Worktree setup for parallel development
+├── skills/                   # Agent skill for using SurfTap's tools well
 ├── protocol/                 # Shared wire-protocol docs and cross-language golden fixtures
 ├── hub/                      # Rust workspace
 │   └── crates/
