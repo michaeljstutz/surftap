@@ -260,7 +260,12 @@ describe('settings page', () => {
         targetKey: 'mac/brave/main',
       },
     });
+    await fakeBrowser.storage.session.set({
+      connection: { state: 'connected', targetKey: 'mac/brave/main', hubVersion: '1.2.3' },
+    });
     const { fire } = await loadPage('options', { tree });
+    expect(byId('version').textContent).toBe('0.0.1-nightly.1');
+    expect(byId('hub').textContent).toContain('Hub version: 1.2.3');
     expect(byId('hub').textContent).toContain('Target: mac/brave/main');
     expect(byId('hub').textContent).toContain('Hub: ws://127.0.0.1:8277/ws');
 
@@ -280,5 +285,6 @@ describe('settings page', () => {
   it('says when the browser is not paired', async () => {
     await loadPage('options', { tree });
     expect(byId('hub').textContent).toContain('Not paired.');
+    expect(byId('hub').textContent).not.toContain('Hub version');
   });
 });

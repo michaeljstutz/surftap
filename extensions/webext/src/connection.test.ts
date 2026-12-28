@@ -84,7 +84,7 @@ async function fakeHub(behaviors: Behavior[]) {
             type: 'hello_ack',
             protocolVersion: 2,
             hubId: behavior === 'other_hub' ? 'hub_aaaaaaaaaaaaaaaa' : pinned.hubId,
-            hubVersion: '0.0.0',
+            hubVersion: '1.2.3',
             hubNonce: base64UrlEncode(hubNonce),
             hubSig: base64UrlEncode(new Uint8Array(sig)),
           });
@@ -151,7 +151,7 @@ describe('Connection', () => {
     expect(hub.authVerified).toEqual([true]);
     expect(statuses).toEqual([
       { state: 'connecting' },
-      { state: 'connected', targetKey: 'laptop/chrome/work' },
+      { state: 'connected', targetKey: 'laptop/chrome/work', hubVersion: '1.2.3' },
     ]);
     connection.stop();
     await until(() => hub.channels[0]!.closed);

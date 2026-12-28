@@ -29,6 +29,13 @@ export function browserFromBrands(brands: readonly Brand[]): { name: string; ver
   return { name: 'chromium', ...(chromium ? { version: chromium.version } : {}) };
 }
 
+/** The full version. `version` allows only numbers, so Chromium builds keep a
+ * nightly's suffix in `version_name`; Firefox has no such key. */
+export function extensionVersion(): string {
+  const manifest = browser.runtime.getManifest();
+  return manifest.version_name ?? manifest.version;
+}
+
 /** Informational metadata sent to the hub; it never grants access. */
 export async function collectMeta(): Promise<ExtensionMeta> {
   const runtime = browser.runtime as typeof browser.runtime & {
@@ -46,7 +53,7 @@ export async function collectMeta(): Promise<ExtensionMeta> {
   }
   const platform = await browser.runtime.getPlatformInfo();
   return {
-    extensionVersion: browser.runtime.getManifest().version,
+    extensionVersion: extensionVersion(),
     browser: detected.name,
     ...(detected.version ? { browserVersion: detected.version } : {}),
     os: platform.os,
