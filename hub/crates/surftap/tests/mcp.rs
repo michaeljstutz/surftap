@@ -1,12 +1,14 @@
 mod common;
 
 use common::{
-    admin_client, admin_request, bookmark, extension_instance_id, extension_key, folder,
-    handshake_as, recv, send, send_backup, spawn_hub,
+    TestExtension, admin_client, admin_request, bookmark, extension_instance_id, extension_key,
+    folder, handshake_as, pair_via_api, recv, send, send_backup, spawn_hub,
 };
 use reqwest::Method;
 use serde_json::{Value, json};
-use surftap::{ActivityEntry, CreatedToken, Hub, HubConfig, TokenAccess, TokenSummary};
+use surftap::{
+    ActivityEntry, CreatedToken, Hub, HubConfig, TokenAccess, TokenSummary, TokenTargets,
+};
 
 async fn create_token(hub: &common::TestHub, name: &str) -> String {
     let response = admin_request(
@@ -253,17 +255,19 @@ async fn cli_manages_tokens() {
     let client = admin_client(&hub);
     let mut out = Vec::new();
     let access: TokenAccess = "read".parse().unwrap();
-    surftap::client::create_token(&client, "codex", &access, &mut out)
+    let every = TokenTargets::all();
+    surftap::client::create_token(&client, "codex", &access, &every, &mut out)
         .await
         .unwrap();
     let printed = String::from_utf8(std::mem::take(&mut out)).unwrap();
     assert!(
-        printed.contains("Created MCP token codex with access read."),
+        printed.contains("Created MCP token codex with access read to every browser."),
         "{printed}"
     );
     assert!(printed.contains("stp_"), "{printed}");
 
-    let duplicate = surftap::client::create_token(&client, "codex", &access, &mut out).await;
+    let duplicate =
+        surftap::client::create_token(&client, "codex", &access, &every, &mut out).await;
     assert!(
         duplicate
             .unwrap_err()
@@ -271,7 +275,7 @@ async fn cli_manages_tokens() {
             .contains("already exists")
     );
     assert!(
-        surftap::client::create_token(&client, "bad name", &access, &mut out)
+        surftap::client::create_token(&client, "bad name", &access, &every, &mut out)
             .await
             .is_err()
     );
@@ -416,12 +420,11 @@ async fn code_offline(hub: &common::TestHub, token: &str, tool: &str, arguments:
         .to_owned()
 }
 
-#[tokio::test]
-async fn tokens_can_only_call_tools_their_access_allows() {
-    let hub = spawn_hub(&[]).await;
+/// Every browser tool with valid arguments, and the access it needs.
+fn browser_calls() -> Vec<(&'static str, Value, &'static str)> {
     let create = json!({"op": "create", "parentId": "1", "title": "x"});
     let delete = json!({"op": "delete", "id": "5"});
-    let calls = [
+    vec![
         ("surftap_get_capabilities", json!({}), ""),
         ("bookmarks_get_tree", json!({}), "read"),
         ("bookmarks_get_children", json!({"folderId": "1"}), "read"),
@@ -456,7 +459,13 @@ async fn tokens_can_only_call_tools_their_access_allows() {
             json!({"operations": [create, delete], "dryRun": true}),
             "read",
         ),
-    ];
+    ]
+}
+
+#[tokio::test]
+async fn tokens_can_only_call_tools_their_access_allows() {
+    let hub = spawn_hub(&[]).await;
+    let calls = browser_calls();
     for granted in ["read", "read,write", "read,delete", "read,write,delete"] {
         let name = granted.replace(',', "-");
         let created = admin_request(
@@ -523,6 +532,329 @@ async fn token_access_changes_apply_to_the_next_call_and_survive_a_restart() {
     ] {
         let response = admin_request(&hub, method, path, &[]).await;
         assert_eq!(response.status(), status, "{path}");
+    }
+}
+
+async fn limited_token(hub: &common::TestHub, name: &str, targets: &str) -> String {
+    let path = format!("/tokens/{name}?access=write,delete&targets={targets}");
+    let created = admin_request(hub, Method::POST, &path, &[]).await;
+    assert_eq!(created.status(), 201);
+    created.json::<CreatedToken>().await.unwrap().token
+}
+
+async fn code_at(hub: &common::TestHub, token: &str, target: &str) -> String {
+    let arguments = json!({"target": target, "ids": ["1"]});
+    let body = tool_call(hub, token, "bookmarks_get", arguments).await;
+    body["error"]["data"]["code"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{body}"))
+        .to_owned()
+}
+
+/// The `instanceId`s `surftap_list_targets` shows, and `targetsLimited`.
+async fn listed_targets(hub: &common::TestHub, token: &str, args: Value) -> (Vec<String>, bool) {
+    let body = tool_call(hub, token, "surftap_list_targets", args).await;
+    let result = &body["result"]["structuredContent"];
+    let ids = result["targets"].as_array().unwrap().iter();
+    (
+        ids.map(|t| t["instanceId"].as_str().unwrap().to_owned())
+            .collect(),
+        result["targetsLimited"].as_bool().unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn limited_tokens_reach_and_see_only_their_browsers() {
+    let hub = spawn_hub(&[]).await;
+    let mini = extension_instance_id();
+    let laptop = TestExtension::new(62);
+    pair_via_api(&hub, &laptop, async || {}).await;
+    let every = create_token(&hub, "every").await;
+    let on_mini = limited_token(&hub, "mini", &mini).await;
+    let on_laptop = limited_token(&hub, "laptop", &laptop.instance_id()).await;
+    let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
+
+    for (tool, arguments, _) in browser_calls() {
+        assert_eq!(
+            code_offline(&hub, &on_laptop, tool, &arguments).await,
+            "token_target",
+            "{tool}"
+        );
+        let mut arguments = arguments.clone();
+        arguments["target"] = json!(laptop.instance_id());
+        let allowed = tool_call(&hub, &on_laptop, tool, arguments).await;
+        assert_eq!(
+            allowed["error"]["data"]["code"], "target_offline",
+            "{tool} {allowed}"
+        );
+    }
+    // The refusal does not tell whether a browser is paired.
+    assert_eq!(
+        code_at(&hub, &on_laptop, "tgt_aaaaaaaaaaaaaaaa").await,
+        "token_target"
+    );
+
+    // The first call the online browser sees is the allowed one.
+    let request = tool_call(
+        &hub,
+        &on_mini,
+        "bookmarks_get",
+        json!({"target": mini, "ids": ["5"]}),
+    );
+    let extension = async {
+        let call = recv(&mut socket).await;
+        assert_eq!(call["caller"], "mini", "{call}");
+        let mut reply = nodes_result();
+        reply["callId"] = call["callId"].clone();
+        send(&mut socket, reply).await;
+    };
+    let (answer, ()) = tokio::join!(request, extension);
+    assert_eq!(answer["result"]["structuredContent"]["instanceId"], mini);
+
+    assert_eq!(
+        listed_targets(&hub, &on_mini, json!({})).await,
+        (vec![mini.clone()], true)
+    );
+    for query in ["laptop", "lappy", &laptop.instance_id()] {
+        assert_eq!(
+            listed_targets(&hub, &on_mini, json!({"query": query})).await,
+            (vec![], true),
+            "{query}"
+        );
+    }
+    let (all, limited) = listed_targets(&hub, &every, json!({})).await;
+    assert_eq!((all.len(), limited), (2, false));
+}
+
+#[tokio::test]
+async fn token_browser_changes_apply_to_the_next_call_and_survive_a_restart() {
+    let hub = spawn_hub(&[]).await;
+    let mini = extension_instance_id();
+    let laptop = TestExtension::new(62);
+    pair_via_api(&hub, &laptop, async || {}).await;
+    let laptop = laptop.instance_id();
+    let token = create_token(&hub, "agent").await;
+    assert_eq!(code_at(&hub, &token, &mini).await, "target_offline");
+
+    let limit = format!("/tokens/agent?targets={laptop}");
+    let changed = admin_request(&hub, Method::PUT, &limit, &[]).await;
+    assert_eq!(changed.status(), 204);
+    assert_eq!(code_at(&hub, &token, &mini).await, "token_target");
+    assert_eq!(code_at(&hub, &token, &laptop).await, "target_offline");
+    assert_eq!(hub.hub.tokens()[0].access.to_string(), "read,write,delete");
+
+    let narrowed = admin_request(&hub, Method::PUT, "/tokens/agent?access=read", &[]).await;
+    assert_eq!(narrowed.status(), 204);
+    let reloaded = Hub::load(HubConfig {
+        data_dir: hub.data_dir.path().to_owned(),
+        allowed_hosts: vec![],
+        public_url: "ws://127.0.0.1:8277/ws".to_owned(),
+    })
+    .unwrap();
+    assert_eq!(reloaded.tokens()[0].targets.to_string(), laptop);
+    assert_eq!(reloaded.tokens()[0].access.to_string(), "read");
+
+    for (method, path, status) in [
+        (Method::PUT, "/tokens/other?targets=all", 404),
+        (Method::PUT, "/tokens/agent", 400),
+        (Method::PUT, "/tokens/agent?targets=", 400),
+        (
+            Method::PUT,
+            "/tokens/agent?targets=mac-mini/brave/main",
+            400,
+        ),
+        (Method::PUT, "/tokens/agent?target=all", 400),
+        (
+            Method::POST,
+            "/tokens/new?access=read&targets=tgt_nope",
+            400,
+        ),
+        (Method::POST, "/tokens/new?access=read&target=tgt_nope", 400),
+    ] {
+        let response = admin_request(&hub, method, path, &[]).await;
+        assert_eq!(response.status(), status, "{path}");
+    }
+    assert_eq!(hub.hub.tokens().len(), 1);
+    assert_eq!(hub.hub.tokens()[0].targets.to_string(), laptop);
+}
+
+#[tokio::test]
+async fn revoking_a_listed_browser_never_widens_a_token() {
+    let hub = spawn_hub(&[]).await;
+    let mini = extension_instance_id();
+    let laptop = TestExtension::new(62);
+    pair_via_api(&hub, &laptop, async || {}).await;
+    let token = limited_token(&hub, "agent", &laptop.instance_id()).await;
+
+    assert!(hub.hub.revoke(&laptop.instance_id()).unwrap());
+    assert_eq!(
+        listed_targets(&hub, &token, json!({})).await,
+        (vec![], true)
+    );
+    assert_eq!(code_at(&hub, &token, &mini).await, "token_target");
+    assert_eq!(
+        code_at(&hub, &token, &laptop.instance_id()).await,
+        "unknown_target"
+    );
+    let reloaded = Hub::load(HubConfig {
+        data_dir: hub.data_dir.path().to_owned(),
+        allowed_hosts: vec![],
+        public_url: "ws://127.0.0.1:8277/ws".to_owned(),
+    })
+    .unwrap();
+    assert_eq!(
+        reloaded.tokens()[0].targets.to_string(),
+        laptop.instance_id()
+    );
+
+    // The same browser under a new key is a new identity.
+    let renewed = TestExtension::new(63);
+    assert_eq!(renewed.slug(), laptop.slug());
+    pair_via_api(&hub, &renewed, async || {}).await;
+    assert_eq!(
+        code_at(&hub, &token, &renewed.instance_id()).await,
+        "token_target"
+    );
+
+    // Pairing the old key again replaces it and gives back only that browser.
+    pair_via_api(&hub, &laptop, async || {}).await;
+    assert_eq!(
+        listed_targets(&hub, &token, json!({})).await,
+        (vec![laptop.instance_id()], true)
+    );
+    assert_eq!(code_at(&hub, &token, &mini).await, "token_target");
+}
+
+#[tokio::test]
+async fn a_result_from_a_browser_no_longer_allowed_cannot_be_collected() {
+    let hub = spawn_hub(&[]).await;
+    hub.hub
+        .set_approval_hold(std::time::Duration::from_millis(300));
+    let laptop = TestExtension::new(62);
+    pair_via_api(&hub, &laptop, async || {}).await;
+    let token = create_token(&hub, "agent").await;
+    let (mut socket, _) = handshake_as(&hub, &extension_key()).await;
+    let mut call = Value::Null;
+    let pending = approval_flow(&hub, &token, &mut socket, |c| {
+        call = c;
+        None
+    })
+    .await;
+    let id = pending["error"]["data"]["requestId"].clone();
+    let mut reply = nodes_result();
+    reply["callId"] = call["callId"].clone();
+    send(&mut socket, reply).await;
+
+    let only = TokenTargets::only([laptop.instance_id()]);
+    hub.hub.update_token("agent", None, Some(only)).unwrap();
+    let collect = || {
+        tool_call(
+            &hub,
+            &token,
+            "surftap_await_approval",
+            json!({"requestId": id}),
+        )
+    };
+    let refused = collect().await;
+    assert_eq!(
+        refused["error"]["data"]["code"], "token_target",
+        "{refused}"
+    );
+
+    let every = TokenTargets::all();
+    hub.hub.update_token("agent", None, Some(every)).unwrap();
+    let collected = collect().await;
+    assert_eq!(
+        collected["result"]["structuredContent"]["tool"], "bookmarks_get",
+        "{collected}"
+    );
+}
+
+#[tokio::test]
+async fn the_cli_revokes_a_token_an_older_hub_did_not_limit() {
+    let dir = common::private_tempdir();
+    common::write_private(&dir.path().join("admin.key"), &[1u8; 32]);
+    let path = dir.path().join(surftap::ADMIN_SOCKET_FILE);
+    let socket = tokio::net::UnixListener::bind(&path).unwrap();
+    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600)).unwrap();
+    // Like a hub from before browser limits, it ignores `targets`.
+    let revoked = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = revoked.clone();
+    let token = axum::routing::post(|| async {
+        let body = json!({"name": "agent", "access": ["read"], "token": "stp_secret"});
+        (axum::http::StatusCode::CREATED, axum::Json(body))
+    })
+    .delete(move || async move {
+        seen.store(true, std::sync::atomic::Ordering::Relaxed);
+        axum::http::StatusCode::NO_CONTENT
+    });
+    let old_hub = axum::Router::new().route("/admin/api/tokens/{name}", token);
+    tokio::spawn(axum::serve(socket, old_hub).into_future());
+
+    let client = surftap::client::AdminClient::from_data_dir(dir.path()).unwrap();
+    let access: TokenAccess = "read".parse().unwrap();
+    let mut out = Vec::new();
+    let only = TokenTargets::only([extension_instance_id()]);
+    let refused = surftap::client::create_token(&client, "agent", &access, &only, &mut out).await;
+    assert!(refused.unwrap_err().to_string().contains("restart the hub"));
+    assert!(out.is_empty());
+    assert!(revoked.load(std::sync::atomic::Ordering::Relaxed));
+
+    let every = TokenTargets::all();
+    surftap::client::create_token(&client, "agent", &access, &every, &mut out)
+        .await
+        .unwrap();
+    assert!(String::from_utf8(out).unwrap().contains("stp_secret"));
+}
+
+#[tokio::test]
+async fn cli_limits_tokens_to_browsers() {
+    let hub = spawn_hub(&[]).await;
+    let client = admin_client(&hub);
+    let mini = extension_instance_id();
+    let access: TokenAccess = "read".parse().unwrap();
+    let only = TokenTargets::only([mini.clone()]);
+    let mut out = Vec::new();
+    surftap::client::create_token(&client, "codex", &access, &only, &mut out)
+        .await
+        .unwrap();
+    surftap::client::list_tokens(&client, &mut out)
+        .await
+        .unwrap();
+    let printed = String::from_utf8(std::mem::take(&mut out)).unwrap();
+    assert!(
+        printed.contains(&format!("with access read to only {mini}.")),
+        "{printed}"
+    );
+    assert!(
+        printed.ends_with(&format!("\n  only {mini}  mac-mini/brave/main\n")),
+        "{printed}"
+    );
+
+    assert!(hub.hub.revoke(&mini).unwrap());
+    surftap::client::list_tokens(&client, &mut out)
+        .await
+        .unwrap();
+    let every = TokenTargets::all();
+    surftap::client::set_token_targets(&client, "codex", &every, &mut out)
+        .await
+        .unwrap();
+    let printed = String::from_utf8(std::mem::take(&mut out)).unwrap();
+    assert!(
+        printed.ends_with(&format!(
+            "\n  only {mini}  no longer paired\nMCP token codex can now use every browser.\n"
+        )),
+        "{printed}"
+    );
+
+    for (name, targets, reason) in [
+        ("codex", &only, "no paired browser has instanceId"),
+        ("other", &every, "no MCP token named"),
+        ("bad name", &every, "no MCP token named"),
+    ] {
+        let result = surftap::client::set_token_targets(&client, name, targets, &mut out).await;
+        let err = result.unwrap_err().to_string();
+        assert!(err.contains(reason), "{name}: {err}");
     }
 }
 

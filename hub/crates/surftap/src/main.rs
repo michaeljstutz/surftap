@@ -144,11 +144,21 @@ enum TokensAction {
         /// commas. Read is always included.
         #[arg(long, default_value = "read")]
         access: surftap::TokenAccess,
+        /// The browsers the token may use: instanceIds separated by commas,
+        /// or `all`, which includes browsers paired later.
+        #[arg(long, default_value = "all")]
+        targets: surftap::TokenTargets,
     },
     /// Change what a token may do, for example `read,write`.
     Access {
         name: String,
         access: surftap::TokenAccess,
+    },
+    /// Replace the browsers a token may use: instanceIds separated by
+    /// commas, or `all`, which includes browsers paired later.
+    Targets {
+        name: String,
+        targets: surftap::TokenTargets,
     },
     /// Revoke a token; clients using it are refused from then on.
     Revoke { name: String },
@@ -291,11 +301,18 @@ async fn run(cli: Cli) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
             let mut out = std::io::stdout();
             match action.unwrap_or(TokensAction::List) {
                 TokensAction::List => client::list_tokens(&client, &mut out).await?,
-                TokensAction::Create { name, access } => {
-                    client::create_token(&client, &name, &access, &mut out).await?;
+                TokensAction::Create {
+                    name,
+                    access,
+                    targets,
+                } => {
+                    client::create_token(&client, &name, &access, &targets, &mut out).await?;
                 }
                 TokensAction::Access { name, access } => {
                     client::set_token_access(&client, &name, &access, &mut out).await?;
+                }
+                TokensAction::Targets { name, targets } => {
+                    client::set_token_targets(&client, &name, &targets, &mut out).await?;
                 }
                 TokensAction::Revoke { name } => {
                     client::revoke_token(&client, &name, &mut out).await?;

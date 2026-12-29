@@ -3,7 +3,8 @@
 Agents see each tool's description and argument schema from the hub, so this
 page is for people choosing settings or reading activity. Every browser tool
 takes `target`, the exact `instanceId` from `surftap_list_targets`, plus the
-arguments below. The exact browser tool types are the `*Args` and `*Result`
+arguments below. The agent's token must be allowed to use that browser. The
+exact browser tool types are the `*Args` and `*Result`
 definitions in
 [`protocol/schema/protocol.schema.json`](../protocol/schema/protocol.schema.json).
 
@@ -14,9 +15,9 @@ browser, which answers even while paused; the other two run on the hub.
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `surftap_list_targets` | `query` (optional): words matched against slugs, display names, aliases, machines, browsers, and profiles | The token's own access as `tokenAccess`, and paired browsers with their online state and, for online ones, access settings; with `query`, ranked candidates and which field matched. It never picks one. |
+| `surftap_list_targets` | `query` (optional): words matched against slugs, display names, aliases, machines, browsers, and profiles | The token's own access as `tokenAccess`; whether it is [limited to certain browsers](./agents.md#limit-a-token-to-certain-browsers) as `targetsLimited`; and the paired browsers it can use, with their online state and, for online ones, access settings; with `query`, ranked candidates and which field matched. It never picks one. |
 | `surftap_get_capabilities` | `target` | The browser's modules, its top-level folders and their paths (such as `/bar` and `/other`), warnings for duplicate, unknown, or overridden folders, and its access settings. Never bookmark contents. |
-| `surftap_await_approval` | `requestId` from an `approval_pending` error | The original call's result under `result`, with the `tool` and browser it came from, after waiting up to 45 seconds more. Only the token that made the call can collect it. |
+| `surftap_await_approval` | `requestId` from an `approval_pending` error | The original call's result under `result`, with the `tool` and browser it came from, after waiting up to 45 seconds more. Only the token that made the call can collect it, and only while it may use that browser. |
 
 ## Read tools
 

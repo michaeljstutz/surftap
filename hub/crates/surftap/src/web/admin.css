@@ -273,10 +273,19 @@ fieldset {
   margin: 0;
   padding: 0;
 }
-fieldset > label {
+fieldset label {
   align-items: center;
   flex-direction: row;
   gap: 0.35rem;
+}
+.choices {
+  display: flex;
+  flex-direction: column;
+  flex-basis: 100%;
+  gap: 0.35rem;
+}
+.targets:has([value="all"]:checked) .choices {
+  display: none;
 }
 legend {
   margin-bottom: 0.35rem;

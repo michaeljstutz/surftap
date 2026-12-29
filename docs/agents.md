@@ -5,8 +5,9 @@ token, created on the hub's host (or in the [admin UI](./admin.md)):
 
 ```bash
 surftap tokens create claude-code   # prints an stp_ token once
-surftap tokens                      # lists tokens, their access, and last use
+surftap tokens                      # lists tokens, their access and browsers, and last use
 surftap tokens access claude-code read,write
+surftap tokens targets claude-code <instanceId>,<instanceId>
 surftap tokens revoke claude-code
 ```
 
@@ -18,6 +19,29 @@ browser's own [settings and approvals](./approvals.md) still apply. A change
 takes effect on the next call; a request already waiting in a browser still
 runs if you approve it. Tokens created before the hub had this setting keep
 full access until you change them.
+
+### Limit a token to certain browsers
+
+A token can use every paired browser, including ones you pair later, unless
+you limit it. List the browsers it may use by `instanceId` (`surftap targets`
+shows them) with `--targets` when creating it, or later with `surftap tokens
+targets`, which replaces the list; `all` lifts the limit. The admin UI's
+Tokens page sets the same thing.
+
+The hub refuses a limited token's calls to any other browser with the code
+[`token_target`](./errors.md#from-the-hub), before anything is sent to a
+browser. `surftap_list_targets` leaves the other browsers out and returns
+`targetsLimited: true`. A change takes effect on the next call. If you take a
+browser off the list while a request waits there, the request still runs if
+you approve it, but the agent can no longer collect its result with
+`surftap_await_approval`.
+
+Revoking a browser never gives a token more access. The browser's ID stays on
+the token's list, shown as no longer paired, and allows nothing; a token whose
+only browser was revoked can use none. After **Forget hub** a browser pairs
+again with a new `instanceId`, so add that one to the list. A browser that
+pairs again with its old key keeps its `instanceId`, and tokens that list it
+can use it again. Take the ID off the list if you do not want that.
 
 Then point the agent at the hub with the token as a bearer credential, for
 example in Claude Code:
@@ -62,8 +86,8 @@ cp -R skills/surftap ~/.claude/skills/
 
 ## Tools
 
-So far the hub offers `surftap_list_targets` (paired browsers, ranked by an
-optional query), `surftap_get_capabilities` (a browser's bookmark roots, the
+So far the hub offers `surftap_list_targets` (the paired browsers the token
+can use, ranked by an optional query), `surftap_get_capabilities` (a browser's bookmark roots, the
 paths they map to, and its access settings), the read tools
 `bookmarks_get_tree`, `bookmarks_get_children`, `bookmarks_get`,
 `bookmarks_search`, and `bookmarks_backup`, and the changes
@@ -77,7 +101,7 @@ always asks, even in an unlock window, and its card shows the counts and needs a
 to confirm them. Changes address bookmarks and folders by ID,
 never by path, and cannot touch the top-level folders or managed bookmarks.
 
-Beyond the token's access, each browser gates its bookmark tools itself; listing targets, checking
+Beyond the token's access and browsers, each browser gates its bookmark tools itself; listing targets, checking
 capabilities, and collecting an existing request's result with
 `surftap_await_approval` need no new approval. See [Approvals and browser
 settings](./approvals.md). Updates, moves, deletes, and batches (other

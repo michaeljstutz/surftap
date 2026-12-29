@@ -132,6 +132,7 @@ fn rejects_malformed_or_duplicate_tokens() {
             r#"{{"tokens":[{{"name":"a","hash":"{hash}","createdAt":0}},{{"name":"a","hash":"{hash}","createdAt":0}}]}}"#
         ),
         r#"{"tokens":[],"extra":1}"#.to_owned(),
+        format!(r#"{{"tokens":[{{"name":"a","hash":"{hash}","createdAt":0,"targets":null}}]}}"#),
     ] {
         let dir = private_tempdir();
         write_private(&dir.path().join("tokens.json"), tokens.as_bytes());
@@ -152,6 +153,28 @@ fn tokens_saved_without_access_keep_full_access() {
     write_private(&dir.path().join("tokens.json"), tokens.as_bytes());
     let hub = load(dir.path()).unwrap();
     assert_eq!(hub.tokens()[0].access.to_string(), "read,write,delete");
+    assert_eq!(hub.tokens()[0].targets.to_string(), "all");
+}
+
+#[test]
+fn an_empty_browser_list_allows_none_and_only_limits_are_saved() {
+    let dir = private_tempdir();
+    let path = dir.path().join("tokens.json");
+    let hash = "A".repeat(43);
+    let tokens = format!(
+        r#"{{"tokens":[{{"name":"a","hash":"{hash}","createdAt":0,"targets":[]}},{{"name":"b","hash":"{hash}","createdAt":0}}]}}"#
+    );
+    write_private(&path, tokens.as_bytes());
+    let hub = load(dir.path()).unwrap();
+    assert!(!hub.tokens()[0].targets.allows("tgt_a"));
+    assert!(hub.tokens()[1].targets.allows("tgt_a"));
+
+    let read = Some("read".parse().unwrap());
+    hub.update_token("b", read, None).unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved["tokens"][0]["targets"], serde_json::json!([]));
+    assert!(saved["tokens"][1].get("targets").is_none(), "{saved}");
 }
 
 #[cfg(unix)]

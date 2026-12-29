@@ -66,6 +66,12 @@ The popup shows the connection state, with the reason under it.
 - **`token_access`**: the agent's token may not make this kind of change.
   Allow it with `surftap tokens access <name> read,write` (add `delete` for
   deletes) or on the admin UI's Tokens page.
+- **`token_target`, or a paired browser missing from
+  `surftap_list_targets`**: the agent's token is limited to other browsers.
+  `surftap tokens` shows which. Set the full list with `surftap tokens targets
+  <name> <instanceId>,<instanceId>`, or change it on the admin UI's Tokens
+  page. A browser that paired again after **Forget hub** has a new
+  `instanceId` to add.
 - **`approval_pending`**: the call is waiting for you to approve it in the
   SurfTap popup, or is still running after approval. The agent can call
   `surftap_await_approval` with the `requestId` to keep waiting. See

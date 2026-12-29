@@ -1,7 +1,7 @@
 # Architecture
 
 SurfTap has three parts: a browser extension that holds the user's
-bookmarks and decides every call, a hub that agents talk to, and a protocol
+bookmarks and decides every call it receives, a hub that agents talk to, and a protocol
 crate whose types both sides share.
 
 ```text
@@ -16,8 +16,9 @@ admin web UI (/admin, session) ──────┘    │
 ## A tool call
 
 1. An agent calls a browser tool on `/mcp` with its token. The hub checks
-   the token and its access, finds the browser by `instanceId`, and sends
-   the call over that browser's WebSocket.
+   the token, that it may use the browser with that `instanceId`, and that
+   its access covers the call, then sends the call over that browser's
+   WebSocket.
 2. The extension's background worker checks the arguments against the
    protocol schema and dispatches only into its fixed table of bundled
    handlers.
@@ -33,9 +34,9 @@ admin web UI (/admin, session) ──────┘    │
    `approval_pending` and collects the result later with
    `surftap_await_approval`.
 
-The hub never decides access: it relays calls and remembers results. The
-extension decides, and only the user's actions in the browser change its
-settings.
+The hub can only refuse a call: a token's access and browsers narrow what
+reaches a browser. The extension decides whether a call that reaches it runs,
+and only the user's actions in the browser change its settings.
 
 ## Hub
 

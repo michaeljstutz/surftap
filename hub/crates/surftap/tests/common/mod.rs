@@ -472,3 +472,52 @@ pub fn folder(id: &str, parent: &str, title: &str, path: &str) -> Value {
 pub fn bookmark(id: &str, parent: &str, title: &str, path: &str) -> Value {
     json!({"id": id, "parentId": parent, "index": 0, "kind": "bookmark", "title": title, "url": format!("https://{id}.example/"), "path": path})
 }
+
+/// Pairs `ext` through the admin API, running `before_approve` while the
+/// request is pending, and returns the pending request as JSON.
+pub async fn pair_via_api(
+    hub: &TestHub,
+    ext: &TestExtension,
+    before_approve: impl AsyncFnOnce(),
+) -> Value {
+    let started: Value = admin_request(hub, reqwest::Method::POST, "/pairing", &[])
+        .await
+        .json()
+        .await
+        .unwrap();
+    let session = started["session"].as_u64().unwrap();
+    let mut socket = connect(hub).await;
+    send(&mut socket, ext.pair_hello()).await;
+    let ack = recv(&mut socket).await;
+    let secret = pairing_secret(started["pairingString"].as_str().unwrap());
+    send(&mut socket, ext.confirm(&ack, &secret).0).await;
+    let mut status = Value::Null;
+    for _ in 0..200 {
+        status = admin_request(
+            hub,
+            reqwest::Method::GET,
+            &format!("/pairing/{session}"),
+            &[],
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+        if status["state"] == "pending" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(status["state"], "pending", "{status}");
+    before_approve().await;
+    let approve = admin_request(
+        hub,
+        reqwest::Method::POST,
+        &format!("/pairing/{session}/approve"),
+        &[],
+    )
+    .await;
+    assert_eq!(approve.status(), 204);
+    assert_eq!(recv(&mut socket).await["type"], "pair_complete");
+    status["request"].clone()
+}

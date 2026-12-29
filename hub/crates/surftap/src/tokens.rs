@@ -1,18 +1,19 @@
 //! Named MCP tokens: `stp_` plus 256 random bits, shown once and stored as
 //! SHA-256 hashes.
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::io;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use data_encoding::{BASE32_NOPAD, BASE64URL_NOPAD};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use sha2::{Digest, Sha256};
 use surftap_protocol::Capability;
 
-use crate::Hub;
 use crate::store::{self, StoredToken};
+use crate::{Hub, UpdateError};
 
 pub const TOKEN_PREFIX: &str = "stp_";
 /// How stale a saved last-use time may get before a call rewrites it.
@@ -91,11 +92,76 @@ impl FromStr for TokenAccess {
     }
 }
 
+/// Which browsers a token may use: every one when `None`, else only these
+/// `instanceId`s. An empty list allows no browser. Revoking a browser leaves
+/// its ID listed, so a limit never empties or lifts by itself.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub struct TokenTargets(Option<BTreeSet<String>>);
+
+/// Only an absent field, read as the default, means every browser; `null` is
+/// an error rather than a lifted limit.
+impl<'de> Deserialize<'de> for TokenTargets {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        BTreeSet::deserialize(deserializer).map(|ids| Self(Some(ids)))
+    }
+}
+
+impl TokenTargets {
+    pub fn all() -> Self {
+        Self(None)
+    }
+
+    pub fn only(instance_ids: impl IntoIterator<Item = String>) -> Self {
+        Self(Some(instance_ids.into_iter().collect()))
+    }
+
+    pub fn allows(&self, instance_id: &str) -> bool {
+        self.0.as_ref().is_none_or(|ids| ids.contains(instance_id))
+    }
+
+    /// The listed `instanceId`s, or `None` when every browser is allowed.
+    pub fn limit(&self) -> Option<&BTreeSet<String>> {
+        self.0.as_ref()
+    }
+
+    pub(crate) fn is_all(&self) -> bool {
+        self.0.is_none()
+    }
+}
+
+/// `all` or comma-separated `instanceId`s, as `FromStr` reads it.
+impl fmt::Display for TokenTargets {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
+            None => f.write_str("all"),
+            Some(ids) => f.write_str(&ids.iter().cloned().collect::<Vec<_>>().join(",")),
+        }
+    }
+}
+
+impl FromStr for TokenTargets {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, String> {
+        if text.trim() == "all" {
+            return Ok(Self::all());
+        }
+        let ids: Vec<_> = text.split(',').map(|id| id.trim().to_owned()).collect();
+        if ids.iter().any(|id| id.is_empty() || id == "all") {
+            return Err("give instanceIds separated by commas, or `all`".to_owned());
+        }
+        Ok(Self::only(ids))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenSummary {
     pub name: String,
     pub access: TokenAccess,
+    #[serde(default, skip_serializing_if = "TokenTargets::is_all")]
+    pub targets: TokenTargets,
     /// Unix seconds.
     pub created_at: u64,
     /// Unix seconds, accurate to about a minute.
@@ -108,7 +174,15 @@ pub struct TokenSummary {
 pub struct CreatedToken {
     pub name: String,
     pub access: TokenAccess,
+    #[serde(default, skip_serializing_if = "TokenTargets::is_all")]
+    pub targets: TokenTargets,
     pub token: String,
+}
+
+/// What a token may do, and in which browsers.
+pub(crate) struct Grant {
+    pub access: TokenAccess,
+    pub targets: TokenTargets,
 }
 
 /// A request's token, by name for logs and by hash for revalidation.
@@ -168,6 +242,7 @@ impl Hub {
         &self,
         name: &str,
         access: TokenAccess,
+        targets: TokenTargets,
     ) -> Result<CreatedToken, TokenError> {
         if !valid_token_name(name) {
             return Err(TokenError::Invalid(format!(
@@ -178,6 +253,8 @@ impl Hub {
         if tokens.iter().any(|t| t.name == name) {
             return Err(TokenError::Taken);
         }
+        self.check_targets(&targets, None)
+            .map_err(TokenError::Invalid)?;
         let mut secret = [0u8; 32];
         getrandom::fill(&mut secret).map_err(|err| TokenError::Io(io::Error::other(err)))?;
         let token = format!("{TOKEN_PREFIX}{}", BASE64URL_NOPAD.encode(&secret));
@@ -188,14 +265,42 @@ impl Hub {
             created_at: unix_now(),
             last_used_at: None,
             access: access.clone(),
+            targets: targets.clone(),
         });
         store::save_tokens(&self.data_dir, &updated).map_err(TokenError::Io)?;
         *tokens = updated;
         Ok(CreatedToken {
             name: name.to_owned(),
             access,
+            targets,
             token,
         })
+    }
+
+    /// Refuses an empty limit and IDs that are neither paired nor already on
+    /// the token's `current` limit.
+    fn check_targets(
+        &self,
+        targets: &TokenTargets,
+        current: Option<&TokenTargets>,
+    ) -> Result<(), String> {
+        let Some(ids) = targets.limit() else {
+            return Ok(());
+        };
+        if ids.is_empty() {
+            return Err(
+                "choose at least one browser, or allow every browser; to stop a token entirely, revoke it"
+                    .to_owned(),
+            );
+        }
+        let listed = current.and_then(TokenTargets::limit);
+        let unknown = ids.iter().find(|id| {
+            !listed.is_some_and(|listed| listed.contains(*id)) && self.extension(id).is_none()
+        });
+        match unknown {
+            Some(id) => Err(format!("no paired browser has instanceId {id:?}")),
+            None => Ok(()),
+        }
     }
 
     /// Tokens sorted by name.
@@ -208,6 +313,7 @@ impl Hub {
             .map(|t| TokenSummary {
                 name: t.name.clone(),
                 access: t.access.clone(),
+                targets: t.targets.clone(),
                 created_at: t.created_at,
                 last_used_at: t.last_used_at,
             })
@@ -216,18 +322,31 @@ impl Hub {
         all
     }
 
-    /// Applies to calls made from now on. Returns false if no token has that
-    /// name.
-    pub fn set_token_access(&self, name: &str, access: TokenAccess) -> io::Result<bool> {
+    /// Changes a token's access, browsers, or both; `None` keeps the current
+    /// value. Applies to calls made from now on.
+    pub fn update_token(
+        &self,
+        name: &str,
+        access: Option<TokenAccess>,
+        targets: Option<TokenTargets>,
+    ) -> Result<(), UpdateError> {
         let mut tokens = self.tokens.lock().unwrap();
         let mut updated = tokens.clone();
-        let Some(token) = updated.iter_mut().find(|t| t.name == name) else {
-            return Ok(false);
-        };
-        token.access = access;
-        store::save_tokens(&self.data_dir, &updated)?;
+        let token = updated
+            .iter_mut()
+            .find(|t| t.name == name)
+            .ok_or(UpdateError::NotFound)?;
+        if let Some(targets) = targets {
+            self.check_targets(&targets, Some(&token.targets))
+                .map_err(UpdateError::Invalid)?;
+            token.targets = targets;
+        }
+        if let Some(access) = access {
+            token.access = access;
+        }
+        store::save_tokens(&self.data_dir, &updated).map_err(UpdateError::Io)?;
         *tokens = updated;
-        Ok(true)
+        Ok(())
     }
 
     /// Returns false if no token has that name.
@@ -272,19 +391,22 @@ impl Hub {
 
     /// What the token `authenticated` came from may do now, or `None` once
     /// it is revoked.
-    pub(crate) fn token_access(&self, authenticated: &Authenticated) -> Option<TokenAccess> {
+    pub(crate) fn token_grant(&self, authenticated: &Authenticated) -> Option<Grant> {
         self.tokens
             .lock()
             .unwrap()
             .iter()
             .find(|t| t.hash == authenticated.hash)
-            .map(|t| t.access.clone())
+            .map(|t| Grant {
+                access: t.access.clone(),
+                targets: t.targets.clone(),
+            })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{TokenAccess, valid_token_name};
+    use super::{TokenAccess, TokenTargets, valid_token_name};
 
     #[test]
     fn token_names_are_log_safe() {
@@ -310,5 +432,23 @@ mod tests {
         for bad in ["", "admin", "read write", "Read"] {
             assert!(bad.parse::<TokenAccess>().is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn targets_parse_and_only_all_is_unlimited() {
+        for (text, shown) in [
+            ("all", "all"),
+            ("tgt_b, tgt_a,tgt_b", "tgt_a,tgt_b"),
+            ("tgt_a", "tgt_a"),
+        ] {
+            let targets: TokenTargets = text.parse().unwrap();
+            assert_eq!(targets.to_string(), shown, "{text}");
+            assert_eq!(targets.allows("tgt_c"), text == "all", "{text}");
+            assert!(targets.allows("tgt_a"), "{text}");
+        }
+        for bad in ["", ",", "tgt_a,", "all,all", "tgt_a,all"] {
+            assert!(bad.parse::<TokenTargets>().is_err(), "{bad:?}");
+        }
+        assert!(!TokenTargets::only([]).allows("tgt_a"));
     }
 }

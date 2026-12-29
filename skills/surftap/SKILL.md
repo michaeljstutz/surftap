@@ -17,6 +17,8 @@ browser, or profile.
 - One match: use it, and say which browser it is.
 - Several matches: ask the user which one. Do not guess from the ranking.
 - Offline: ask the user to open that browser. Do not switch to another one.
+- Missing while `targetsLimited` is true, or refused with `token_target`: your
+  token may not be allowed to use it. Tell the user; only they can change that.
 
 Pass the exact `instanceId` as `target` in every later call. Names can
 change; the ID does not.

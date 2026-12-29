@@ -14,7 +14,7 @@ use crate::approvals::{APPROVAL_TTL, Waited};
 use crate::backups::{self, BackupSummary, StoredBackup};
 use crate::diff::{self, BackupDiff};
 use crate::restore::{self, RestorePlan};
-use crate::tokens::{CreatedToken, TokenAccess, TokenError, TokenSummary};
+use crate::tokens::{CreatedToken, TokenAccess, TokenError, TokenSummary, TokenTargets};
 use crate::{CallError, CallOutcome, Hub, UpdateError, netscape};
 use surftap_protocol::{BackupResult, BatchResult, MAX_BATCH_OPERATIONS};
 
@@ -114,9 +114,7 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
         .route("/tokens", get(tokens))
         .route(
             "/tokens/{name}",
-            post(create_token)
-                .put(set_token_access)
-                .delete(revoke_token),
+            post(create_token).put(update_token).delete(revoke_token),
         )
         .route("/backups", get(backups))
         .route("/targets/{instance_id}/backup", post(take_backup))
@@ -249,22 +247,34 @@ async fn tokens(State(hub): State<Arc<Hub>>) -> Json<Vec<TokenSummary>> {
     Json(hub.tokens())
 }
 
-/// `access` is a comma-separated list such as `read,write`.
+/// `access` is a comma-separated list such as `read,write`; `targets` is
+/// `all` or comma-separated `instanceId`s.
 #[derive(Deserialize)]
-struct AccessQuery {
-    access: String,
+#[serde(deny_unknown_fields)]
+struct TokenQuery {
+    access: Option<String>,
+    targets: Option<String>,
+}
+
+impl TokenQuery {
+    fn parse(&self) -> Result<(Option<TokenAccess>, Option<TokenTargets>), String> {
+        let access = self.access.as_deref().map(str::parse).transpose()?;
+        let targets = self.targets.as_deref().map(str::parse).transpose()?;
+        Ok((access, targets))
+    }
 }
 
 async fn create_token(
     State(hub): State<Arc<Hub>>,
     Path(name): Path<String>,
-    Query(query): Query<AccessQuery>,
+    Query(query): Query<TokenQuery>,
 ) -> Response {
-    let access: TokenAccess = match query.access.parse() {
-        Ok(access) => access,
+    let (access, targets) = match query.parse() {
+        Ok((Some(access), targets)) => (access, targets.unwrap_or_default()),
+        Ok((None, _)) => return (StatusCode::BAD_REQUEST, "access is required").into_response(),
         Err(reason) => return (StatusCode::BAD_REQUEST, reason).into_response(),
     };
-    match hub.create_token(&name, access) {
+    match hub.create_token(&name, access, targets) {
         Ok(created) => (StatusCode::CREATED, Json::<CreatedToken>(created)).into_response(),
         Err(TokenError::Invalid(reason)) => (StatusCode::BAD_REQUEST, reason).into_response(),
         Err(TokenError::Taken) => {
@@ -277,19 +287,24 @@ async fn create_token(
     }
 }
 
-async fn set_token_access(
+/// Changes what the query names and keeps the rest.
+async fn update_token(
     State(hub): State<Arc<Hub>>,
     Path(name): Path<String>,
-    Query(query): Query<AccessQuery>,
+    Query(query): Query<TokenQuery>,
 ) -> Response {
-    let access: TokenAccess = match query.access.parse() {
-        Ok(access) => access,
+    let (access, targets) = match query.parse() {
+        Ok((None, None)) => {
+            return (StatusCode::BAD_REQUEST, "access or targets is required").into_response();
+        }
+        Ok(changes) => changes,
         Err(reason) => return (StatusCode::BAD_REQUEST, reason).into_response(),
     };
-    match hub.set_token_access(&name, access) {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => (StatusCode::NOT_FOUND, "no such token").into_response(),
-        Err(err) => {
+    match hub.update_token(&name, access, targets) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(UpdateError::NotFound) => (StatusCode::NOT_FOUND, "no such token").into_response(),
+        Err(UpdateError::Invalid(reason)) => (StatusCode::BAD_REQUEST, reason).into_response(),
+        Err(UpdateError::Io(err)) => {
             tracing::error!(%err, "could not save tokens");
             (StatusCode::INTERNAL_SERVER_ERROR, "could not save tokens").into_response()
         }
