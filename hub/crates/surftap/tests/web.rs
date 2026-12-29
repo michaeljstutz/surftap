@@ -900,6 +900,7 @@ async fn the_activity_page_lists_recent_calls() {
         page.contains("No calls to browsers recorded yet."),
         "{page}"
     );
+    assert!(!page.contains("data-utc-toggle"), "{page}");
 
     let created = admin_request(&hub, Method::POST, "/tokens/agent?access=read", &[]).await;
     let token = created.json::<surftap::CreatedToken>().await.unwrap().token;
@@ -929,6 +930,11 @@ async fn the_activity_page_lists_recent_calls() {
         ),
         "{page}"
     );
+    assert!(page.contains("data-utc-toggle hidden"), "{page}");
+    let (_, time) = page.split_once("<time datetime=\"").unwrap();
+    let (iso, rest) = time.split_once("\">").unwrap();
+    let (utc, _) = rest.split_once("</time>").unwrap();
+    assert_eq!(iso.replace('T', " ").replace('Z', " UTC"), utc);
 }
 
 #[tokio::test]

@@ -8,6 +8,9 @@ document.addEventListener("DOMContentLoaded", () => {
   const pairing = document.getElementById("pairing");
   if (pairing && ["waiting", "pending"].includes(pairing.dataset.state)) poll(pairing);
 
+  const utcToggle = document.querySelector("[data-utc-toggle]");
+  if (utcToggle) showLocalTimes(utcToggle);
+
   // Browsers offer the clipboard only over HTTPS or loopback.
   if (navigator.clipboard) {
     for (const button of document.querySelectorAll("button[data-copy]")) {
@@ -63,6 +66,32 @@ async function signIn(status) {
     response.status === 429
       ? "Too many failed sign-in attempts. Wait a minute, then run `surftap admin` again."
       : "This link is invalid, expired, or already used. Run `surftap admin` on the hub host for a new one.";
+}
+
+// Times arrive in UTC, so without this script the page still shows them.
+function showLocalTimes(toggle) {
+  const format = new Intl.DateTimeFormat(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+  });
+  const times = Array.from(document.querySelectorAll("time"), (element) => ({
+    element,
+    utc: element.textContent,
+    local: format.format(new Date(element.dateTime)),
+  }));
+  let zone = "utc";
+  const switchZone = () => {
+    zone = zone === "utc" ? "local" : "utc";
+    for (const time of times) time.element.textContent = time[zone];
+    toggle.textContent = zone === "utc" ? "Show local time" : "Show UTC";
+  };
+  toggle.addEventListener("click", switchZone);
+  toggle.hidden = false;
+  switchZone();
 }
 
 // Reloads the server-rendered page when the pairing session changes state.
