@@ -216,6 +216,48 @@ jobs:
     with:
       manifests: nightly-manifests
       tags: |
-        nightly
         v${{ needs.nightly-version.outputs.version }}
         sha-${{ needs.nightly-version.outputs.sha }}
+
+  move-nightly:
+    name: move nightly tag
+    needs: [nightly-version, publish-nightly]
+    # Runs for different merges can finish in any order. Comparing and moving
+    # the tag must not interleave, and `queue: max` keeps a waiting job from
+    # being canceled when another one queues.
+    concurrency:
+      group: nightly-tag
+      cancel-in-progress: false
+      queue: max
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # The ancestry check needs the commit :nightly was built from.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Move the tag unless it is on a newer commit
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}
+          VERSION: ${{ needs.nightly-version.outputs.version }}
+        run: |
+          current=$(docker buildx imagetools inspect "$IMAGE:nightly" \
+            --format '{{index (index .Image "linux/amd64").Config.Labels "org.opencontainers.image.revision"}}')
+          git cat-file -e "$current^{commit}"
+          if git merge-base --is-ancestor "$current" "$GITHUB_SHA"; then
+            docker buildx imagetools create --tag "$IMAGE:nightly" "$IMAGE:v$VERSION"
+          else
+            echo "::notice::nightly stays on $current, which $GITHUB_SHA does not contain"
+          fi

@@ -15,6 +15,7 @@ surftap/
 ├── mise.lock                 # Locked tool checksums for mise.toml
 ├── Dockerfile                # Multi-stage Rust hub container image
 ├── docker-compose.yml        # Self-hosted multi-machine hub example
+├── assets/                   # Project icon shown in Paseo
 ├── docs/                     # User guides linked from this README
 ├── scripts/                  # Worktree setup for parallel development
 ├── skills/                   # Agent skill for using SurfTap's tools well

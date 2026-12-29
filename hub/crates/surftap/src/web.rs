@@ -542,29 +542,41 @@ async fn activity(State(hub): State<Arc<Hub>>) -> Html<String> {
         "<p>Calls agents and the admin made to browsers, newest first. Only who, which \
          tool, when, and how it ended are kept: no titles, URLs, or search words.</p>",
     );
+    let mut action = "";
     if entries.is_empty() {
         body.push_str("<p class=\"empty\">No calls to browsers recorded yet.</p>");
     } else {
+        action = "<button type=\"button\" data-utc-toggle hidden>Show UTC</button>";
         body.push_str(
-            "<div class=\"scroll\"><table><thead><tr><th>When</th><th>By</th><th>Browser</th><th>Tool</th>\
+            "<div class=\"scroll\"><table class=\"activity\"><thead><tr><th>When</th><th>By</th><th>Browser</th><th>Tool</th>\
              <th>Outcome</th><th>Details</th></tr></thead><tbody>",
         );
         let now = crate::activity::now_ms();
         for entry in &entries {
+            let utc = crate::client::unix_time(entry.at / 1000);
             body.push_str(&format!(
-                "<tr><td>{}</td><td>{}</td><td><code>{}</code></td><td><code>{}</code></td>\
-                 <td>{}</td><td>{}</td></tr>",
-                esc(&crate::client::unix_time(entry.at / 1000)),
+                "<tr><td><time datetime=\"{}\">{}</time></td><td>{}</td><td><code>{}</code></td>\
+                 <td><code>{}</code></td><td>{}</td><td>{}</td></tr>",
+                esc(&utc.replace(" UTC", "Z").replace(' ', "T")),
+                esc(&utc),
                 esc(&entry.caller),
                 esc(&entry.target),
                 esc(&entry.tool),
                 esc(entry.status(now)),
-                esc(&entry.details()),
+                esc(&entry.details_with(duration)),
             ));
         }
         body.push_str("</tbody></table></div>");
     }
-    page(Section::Activity, "Activity", &body)
+    page_with_action(Section::Activity, "Activity", action, &body)
+}
+
+/// Seconds as `34 s` or `10 min 0 s`, with no-break spaces to stay on one line.
+fn duration(secs: u64) -> String {
+    match secs {
+        0..60 => format!("{secs}\u{a0}s"),
+        _ => format!("{}\u{a0}min\u{a0}{}\u{a0}s", secs / 60, secs % 60),
+    }
 }
 
 fn ago(time: SystemTime) -> String {
@@ -1086,6 +1098,14 @@ mod tests {
             public_authority("wss://hub.example:8443/ws").as_deref(),
             Some("hub.example:8443")
         );
+    }
+
+    #[test]
+    fn duration_splits_out_minutes() {
+        assert_eq!(duration(59), "59\u{a0}s");
+        assert_eq!(duration(60), "1\u{a0}min\u{a0}0\u{a0}s");
+        assert_eq!(duration(125), "2\u{a0}min\u{a0}5\u{a0}s");
+        assert_eq!(duration(600), "10\u{a0}min\u{a0}0\u{a0}s");
     }
 
     #[test]

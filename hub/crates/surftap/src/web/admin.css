@@ -338,6 +338,52 @@ th {
   font-weight: 500;
 }
 
+.activity td:nth-child(3) code {
+  white-space: normal;
+}
+@media (max-width: 52rem) {
+  .activity,
+  .activity tbody {
+    display: block;
+  }
+  .activity thead,
+  .activity td:empty {
+    display: none;
+  }
+  .activity tr {
+    border-bottom: 1px solid var(--line);
+    display: grid;
+    gap: 0.15rem 1rem;
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding-block: 0.6rem;
+  }
+  .activity td {
+    border: 0;
+    grid-column: 1 / -1;
+    overflow-wrap: anywhere;
+    padding: 0;
+  }
+  .activity td:nth-child(1) {
+    grid-area: 1 / 1;
+    white-space: normal;
+  }
+  .activity td:nth-child(5) {
+    font-weight: 600;
+    grid-area: 1 / 2;
+  }
+  .activity td:nth-child(4) {
+    grid-row: 2;
+  }
+  .activity td:nth-child(2)::before {
+    color: var(--muted);
+    content: "by ";
+  }
+  .activity td:nth-child(3)::before {
+    color: var(--muted);
+    content: "on ";
+  }
+}
+
 ul.tree,
 ul.tree ul {
   list-style: none;

@@ -100,6 +100,11 @@ impl ActivityEntry {
     /// Batch size and how long the call took, such as `12 operations, dry
     /// run, 34 s`.
     pub fn details(&self) -> String {
+        self.details_with(|secs| format!("{secs} s"))
+    }
+
+    /// `details`, with the seconds the call took shown by `duration`.
+    pub(crate) fn details_with(&self, duration: impl Fn(u64) -> String) -> String {
         let mut parts = Vec::new();
         if let Some(operations) = self.operations {
             parts.push(format!(
@@ -113,7 +118,7 @@ impl ActivityEntry {
         if let Some(finished) = self.finished_at {
             let secs = finished.saturating_sub(self.at) / 1000;
             if secs > 0 {
-                parts.push(format!("{secs} s"));
+                parts.push(duration(secs));
             }
         }
         parts.join(", ")
