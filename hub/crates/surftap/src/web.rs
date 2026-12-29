@@ -2,7 +2,6 @@
 //! with a one-time link from `surftap admin` and gets an in-memory session.
 
 use std::collections::{HashMap, VecDeque};
-use std::io;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -20,7 +19,7 @@ use tokio::time::Instant;
 use crate::admin::{LoginLink, PairingStatus};
 
 mod backups;
-use crate::tokens::{TokenAccess, TokenError};
+use crate::tokens::{TokenAccess, TokenError, TokenTargets};
 use crate::{Hub, PairedExtension, Presence, UpdateError, filter};
 
 /// How long a `surftap admin` link can be redeemed.
@@ -178,7 +177,7 @@ pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
         .route("/admin/targets/{instance_id}/revoke", post(revoke))
         .route("/admin/activity", get(activity))
         .route("/admin/tokens", get(tokens_page).post(create_token))
-        .route("/admin/tokens/{name}/access", post(set_token_access))
+        .route("/admin/tokens/{name}/access", post(update_token))
         .route("/admin/tokens/{name}/revoke", post(revoke_token))
         .route("/admin/backups", get(backups::list))
         .route("/admin/targets/{instance_id}/backup", post(backups::take))
@@ -455,16 +454,56 @@ fn access_fields(access: &TokenAccess) -> String {
     )
 }
 
+/// Every browser, or a checkbox for each paired one and each already listed.
+fn target_fields(targets: &TokenTargets, paired: &[PairedExtension]) -> String {
+    let checked = |on: bool| if on { " checked" } else { "" };
+    let listed = |id: &str| targets.limit().is_some_and(|ids| ids.contains(id));
+    let choice = |id: &str, label: &str| {
+        format!(
+            "<label><input type=\"checkbox\" name=\"target\" value=\"{}\"{}> {label}</label>",
+            esc(id),
+            checked(listed(id)),
+        )
+    };
+    let mut choices = String::new();
+    for target in paired {
+        let (name, slug) = (esc(&target.display_name), esc(&target.slug()));
+        let label = if name == slug {
+            format!("<code>{slug}</code>")
+        } else {
+            format!("<span>{name} <code>{slug}</code></span>")
+        };
+        choices.push_str(&choice(&target.instance_id, &label));
+    }
+    for id in targets.limit().into_iter().flatten() {
+        if !paired.iter().any(|target| target.instance_id == *id) {
+            let label = format!("<span><code>{}</code> no longer paired</span>", esc(id));
+            choices.push_str(&choice(id, &label));
+        }
+    }
+    format!(
+        "<fieldset class=\"targets\"><legend>Browsers</legend>\
+         <label><input type=\"radio\" name=\"browsers\" value=\"all\"{}> Every browser</label>\
+         <label><input type=\"radio\" name=\"browsers\" value=\"only\"{}> Only these</label>\
+         <div class=\"choices\">{choices}</div></fieldset>",
+        checked(targets.is_all()),
+        checked(!targets.is_all()),
+    )
+}
+
 async fn tokens_page(State(hub): State<Arc<Hub>>) -> Html<String> {
+    let paired = hub.extensions();
     let mut html = format!(
         "<p>Each agent gets its own token; its name appears in logs and approval prompts. \
-         A token's access limits what the agent can ask for; each browser's own settings \
-         still apply.</p>\
+         A token's access and browsers limit what the agent can ask for and where; each \
+         browser's own settings still apply. &ldquo;Every browser&rdquo; includes ones \
+         paired later.</p>\
          <form method=\"post\" action=\"/admin/tokens\" class=\"edit card\">\
          <label>New token name <input name=\"name\" required maxlength=\"64\" \
-         pattern=\"[A-Za-z0-9][A-Za-z0-9._\\-]*\" placeholder=\"claude-code\"></label>{}\
+         pattern=\"[A-Za-z0-9][A-Za-z0-9._\\-]*\" placeholder=\"claude-code\"></label>{}{}\
          <button class=\"primary\">Create token</button></form>",
         access_fields(&TokenAccess::new(false, false)),
+        target_fields(&TokenTargets::all(), &paired),
     );
     let tokens = hub.tokens();
     if tokens.is_empty() {
@@ -481,12 +520,13 @@ async fn tokens_page(State(hub): State<Arc<Hub>>) -> Html<String> {
             "<section class=\"card head\"><div><h2><code>{name}</code></h2>\
              <p class=\"muted\">created {}, {used}</p></div>\
              <form method=\"post\" action=\"/admin/tokens/{name}/access\" class=\"edit\">\
-             {access}<button>Save</button></form>\
+             {access}{targets}<button>Save</button></form>\
              <form method=\"post\" action=\"/admin/tokens/{name}/revoke\" \
              data-confirm=\"Revoke token {name}? Agents using it are refused from then on.\">\
              <button class=\"danger\">Revoke</button></form></section>",
             at(token.created_at),
             access = access_fields(&token.access),
+            targets = target_fields(&token.targets, &paired),
         ));
     }
     page(Section::Tokens, "MCP tokens", &html)
@@ -732,23 +772,47 @@ async fn revoke(State(hub): State<Arc<Hub>>, Path(instance_id): Path<String>) ->
     }
 }
 
+/// A token form's fields, in pairs because `target` repeats, which `Form`
+/// cannot read into a struct.
 #[derive(Deserialize)]
-struct TokenForm {
-    name: String,
-    write: Option<String>,
-    delete: Option<String>,
-}
+#[serde(transparent)]
+struct TokenForm(Vec<(String, String)>);
 
-#[derive(Deserialize)]
-struct AccessForm {
-    write: Option<String>,
-    delete: Option<String>,
+impl TokenForm {
+    fn get(&self, field: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(name, _)| name == field)
+            .map(|(_, value)| value.as_str())
+    }
+
+    fn access(&self) -> TokenAccess {
+        TokenAccess::new(self.get("write").is_some(), self.get("delete").is_some())
+    }
+
+    /// `None` if the form did not say. An unclear form gives an empty list,
+    /// which the hub refuses to save.
+    fn targets(&self) -> Option<TokenTargets> {
+        let values = |field: &str| -> Vec<&str> {
+            self.0
+                .iter()
+                .filter(|(name, _)| name == field)
+                .map(|(_, value)| value.as_str())
+                .collect()
+        };
+        match (&values("browsers")[..], &values("target")[..]) {
+            (["all"], _) => Some(TokenTargets::all()),
+            ([], []) => None,
+            (["only"], ids) => Some(TokenTargets::only(ids.iter().map(|&id| id.to_owned()))),
+            _ => Some(TokenTargets::only([])),
+        }
+    }
 }
 
 async fn create_token(State(hub): State<Arc<Hub>>, Form(form): Form<TokenForm>) -> Response {
     let back = "<p><a href=\"/admin/tokens\">Back to the tokens</a></p>";
-    let access = TokenAccess::new(form.write.is_some(), form.delete.is_some());
-    match hub.create_token(form.name.trim(), access) {
+    let name = form.get("name").unwrap_or_default().trim();
+    match hub.create_token(name, form.access(), form.targets().unwrap_or_default()) {
         Ok(created) => message(
             StatusCode::CREATED,
             Section::Tokens,
@@ -777,30 +841,42 @@ async fn create_token(State(hub): State<Arc<Hub>>, Form(form): Form<TokenForm>) 
     }
 }
 
-async fn set_token_access(
+async fn update_token(
     State(hub): State<Arc<Hub>>,
     Path(name): Path<String>,
-    Form(form): Form<AccessForm>,
+    Form(form): Form<TokenForm>,
 ) -> Response {
-    let access = TokenAccess::new(form.write.is_some(), form.delete.is_some());
-    token_changed(hub.set_token_access(&name, access))
+    match hub.update_token(&name, Some(form.access()), form.targets()) {
+        Ok(()) => Redirect::to("/admin/tokens").into_response(),
+        Err(UpdateError::NotFound) => no_such_token(),
+        Err(UpdateError::Invalid(reason)) => message(
+            StatusCode::BAD_REQUEST,
+            Section::Tokens,
+            "Not saved",
+            &format!(
+                "<p>{}</p><p><a href=\"/admin/tokens\">Back to the tokens</a></p>",
+                esc(&reason)
+            ),
+        ),
+        Err(UpdateError::Io(err)) => save_failed(Section::Tokens, &err),
+    }
 }
 
 async fn revoke_token(State(hub): State<Arc<Hub>>, Path(name): Path<String>) -> Response {
-    token_changed(hub.revoke_token(&name))
-}
-
-fn token_changed(result: io::Result<bool>) -> Response {
-    match result {
+    match hub.revoke_token(&name) {
         Ok(true) => Redirect::to("/admin/tokens").into_response(),
-        Ok(false) => message(
-            StatusCode::NOT_FOUND,
-            Section::Tokens,
-            "Not found",
-            "<p>No such token.</p><p><a href=\"/admin/tokens\">Back to the tokens</a></p>",
-        ),
+        Ok(false) => no_such_token(),
         Err(err) => save_failed(Section::Tokens, &err),
     }
+}
+
+fn no_such_token() -> Response {
+    message(
+        StatusCode::NOT_FOUND,
+        Section::Tokens,
+        "Not found",
+        "<p>No such token.</p><p><a href=\"/admin/tokens\">Back to the tokens</a></p>",
+    )
 }
 
 fn not_found() -> Response {

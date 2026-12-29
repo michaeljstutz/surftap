@@ -18,7 +18,7 @@ use crate::restore::RestorePlan;
 #[cfg(unix)]
 use crate::store::admin_socket;
 use crate::store::{open_data_dir, read_admin_key};
-use crate::tokens::{CreatedToken, TokenAccess, TokenSummary, valid_token_name};
+use crate::tokens::{CreatedToken, TokenAccess, TokenSummary, TokenTargets, valid_token_name};
 use surftap_protocol::{BatchOp, BatchResult, BatchStatus};
 
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -408,6 +408,7 @@ pub async fn create_token(
     client: &AdminClient,
     name: &str,
     access: &TokenAccess,
+    targets: &TokenTargets,
     out: &mut impl Write,
 ) -> Result<(), Error> {
     if !valid_token_name(name) {
@@ -416,16 +417,31 @@ pub async fn create_token(
         )
         .into());
     }
+    let query = url_component(&targets.to_string());
     let response = client
-        .call(Method::POST, &format!("/tokens/{name}?access={access}"))
+        .call(
+            Method::POST,
+            &format!("/tokens/{name}?access={access}&targets={query}"),
+        )
         .await?;
     match response.status() {
         StatusCode::CREATED => {
             let created: CreatedToken = response.json().await?;
+            // A hub from before browser limits ignores `targets`.
+            if created.targets != *targets {
+                revoke_token(client, name, &mut io::sink()).await?;
+                return Err(
+                    "the running hub is older than this command and cannot limit a token to browsers, so the token was revoked; restart the hub and try again"
+                        .into(),
+                );
+            }
             writeln!(
                 out,
-                "Created MCP token {} with access {}. Copy it now; it is not shown again:\n\n  {}",
-                created.name, created.access, created.token
+                "Created MCP token {} with access {} to {}. Copy it now; it is not shown again:\n\n  {}",
+                created.name,
+                created.access,
+                reach(&created.targets),
+                created.token
             )?;
             Ok(())
         }
@@ -434,6 +450,15 @@ pub async fn create_token(
     }
 }
 
+/// The browsers `targets` allows, for a sentence.
+fn reach(targets: &TokenTargets) -> String {
+    match targets.limit() {
+        None => "every browser".to_owned(),
+        Some(_) => format!("only {targets}"),
+    }
+}
+
+/// Prints each token, and under a limited one the browsers it may use.
 pub async fn list_tokens(client: &AdminClient, out: &mut impl Write) -> Result<(), Error> {
     let tokens: Vec<TokenSummary> = client.json(Method::GET, "/tokens").await?;
     if tokens.is_empty() {
@@ -442,6 +467,11 @@ pub async fn list_tokens(client: &AdminClient, out: &mut impl Write) -> Result<(
             "No MCP tokens. Run `surftap tokens create <name>` to add one."
         )?;
     }
+    let paired: Vec<TargetSummary> = if tokens.iter().all(|t| t.targets.is_all()) {
+        Vec::new()
+    } else {
+        client.json(Method::GET, "/targets").await?
+    };
     for token in tokens {
         let last_used = token.last_used_at.map_or_else(
             || "never used".to_owned(),
@@ -454,6 +484,19 @@ pub async fn list_tokens(client: &AdminClient, out: &mut impl Write) -> Result<(
             token.access,
             unix_time(token.created_at)
         )?;
+        let Some(ids) = token.targets.limit() else {
+            continue;
+        };
+        if ids.is_empty() {
+            writeln!(out, "  no browsers")?;
+        }
+        for id in ids {
+            let slug = paired
+                .iter()
+                .find(|target| target.instance_id == *id)
+                .map_or("no longer paired", |target| &target.slug);
+            writeln!(out, "  only {}  {}", shown(id), shown(slug))?;
+        }
     }
     Ok(())
 }
@@ -809,6 +852,29 @@ pub async fn set_token_access(
     match response.status() {
         StatusCode::NO_CONTENT => {
             writeln!(out, "MCP token {name} now has access {access}.")?;
+            Ok(())
+        }
+        StatusCode::NOT_FOUND => Err(format!("no MCP token named {name}").into()),
+        _ => Err(http_error(response).await),
+    }
+}
+
+pub async fn set_token_targets(
+    client: &AdminClient,
+    name: &str,
+    targets: &TokenTargets,
+    out: &mut impl Write,
+) -> Result<(), Error> {
+    if !valid_token_name(name) {
+        return Err(format!("no MCP token named {name:?}").into());
+    }
+    let query = url_component(&targets.to_string());
+    let response = client
+        .call(Method::PUT, &format!("/tokens/{name}?targets={query}"))
+        .await?;
+    match response.status() {
+        StatusCode::NO_CONTENT => {
+            writeln!(out, "MCP token {name} can now use {}.", reach(targets))?;
             Ok(())
         }
         StatusCode::NOT_FOUND => Err(format!("no MCP token named {name}").into()),

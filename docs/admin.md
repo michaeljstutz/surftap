@@ -3,7 +3,7 @@
 The hub serves a small admin UI at `/admin`. Its Browsers page pairs browsers,
 shows whether each is online and its extension version, and renames,
 re-aliases, and revokes them. Tokens creates and revokes MCP tokens
-and sets what each may do, and Backups and
+and sets what each may do and in which browsers, and Backups and
 Activity cover every browser. The footer shows the hub's version. Each
 browser's backup pages list its backups and show their bookmarks, and can
 take a backup now, compare two backups or one with the browser now,

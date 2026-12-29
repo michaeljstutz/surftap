@@ -63,8 +63,8 @@ shared machine, sign out when done.
 
 The admin key and admin web sessions are not accepted as MCP credentials,
 and nothing on the hub can approve a request for the browser. An admin can
-create MCP tokens and change their access, though, and a token can call
-tools subject to its access and each browser's settings. The browser
+create MCP tokens and change their access and browsers, though, and a token
+can call tools subject to those and each browser's settings. The browser
 calls the admin can start are a backup request, which the browser gates
 like any read, and a restore. A restore runs only a plan the hub worked out
 from its stored backups, never operations the admin supplies; it reaches
@@ -79,7 +79,16 @@ name. Requests carrying an `Origin` header are refused, which keeps web pages
 out. Each token has its own access: `read`, plus `write` and `delete` when
 granted. The hub refuses a call the token's access does not cover before
 anything reaches the browser. New tokens can only read; tokens saved by a hub
-without this setting keep full access. The stdio bridge, `surftap mcp`, takes its token from `SURFTAP_TOKEN` or
+without this setting keep full access. A token can also be limited to certain
+browsers, matched only by `instanceId`, which is derived from the browser's
+key. The hub refuses its calls to any other browser before anything is sent,
+without saying whether that browser is paired, leaves the others out of
+`surftap_list_targets`, and does not hand over a waiting call's result once
+its browser is off the list. A token without a limit can use every browser,
+including ones paired later. Revoking a browser leaves its ID on the lists that
+name it, where it allows nothing, so a limit never empties or lifts by itself;
+only pairing the same key again, which the user confirms, brings that browser
+back. The stdio bridge, `surftap mcp`, takes its token from `SURFTAP_TOKEN` or
 a file named by `--token-file`, never from its command line, where other
 users of the machine could read it, and warns when its hub URL is plain HTTP
 to another host. The extension runs calls only from a fixed table of bundled handlers and

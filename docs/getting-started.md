@@ -87,6 +87,8 @@ claude mcp add --transport http surftap http://127.0.0.1:8277/mcp \
   --header "Authorization: Bearer stp_..."
 ```
 
+The token can use every browser you pair; to limit it to some, see
+[Limit a token to certain browsers](./agents.md#limit-a-token-to-certain-browsers).
 Agents that only speak stdio can use `surftap mcp` instead; see
 [Connecting an agent](./agents.md).
 

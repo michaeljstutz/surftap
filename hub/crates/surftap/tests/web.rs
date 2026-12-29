@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use common::{
     TestExtension, TestHub, admin_client, admin_request, assert_closed, bookmark, connect,
-    extension_instance_id, extension_key, folder, handshake_as, pairing_secret, recv, send,
-    send_backup, spawn_hub, spawn_hub_with,
+    extension_instance_id, extension_key, folder, handshake_as, pair_via_api, pairing_secret, recv,
+    send, send_backup, spawn_hub, spawn_hub_with,
 };
 use reqwest::{Method, StatusCode, header};
 use serde_json::{Value, json};
@@ -730,50 +730,6 @@ async fn aliases_with_commas_survive_a_rename() {
     assert_eq!(target.aliases, ["home,office", "mini"]);
 }
 
-/// Pairs `ext` through the admin API, running `before_approve` while the
-/// request is pending, and returns the pending request as JSON.
-async fn pair_via_api(
-    hub: &TestHub,
-    ext: &TestExtension,
-    before_approve: impl AsyncFnOnce(),
-) -> Value {
-    let started: Value = admin_request(hub, Method::POST, "/pairing", &[])
-        .await
-        .json()
-        .await
-        .unwrap();
-    let session = started["session"].as_u64().unwrap();
-    let mut socket = connect(hub).await;
-    send(&mut socket, ext.pair_hello()).await;
-    let ack = recv(&mut socket).await;
-    let secret = pairing_secret(started["pairingString"].as_str().unwrap());
-    send(&mut socket, ext.confirm(&ack, &secret).0).await;
-    let mut status = Value::Null;
-    for _ in 0..200 {
-        status = admin_request(hub, Method::GET, &format!("/pairing/{session}"), &[])
-            .await
-            .json()
-            .await
-            .unwrap();
-        if status["state"] == "pending" {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-    assert_eq!(status["state"], "pending", "{status}");
-    before_approve().await;
-    let approve = admin_request(
-        hub,
-        Method::POST,
-        &format!("/pairing/{session}/approve"),
-        &[],
-    )
-    .await;
-    assert_eq!(approve.status(), 204);
-    assert_eq!(recv(&mut socket).await["type"], "pair_complete");
-    status["request"].clone()
-}
-
 #[tokio::test]
 async fn pairing_aliases_cannot_name_another_target() {
     let hub = spawn_hub(&[]).await;
@@ -884,6 +840,87 @@ async fn mcp_tokens_from_the_web_ui() {
     assert!(hub.hub.tokens().is_empty());
     let missing = browser.post("/admin/tokens/claude-code/revoke", &[]).await;
     assert_eq!(missing.status(), 404);
+}
+
+#[tokio::test]
+async fn token_browsers_from_the_web_ui() {
+    let hub = spawn_hub(&[]).await;
+    let mini = extension_instance_id();
+    let laptop = TestExtension::new(62);
+    pair_via_api(&hub, &laptop, async || {}).await;
+    let mut studio = TestExtension::new(63);
+    (studio.machine, studio.alias) = ("studio", None);
+    pair_via_api(&hub, &studio, async || {}).await;
+    let browser = Browser::signed_in(&hub).await;
+    let targets = || hub.hub.tokens()[0].targets.to_string();
+    let path = "/admin/tokens/agent/access";
+
+    let created = browser
+        .post(
+            "/admin/tokens",
+            &[("name", "agent"), ("browsers", "only"), ("target", &mini)],
+        )
+        .await;
+    assert_eq!(created.status(), 201);
+    assert_eq!(targets(), mini);
+
+    let page = browser.page("/admin/tokens").await;
+    let form = page.split(path).nth(1).unwrap();
+    assert!(form.contains("value=\"only\" checked"), "{form}");
+    assert!(
+        form.contains(&format!("value=\"{mini}\" checked")),
+        "{form}"
+    );
+    assert!(
+        form.contains(&format!("value=\"{}\">", laptop.instance_id())),
+        "{form}"
+    );
+
+    // One save sets both; a form that does not mention browsers keeps them.
+    let both = [
+        ("write", "on"),
+        ("browsers", "only"),
+        ("target", &mini),
+        ("target", &laptop.instance_id()),
+    ];
+    assert_eq!(browser.post(path, &both).await.status(), 303);
+    let limited = targets();
+    assert!(limited.contains(&mini) && limited.contains(&laptop.instance_id()));
+    assert_eq!(hub.hub.tokens()[0].access.to_string(), "read,write");
+    assert_eq!(browser.post(path, &[]).await.status(), 303);
+    assert_eq!(targets(), limited);
+    assert_eq!(hub.hub.tokens()[0].access.to_string(), "read");
+
+    for refused in [
+        &[("write", "on"), ("browsers", "only")][..],
+        &[("browsers", "only"), ("target", "tgt_<b>")],
+        &[("browsers", "other"), ("target", &studio.instance_id())],
+        &[
+            ("browsers", "all"),
+            ("browsers", "only"),
+            ("target", &studio.instance_id()),
+        ],
+        &[("target", &studio.instance_id())],
+    ] {
+        let response = browser.post(path, refused).await;
+        assert_eq!(response.status(), 400, "{refused:?}");
+        assert!(!response.text().await.unwrap().contains("<b>"));
+        assert_eq!(targets(), limited, "{refused:?}");
+        assert_eq!(hub.hub.tokens()[0].access.to_string(), "read");
+    }
+
+    assert!(hub.hub.revoke(&mini).unwrap());
+    let page = browser.page("/admin/tokens").await;
+    assert!(
+        page.contains(&format!("<code>{mini}</code> no longer paired")),
+        "{page}"
+    );
+    assert_eq!(browser.post(path, &both).await.status(), 303);
+    assert_eq!(targets(), limited);
+
+    let all = [("browsers", "all"), ("target", mini.as_str())];
+    assert_eq!(browser.post(path, &all).await.status(), 303);
+    assert_eq!(targets(), "all");
 }
 
 #[tokio::test]

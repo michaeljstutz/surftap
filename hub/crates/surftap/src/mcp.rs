@@ -25,7 +25,7 @@ use surftap_protocol::{
 
 use crate::approvals::Waited;
 use crate::store::PairedExtension;
-use crate::tokens::{Authenticated, TokenAccess, capability_name};
+use crate::tokens::{Authenticated, Grant, capability_name};
 use crate::{CallError, CallOutcome, Hub, Presence};
 
 pub(crate) fn router(hub: Arc<Hub>) -> Router<Arc<Hub>> {
@@ -96,9 +96,12 @@ struct ListTargetsArgs {
 #[schemars(crate = "rmcp::schemars")]
 #[serde(rename_all = "camelCase")]
 struct ListTargetsResult {
-    /// What your MCP token may do in any browser: `read`, `write`, `delete`.
-    /// Each browser's own `access` applies as well.
+    /// What your MCP token may do in the browsers it can use: `read`,
+    /// `write`, `delete`. Each browser's own `access` applies as well.
     token_access: Vec<Capability>,
+    /// Whether the user limited your MCP token to certain browsers. If so,
+    /// `targets` leaves out any others that are paired.
+    targets_limited: bool,
     targets: Vec<TargetInfo>,
 }
 
@@ -194,13 +197,20 @@ impl McpServer {
         Parameters(args): Parameters<AwaitArgs>,
         Extension(parts): Extension<Parts>,
     ) -> Result<Json<AwaitResult>, ErrorData> {
-        let (caller, _) = self.caller(&parts, "surftap_await_approval")?;
+        let (caller, grant) = self.caller(&parts, "surftap_await_approval")?;
         let id = args.request_id;
         let info = self
             .hub
             .approvals
             .info(&id, &caller.id())
             .ok_or_else(|| unknown_request(&id))?;
+        if !grant.targets.allows(&info.instance_id) {
+            return Err(target_refused(
+                caller,
+                &info.instance_id,
+                "The request may still run if the user approves it, but its result cannot be collected",
+            ));
+        }
         let target = self.hub.extension(&info.instance_id);
         let slug = target
             .as_ref()
@@ -417,14 +427,14 @@ impl McpServer {
     }
 
     #[tool(
-        description = "List paired browsers. With `query`, returns ranked candidates and why each matched; it never picks one. If several match, ask the user which they mean. Bookmark tools need the exact `instanceId`."
+        description = "List the paired browsers your MCP token can use. `targetsLimited: true` means the user limited the token to certain browsers, so others may be paired but not listed. With `query`, returns ranked candidates and why each matched; it never picks one. If several match, ask the user which they mean. Bookmark tools need the exact `instanceId`."
     )]
     async fn surftap_list_targets(
         &self,
         Parameters(args): Parameters<ListTargetsArgs>,
         Extension(parts): Extension<Parts>,
     ) -> Result<Json<ListTargetsResult>, ErrorData> {
-        let (_, access) = self.caller(&parts, "surftap_list_targets")?;
+        let (_, grant) = self.caller(&parts, "surftap_list_targets")?;
         // A query of only spaces, `-`, or `_` names nothing; list everything.
         let query = args
             .query
@@ -435,6 +445,7 @@ impl McpServer {
             .hub
             .extensions()
             .into_iter()
+            .filter(|target| grant.targets.allows(&target.instance_id))
             .filter_map(|target| {
                 let (rank, reason) = match query {
                     Some(query) => {
@@ -448,15 +459,16 @@ impl McpServer {
             .collect();
         ranked.sort_by(|(a, x), (b, y)| a.cmp(b).then_with(|| x.slug.cmp(&y.slug)));
         Ok(Json(ListTargetsResult {
-            token_access: access.into(),
+            token_access: grant.access.into(),
+            targets_limited: !grant.targets.is_all(),
             targets: ranked.into_iter().map(|(_, info)| info).collect(),
         }))
     }
 }
 
 impl McpServer {
-    /// Runs `tool` in the browser `target`, if the token has the access the
-    /// call `needs`, and checks the answer's shape.
+    /// Runs `tool` in the browser `target`, if the token may use that browser
+    /// and has the access the call `needs`, and checks the answer's shape.
     async fn forward<R: DeserializeOwned>(
         &self,
         parts: &Parts,
@@ -465,8 +477,17 @@ impl McpServer {
         target: &str,
         args: impl Serialize,
     ) -> Result<Json<Targeted<R>>, ErrorData> {
-        let (caller, access) = self.caller(parts, tool)?;
-        if let Some(missing) = needs.iter().find(|&&needed| !access.allows(needed)) {
+        let (caller, grant) = self.caller(parts, tool)?;
+        // Before the lookup, so the refusal does not tell whether the browser
+        // is paired.
+        if !grant.targets.allows(target) {
+            return Err(target_refused(
+                caller,
+                target,
+                "Nothing was sent to a browser",
+            ));
+        }
+        if let Some(missing) = needs.iter().find(|&&needed| !grant.access.allows(needed)) {
             return Err(access_refused(caller, *missing));
         }
         let target = self.hub.extension(target).ok_or_else(|| {
@@ -523,17 +544,17 @@ impl McpServer {
         }
     }
 
-    /// The calling token and its access, looked up again here because the
+    /// The calling token and what it may do, looked up again here because the
     /// request body (and so the call) may arrive after either changed.
     fn caller<'a>(
         &self,
         parts: &'a Parts,
         tool: &str,
-    ) -> Result<(&'a Authenticated, TokenAccess), ErrorData> {
+    ) -> Result<(&'a Authenticated, Grant), ErrorData> {
         let caller = parts
             .extensions
             .get::<Authenticated>()
-            .and_then(|caller| Some((caller, self.hub.token_access(caller)?)))
+            .and_then(|caller| Some((caller, self.hub.token_grant(caller)?)))
             .ok_or_else(|| ErrorData::invalid_request("MCP token revoked", None))?;
         tracing::info!(token = %caller.0.name, tool, "MCP call");
         Ok(caller)
@@ -591,6 +612,17 @@ fn access_refused(caller: &Authenticated, missing: Capability) -> ErrorData {
             "the MCP token {name} does not have {missing} access, so nothing was sent to the browser. The user can grant it on the Tokens page of the hub's admin UI or with `surftap tokens access`"
         ),
         Some(json!({ "code": "token_access", "missing": missing })),
+    )
+}
+
+fn target_refused(caller: &Authenticated, target: &str, effect: &str) -> ErrorData {
+    let name = &caller.name;
+    tracing::info!(token = %name, "MCP call refused: token is limited to other browsers");
+    ErrorData::invalid_request(
+        format!(
+            "the MCP token {name} is limited to certain browsers, and {target:?} is not one of them. {effect}. surftap_list_targets shows the browsers it can use. The user can change them on the Tokens page of the hub's admin UI or with `surftap tokens targets`"
+        ),
+        Some(json!({ "code": "token_target" })),
     )
 }
 
