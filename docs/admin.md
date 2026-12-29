@@ -43,3 +43,6 @@ shows the newest 10,000 calls (the admin UI's Activity page the latest 200)
 and saves them to `activity.jsonl` in the data dir, which can hold up to
 twice that many lines, including older calls, before the hub rewrites it to
 the calls it keeps.
+
+The Activity page shows times in your browser's time zone, with a button to
+switch to UTC.
