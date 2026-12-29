@@ -68,6 +68,18 @@ function rootSet(title: string): HTMLFieldSetElement {
   return found;
 }
 
+function limitControl(capability: 'write' | 'delete', text: string): HTMLInputElement {
+  const label = [...byId('limits').querySelectorAll('label')].find(
+    (each) =>
+      each.textContent?.trim() === text &&
+      each.closest('fieldset')!.querySelector(`input[name="limit-${capability}"]`),
+  );
+  if (!label) {
+    throw new Error(`no ${text} for ${capability}`);
+  }
+  return label.querySelector('input')!;
+}
+
 describe('settings page', () => {
   beforeEach(() => {
     fakeBrowser.reset();
@@ -163,6 +175,58 @@ describe('settings page', () => {
       { type: 'protect-folder', id: 'gone1', protected: false },
       { type: 'protect-folder', id: 'gone2', protected: false },
     ]);
+  });
+
+  it('limits a capability to chosen folders', async () => {
+    const { sent, confirm } = await loadPage('options', { tree });
+    expect(limitControl('write', 'Everywhere').checked).toBe(true);
+    expect(() => limitControl('write', 'Dev')).toThrow();
+    change(limitControl('write', 'Only in chosen folders'), true);
+    await settle();
+    expect(confirm).not.toHaveBeenCalled();
+    expect(sent).toEqual([{ type: 'limit-capability', capability: 'write', limited: true }]);
+    expect(byId('limits-status').textContent).toBe('Saved.');
+  });
+
+  it('offers only folders agents could change, and covers the ones inside', async () => {
+    await fakeBrowser.storage.local.set(
+      policy({
+        folderLimits: { write: ['6'], delete: ['2', 'gone'] },
+        rootOverrides: [{ id: '2', hidden: true }],
+      }),
+    );
+    const { sent } = await loadPage('options', { tree });
+    expect(limitControl('write', 'Dev')).toMatchObject({ checked: true, disabled: false });
+    expect(limitControl('write', 'Inner')).toMatchObject({ checked: true, disabled: true });
+    expect(limitControl('write', 'Bar').checked).toBe(false);
+    expect(() => limitControl('write', 'Vendor')).toThrow();
+    expect(() => limitControl('write', 'Other')).toThrow();
+    expect(byId('limits').textContent).toContain('2 chosen folders are gone, protected');
+    expect(byId('limits').textContent).toContain('Agents cannot delete anywhere.');
+    expect(byId('limits').textContent).not.toContain('Agents cannot write anywhere.');
+
+    change(limitControl('write', 'Bar'), true);
+    byId('limits').querySelector('button')!.click();
+    await settle();
+    expect(sent).toEqual([
+      { type: 'limit-folder', capability: 'write', id: '1', on: true },
+      { type: 'limit-folder', capability: 'delete', id: '2', on: false },
+      { type: 'limit-folder', capability: 'delete', id: 'gone', on: false },
+    ]);
+  });
+
+  it('asks before lifting a folder limit', async () => {
+    await fakeBrowser.storage.local.set(policy({ folderLimits: { delete: ['6'] } }));
+    const { sent, confirm } = await loadPage('options', { tree });
+    confirm.mockReturnValueOnce(false);
+    change(limitControl('delete', 'Everywhere'), true);
+    await settle();
+    expect(confirm).toHaveBeenCalledWith('Let agents delete in every folder you do not protect?');
+    expect(sent).toEqual([]);
+    expect(limitControl('delete', 'Only in chosen folders').checked).toBe(true);
+    change(limitControl('delete', 'Everywhere'), true);
+    await settle();
+    expect(sent).toEqual([{ type: 'limit-capability', capability: 'delete', limited: false }]);
   });
 
   it('previews each top-level folder with its detected and current reading', async () => {

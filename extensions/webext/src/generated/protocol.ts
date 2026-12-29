@@ -210,9 +210,34 @@ export type UnlockDuration = "1m" | "5m" | "10m" | "30m" | "1h";
  * The browser's access settings and any open unlock window or pause.
  */
 export interface Access {
+  /**
+   * Leaves out folders that agents cannot see or change anyway.
+   */
+  folderLimits?: FolderLimits | null;
   pause?: Pause | null;
   settings: CapabilitySettings;
   unlock?: Unlock | null;
+}
+/**
+ * IDs of the folders the user limits a capability to. A capability with no
+ * list is allowed in any folder; one with an empty list, in none. Items may
+ * be created in a listed folder and changed anywhere inside it, but the
+ * listed folder itself cannot be changed.
+ */
+export interface FolderLimits {
+  /**
+   * Where `delete` is allowed. Items outside these folders cannot be
+   * moved into them.
+   *
+   * @maxItems 100
+   */
+  delete?: string[] | null;
+  /**
+   * Where `write` is allowed.
+   *
+   * @maxItems 100
+   */
+  write?: string[] | null;
 }
 /**
  * Every capability is blocked while paused.
@@ -562,6 +587,7 @@ export interface NodesResult {
  */
 export interface PolicyConfig {
   capabilities: CapabilitySettings;
+  folderLimits?: FolderLimits | null;
   /**
    * IDs of folders, below the top-level ones, that agents never see or
    * change.

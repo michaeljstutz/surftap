@@ -527,8 +527,15 @@ describe('getCapabilities', () => {
       {
         id: '0',
         title: '',
+        folderLimits: { write: ['12', '34', 'gone'] },
         children: [
-          { id: '1', title: 'Bookmarks bar', folderType: 'bookmarks-bar', syncing: false },
+          {
+            id: '1',
+            title: 'Bookmarks bar',
+            folderType: 'bookmarks-bar',
+            syncing: false,
+            children: ['12', '34'].map((id) => ({ id, parentId: '1', title: id, children: [] })),
+          },
           { id: '4', title: 'Managed bookmarks', folderType: 'managed' },
           {
             id: '2',

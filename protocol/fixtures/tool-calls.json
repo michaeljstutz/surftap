@@ -54,6 +54,12 @@
           "write": "prompt",
           "delete": "not_offered"
         },
+        "folderLimits": {
+          "write": [
+            "12",
+            "34"
+          ]
+        },
         "unlock": {
           "capabilities": [
             "write"
@@ -82,6 +88,12 @@
         "read": "prompt",
         "write": "prompt",
         "delete": "not_offered"
+      },
+      "folderLimits": {
+        "write": [
+          "12"
+        ],
+        "delete": []
       }
     },
     "pendingApprovals": 1

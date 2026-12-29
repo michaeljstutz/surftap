@@ -8,7 +8,7 @@ failures in its result instead, with the same browser codes.
 
 | Code | Meaning |
 |---|---|
-| `not_offered` | The browser's settings do not offer the capability the call needs. |
+| `not_offered` | The browser's settings do not offer the capability the call needs, or the user [limits it to folders](./approvals.md#folder-limits) and the change reaches outside them. While a limit is set, an ID that does not exist or is protected gets this code too. |
 | `paused` | Pause all is on. |
 | `locked` | The capability is set to Only while unlocked, and no unlock window covers it. |
 | `approval_required` | The call needs the user's approval and could not ask for it, for example because the unlock window it was running under closed partway through. |

@@ -69,6 +69,8 @@ call record), `backups.rs`, `diff.rs`, `restore.rs`, and `netscape.rs`
   `src/prompts.ts`: approval requests.
 - `src/bookmarks.ts`, `src/mutations.ts`, `src/batch.ts`, `src/roots.ts`: the
   read and change tools and how top-level folders map to paths.
+- `src/limits.ts`: the rule that keeps changes inside the folders the user
+  limits them to.
 - `src/settings-file.ts`: the exported settings file and what importing one
   would change.
 - `entrypoints/popup`: approval cards, unlock, and Pause all;

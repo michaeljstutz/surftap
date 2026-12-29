@@ -5,9 +5,10 @@
 // the browser's answer; a change that succeeded but cannot be described says
 // it was made.
 import { browser } from 'wxt/browser';
+import { AccessDenied } from './access';
 import { Bookmarks, type TreeNode } from './bookmarks';
-import { InvalidArgs, parse, ToolError } from './errors';
-import type { BookmarkNode, MutationResult } from './protocol';
+import { InvalidArgs, parse, ToolError, type Validator } from './errors';
+import type { BookmarkNode, MutationResult, PolicyConfig } from './protocol';
 import { validate } from './protocol';
 import type { Tool, ToolContext } from './tools';
 
@@ -73,6 +74,7 @@ export function checkCreate(
   bookmarks: Bookmarks,
   { parentId, url, index }: { parentId: string; url?: string | null; index?: number | null },
 ): BookmarkNode {
+  bookmarks.requireInLimits('create', { parentId });
   if (url != null) {
     checkUrl(url);
   }
@@ -87,6 +89,7 @@ export function checkUpdate(
   bookmarks: Bookmarks,
   { id, title, url }: { id: string; title?: string | null; url?: string | null },
 ): BookmarkNode {
+  bookmarks.requireInLimits('update', { id });
   if (title == null && url == null) {
     throw new InvalidArgs('give title, url, or both');
   }
@@ -109,6 +112,7 @@ export function checkMove(
   bookmarks: Bookmarks,
   { id, parentId, index }: { id: string; parentId?: string | null; index?: number | null },
 ): { node: BookmarkNode; destination: BookmarkNode; browserIndex?: number } {
+  bookmarks.requireInLimits('move', { id, parentId });
   if (parentId == null && index == null) {
     throw new InvalidArgs('give parentId, index, or both');
   }
@@ -134,6 +138,7 @@ export function checkDelete(
   bookmarks: Bookmarks,
   { id, recursive }: { id: string; recursive?: boolean | null },
 ): BookmarkNode {
+  bookmarks.requireInLimits('delete', { id });
   const node = bookmarks.changeable(id);
   if (bookmarks.holdsProtected(id)) {
     throw new ToolError(
@@ -183,10 +188,39 @@ export async function backup(bookmarks: Bookmarks, { saveBackup }: ToolContext):
   }
 }
 
+/**
+ * For `Tool.outside`: the refusal from `check`, given the tree, if the folder
+ * limits are why it fails. Any other failure waits until after the gate, since
+ * before it the agent may not know what is in the tree.
+ */
+export async function limitedBy(
+  getTree: () => Promise<TreeNode[]>,
+  getPolicy: () => Promise<Partial<PolicyConfig>>,
+  check: (tree: TreeNode[]) => void,
+): Promise<string | undefined> {
+  if (!(await getPolicy()).folderLimits) {
+    return undefined;
+  }
+  const tree = await getTree();
+  try {
+    check(tree);
+  } catch (error) {
+    if (error instanceof AccessDenied) {
+      return error.message;
+    }
+  }
+  return undefined;
+}
+
 export function mutationTools(
   getTree: () => Promise<TreeNode[]>,
   writes: BookmarkWrites,
+  getPolicy: () => Promise<Partial<PolicyConfig>>,
 ): [string, Tool][] {
+  const outside =
+    <T>(validator: Validator<T>, check: (bookmarks: Bookmarks, args: T) => unknown) =>
+    (args: unknown) =>
+      limitedBy(getTree, getPolicy, (tree) => check(new Bookmarks(tree), parse(validator, args)));
   const read = async () => new Bookmarks(await getTree());
   /** The changed node, placed in `before` or, if it moved somewhere `before`
    * lacks, in a new read. The change has happened either way. */
@@ -218,6 +252,7 @@ export function mutationTools(
       {
         capability: 'write',
         check: (args) => parse(validate.CreateArgs, args),
+        outside: outside(validate.CreateArgs, checkCreate),
         run: async (args, context) => {
           const { parentId, title, url, index } = parse(validate.CreateArgs, args);
           const bookmarks = await read();
@@ -238,6 +273,7 @@ export function mutationTools(
       {
         capability: 'write',
         check: (args) => parse(validate.UpdateArgs, args),
+        outside: outside(validate.UpdateArgs, checkUpdate),
         run: async (args, context) => {
           const { id, title, url } = parse(validate.UpdateArgs, args);
           const bookmarks = await read();
@@ -260,6 +296,7 @@ export function mutationTools(
       {
         capability: 'write',
         check: (args) => parse(validate.MoveArgs, args),
+        outside: outside(validate.MoveArgs, checkMove),
         run: async (args, context) => {
           const { id, parentId, index } = parse(validate.MoveArgs, args);
           const bookmarks = await read();
@@ -283,6 +320,7 @@ export function mutationTools(
       {
         capability: 'delete',
         check: (args) => parse(validate.DeleteArgs, args),
+        outside: outside(validate.DeleteArgs, checkDelete),
         run: async (args, context): Promise<MutationResult> => {
           const { id, recursive } = parse(validate.DeleteArgs, args);
           const bookmarks = await read();

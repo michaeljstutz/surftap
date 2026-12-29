@@ -9,7 +9,7 @@ import { InvalidArgs, parse, ToolError, type Validator } from './errors';
 import { batchTool } from './batch';
 import { browserWrites, mutationTools, type BookmarkWrites } from './mutations';
 import type { LargeChange, Prompts } from './prompts';
-import type { Capabilities, Capability, PolicyConfig, UnlockDuration } from './protocol';
+import type { Access, Capabilities, Capability, PolicyConfig, UnlockDuration } from './protocol';
 import { validate } from './protocol';
 import { describeRoots } from './roots';
 
@@ -28,6 +28,10 @@ export interface Tool {
   capability?: Capability | ((args: unknown) => Capability | Capability[]);
   /** Throws `InvalidArgs` for bad arguments, before the gate can prompt. */
   check?(args: unknown): void;
+  /** Why the user's folder limits refuse the call, if they do. Asked before
+   * the gate, where it counts as the capability not being offered; `run` must
+   * check the limits again. */
+  outside?(args: unknown): Promise<string | undefined>;
   /** After the gate allows the call: the size of a change the user must
    * confirm, if it is that large. Such a call always prompts, even in an
    * unlock window. */
@@ -48,8 +52,12 @@ const noBackups: SaveBackup = () =>
 
 export interface DispatchDeps {
   /** Checks every capability in one reading. `approved`: the user approved
-   * this call in the browser. */
-  requireAccess(capabilities: readonly Capability[], approved?: boolean): Promise<void>;
+   * this call in the browser. `outside`: from `Tool.outside`. */
+  requireAccess(
+    capabilities: readonly Capability[],
+    approved?: boolean,
+    outside?: string,
+  ): Promise<void>;
   /** Called once a call passes the gate; the returned function when it ends. */
   started?(call: ToolCall): () => void;
   /** Without prompts, calls that need approval fail with `approval_required`. */
@@ -95,11 +103,14 @@ export function createDispatch(tools: ReadonlyMap<string, Tool>, deps: DispatchD
         return { type: 'call_result', callId, result: await run(needs) };
       }
       const epoch = deps.prompts?.epoch();
+      const outside = await tool.outside?.(call.args);
       // Any refusal other than "ask the user" ends the call; the user is asked
       // only once every capability would allow it with their approval.
       const gate = async (): Promise<AccessDenied | undefined> => {
         try {
-          await deps.requireAccess(needs);
+          await (outside === undefined
+            ? deps.requireAccess(needs)
+            : deps.requireAccess(needs, false, outside));
           return undefined;
         } catch (error) {
           if (
@@ -198,8 +209,17 @@ export async function getCapabilities(
   return {
     modules: ['bookmarks'],
     ...describeRoots(tree),
-    access: describeAccess(state, Date.now()),
+    access: describeAccess(state, Date.now(), new Bookmarks(tree).visibleLimits()),
   };
+}
+
+/** The access report the hub gets whenever it may have changed. */
+export async function browserAccess(): Promise<Access> {
+  const state = await loadAccess();
+  const limits = state.policy.folderLimits
+    ? new Bookmarks(applyPolicy(await browser.bookmarks.getTree(), state.policy)).visibleLimits()
+    : {};
+  return describeAccess(state, Date.now(), limits);
 }
 
 /** The bundled tools, reading bookmarks through `getTree`. */
@@ -234,7 +254,7 @@ export function bundledTools(
         },
       },
     ],
-    ...mutationTools(getTree, writes),
+    ...mutationTools(getTree, writes, getPolicy),
     ['bookmarks_batch', batchTool(getTree, writes, getPolicy)],
   ]);
 }
@@ -242,7 +262,8 @@ export function bundledTools(
 export function browserDispatch(deps: Omit<DispatchDeps, 'requireAccess' | 'unlock'>): Dispatch {
   return createDispatch(bundledTools(), {
     ...deps,
-    requireAccess: (capabilities, approved) => requireAccess(capabilities, Date.now, approved),
+    requireAccess: (capabilities, approved, outside) =>
+      requireAccess(capabilities, Date.now, approved, outside),
     unlock: (duration, scope) => unlock(duration, Date.now(), scope),
   });
 }

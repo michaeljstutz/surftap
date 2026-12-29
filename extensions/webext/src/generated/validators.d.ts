@@ -37,6 +37,7 @@ export declare const DuplicateGroup: Validator<Protocol.DuplicateGroup>;
 export declare const ErrorCode: Validator<Protocol.ErrorCode>;
 export declare const ExtensionMessage: Validator<Protocol.ExtensionMessage>;
 export declare const ExtensionMeta: Validator<Protocol.ExtensionMeta>;
+export declare const FolderLimits: Validator<Protocol.FolderLimits>;
 export declare const GetArgs: Validator<Protocol.GetArgs>;
 export declare const GetChildrenArgs: Validator<Protocol.GetChildrenArgs>;
 export declare const GetTreeArgs: Validator<Protocol.GetTreeArgs>;

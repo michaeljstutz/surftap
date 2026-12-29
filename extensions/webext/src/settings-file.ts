@@ -2,7 +2,8 @@
 // title, never by ID: Chromium's IDs are small numbers that mean a different
 // folder in another browser.
 import { CAPABILITIES, MAX_PROTECTED } from './access';
-import { applyPolicy, escapeTitle, kindOf, type TreeNode } from './bookmarks';
+import { applyPolicy, Bookmarks, escapeTitle, kindOf, type TreeNode } from './bookmarks';
+import { LIMITED, MAX_LIMIT_FOLDERS, type LimitedCapability } from './limits';
 import type {
   BookmarkRoot,
   CapabilitySetting,
@@ -22,13 +23,21 @@ const VERSION = 1;
 type RootRef = { role: RootRole; storage?: RootStorage } | { title: string };
 type OverrideChange = Omit<RootOverride, 'id'>;
 
+/** `path` holds the titles from below the top-level folder down. */
+interface FolderRef {
+  root: RootRef;
+  path: string[];
+}
+
 export interface SettingsFile {
   format: typeof FORMAT;
   version: typeof VERSION;
   capabilities: CapabilitySettings;
-  /** `path` holds the titles from below the top-level folder down. */
-  protectedFolders: { root: RootRef; path: string[] }[];
+  protectedFolders: FolderRef[];
   rootOverrides: ({ root: RootRef } & OverrideChange)[];
+  /** An empty `path` is the top-level folder itself. A capability is left out
+   * when it has no limit. */
+  folderLimits?: Partial<Record<LimitedCapability, FolderRef[]>>;
 }
 
 export interface ImportChange {
@@ -81,25 +90,40 @@ export function exportSettings(
   tree: TreeNode[],
 ): { file: SettingsFile; omitted: number } {
   const roots = new Map(describeRoots(tree).roots.map((root) => [root.id, rootRef(root)]));
-  const wanted = new Set(policy.protectedFolders);
-  const total = wanted.size + (policy.rootOverrides?.length ?? 0);
-  const protectedFolders: SettingsFile['protectedFolders'] = [];
+  const refs = new Map<string, FolderRef>();
   const walk = (nodes: TreeNode[], root: RootRef, above: string[]) => {
     for (const node of nodes) {
       const path = [...above, node.title];
-      if (wanted.has(node.id) && kindOf(node) === 'folder') {
-        protectedFolders.push({ root, path });
+      if (kindOf(node) === 'folder') {
+        refs.set(node.id, { root, path });
       }
       walk(node.children ?? [], root, path);
     }
   };
   for (const node of tree[0]?.children ?? []) {
+    refs.set(node.id, { root: roots.get(node.id)!, path: [] });
     walk(node.children ?? [], roots.get(node.id)!, []);
+  }
+  let omitted = 0;
+  const named = (ids: readonly string[]) => {
+    const wanted = new Set(ids);
+    const found = [...refs].filter(([id]) => wanted.has(id)).map(([, ref]) => ref);
+    omitted += wanted.size - found.length;
+    return found;
+  };
+  const protectedFolders = named(policy.protectedFolders ?? []);
+  const folderLimits: SettingsFile['folderLimits'] = {};
+  for (const capability of LIMITED) {
+    const folders = policy.folderLimits?.[capability];
+    if (folders != null) {
+      folderLimits[capability] = named(folders);
+    }
   }
   const rootOverrides = (policy.rootOverrides ?? []).flatMap((override) => {
     const root = roots.get(override.id);
     return root ? [{ root, ...overrideChange(override) }] : [];
   });
+  omitted += (policy.rootOverrides?.length ?? 0) - rootOverrides.length;
   const { read, write, delete: remove } = policy.capabilities;
   return {
     file: {
@@ -108,8 +132,9 @@ export function exportSettings(
       capabilities: { read, write, delete: remove },
       protectedFolders,
       rootOverrides,
+      ...(Object.keys(folderLimits).length && { folderLimits }),
     },
-    omitted: total - protectedFolders.length - rootOverrides.length,
+    omitted,
   };
 }
 
@@ -146,6 +171,14 @@ function parseRef(value: unknown, where: string): RootRef {
   throw new Error(`${where} names no top-level folder`);
 }
 
+function parseFolder(value: unknown, where: string): FolderRef {
+  const { root, path } = record(value, where, ['root', 'path']);
+  if (!Array.isArray(path) || !path.every((title) => typeof title === 'string')) {
+    throw new Error(`${where}.path is not a list of folder titles`);
+  }
+  return { root: parseRef(root, `${where}.root`), path };
+}
+
 /** Reads a settings file. Throws, with a message for the user, on anything
  * this version does not fully understand. */
 export function parseSettings(text: string): SettingsFile {
@@ -172,10 +205,23 @@ export function parseSettings(text: string): SettingsFile {
     'capabilities',
     'protectedFolders',
     'rootOverrides',
+    'folderLimits',
   ]);
   const capabilities = record(top.capabilities, 'capabilities', [...CAPABILITIES]);
   if (!validate.CapabilitySettings(capabilities)) {
     throw new Error('capabilities has a missing or unknown setting');
+  }
+  const folderLimits: SettingsFile['folderLimits'] = {};
+  if (top.folderLimits !== undefined) {
+    const limits = record(top.folderLimits, 'folderLimits', [...LIMITED]);
+    for (const capability of LIMITED) {
+      if (limits[capability] !== undefined) {
+        const where = `folderLimits.${capability}`;
+        folderLimits[capability] = list(limits[capability], where, MAX_LIMIT_FOLDERS).map(
+          (each, i) => parseFolder(each, `${where}[${i}]`),
+        );
+      }
+    }
   }
   return {
     format,
@@ -184,15 +230,11 @@ export function parseSettings(text: string): SettingsFile {
     protectedFolders: list(top.protectedFolders, 'protectedFolders', MAX_PROTECTED).map(
       (each, i) => {
         const where = `protectedFolders[${i}]`;
-        const { root, path } = record(each, where, ['root', 'path']);
-        if (
-          !Array.isArray(path) ||
-          !path.length ||
-          !path.every((title) => typeof title === 'string')
-        ) {
+        const folder = parseFolder(each, where);
+        if (!folder.path.length) {
           throw new Error(`${where}.path is not a list of folder titles`);
         }
-        return { root: parseRef(root, `${where}.root`), path };
+        return folder;
       },
     ),
     rootOverrides: list(top.rootOverrides, 'rootOverrides', 50).map((each, i) => {
@@ -204,12 +246,13 @@ export function parseSettings(text: string): SettingsFile {
       }
       return { root: parseRef(root, `${where}.root`), ...overrideChange(override) };
     }),
+    ...(Object.keys(folderLimits).length && { folderLimits }),
   };
 }
 
 /**
- * What importing `file` over `current` would do. Protected folders and
- * overrides the file does not mention stay. Throws, with a message for the
+ * What importing `file` over `current` would do. Protected folders,
+ * overrides, and folder limits the file does not mention stay. Throws, with a message for the
  * user, when the result would protect too many folders.
  */
 export function planImport(
@@ -225,6 +268,26 @@ export function planImport(
     detected.filter((root) =>
       'role' in ref ? root.role === ref.role : !root.role && root.title === ref.title,
     );
+
+  /** The one top-level folder `ref` fits, if there is exactly one. */
+  const rootFor = (ref: RootRef): BookmarkRoot | undefined => {
+    let found = rootsFor(ref);
+    if (found.length > 1 && 'role' in ref && ref.storage) {
+      found = found.filter((root) => root.storage === ref.storage);
+    }
+    return found.length === 1 ? found[0] : undefined;
+  };
+  const foldersAt = (root: BookmarkRoot, path: string[]): TreeNode[] => {
+    let level = nodes.filter((node) => node.id === root.id);
+    for (const title of path) {
+      level = level.flatMap((node) =>
+        (node.children ?? []).filter(
+          (child) => child.title === title && kindOf(child) === 'folder',
+        ),
+      );
+    }
+    return level;
+  };
 
   for (const capability of CAPABILITIES) {
     const from = current.capabilities[capability];
@@ -243,14 +306,7 @@ export function planImport(
     // side of hiding too much.
     let found = false;
     for (const root of rootsFor(ref)) {
-      let level = nodes.filter((node) => node.id === root.id);
-      for (const title of path) {
-        level = level.flatMap((node) =>
-          (node.children ?? []).filter(
-            (child) => child.title === title && kindOf(child) === 'folder',
-          ),
-        );
-      }
+      const level = foldersAt(root, path);
       found ||= level.length > 0;
       for (const { id } of level) {
         if (!protectedIds.has(id)) {
@@ -269,13 +325,45 @@ export function planImport(
     );
   }
 
-  const targets = file.rootOverrides.map(({ root: ref }) => {
-    let found = rootsFor(ref);
-    if (found.length > 1 && 'role' in ref && ref.storage) {
-      found = found.filter((root) => root.storage === ref.storage);
+  const folderLimits = { ...current.folderLimits };
+  const bookmarks = new Bookmarks(tree);
+  const describeLimit = (ids: readonly string[] | null | undefined) => {
+    if (ids == null) {
+      return 'every folder';
     }
-    return found.length === 1 ? found[0]!.id : undefined;
-  });
+    const paths = ids.map((id) =>
+      bookmarks.has(id) ? bookmarks.node(id).path : 'a folder that no longer exists',
+    );
+    return paths.length ? `only ${paths.join(', ')}` : 'no folder';
+  };
+  for (const capability of LIMITED) {
+    const refs = file.folderLimits?.[capability];
+    if (!refs) {
+      continue;
+    }
+    const chosen = new Set<string>();
+    for (const { root: ref, path } of refs) {
+      const root = rootFor(ref);
+      const found = root ? foldersAt(root, path) : [];
+      // Choosing every folder that shares the path would allow too much.
+      if (found.length === 1) {
+        chosen.add(found[0]!.id);
+      } else {
+        unmatched.push(`Folder to ${capability} in: ${pathLabel(refLabel(ref), path)}`);
+      }
+    }
+    const was = current.folderLimits?.[capability];
+    const now = [...chosen];
+    folderLimits[capability] = now;
+    if (was == null || was.length !== now.length || was.some((id) => !chosen.has(id))) {
+      changes.push({
+        text: `Agents may ${capability} in ${describeLimit(now)}, was ${describeLimit(was)}`,
+        loosens: was != null && now.some((id) => !was.some((old) => bookmarks.within(id, old))),
+      });
+    }
+  }
+
+  const targets = file.rootOverrides.map(({ root: ref }) => rootFor(ref)?.id);
   const overrides = new Map((current.rootOverrides ?? []).map((each) => [each.id, each]));
   file.rootOverrides.forEach(({ root: ref, ...change }, i) => {
     const id = targets[i];
@@ -296,6 +384,7 @@ export function planImport(
     capabilities: file.capabilities,
     ...(protectedIds.size && { protectedFolders: [...protectedIds] }),
     ...(overrides.size && { rootOverrides: [...overrides.values()] }),
+    ...(Object.keys(folderLimits).length && { folderLimits }),
   };
   if (!validate.PolicyConfig(policy)) {
     throw new Error('the merged settings are not valid');

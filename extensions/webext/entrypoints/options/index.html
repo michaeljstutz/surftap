@@ -67,6 +67,15 @@
     <form id="access"></form>
     <p id="saved" class="status" role="status"></p>
 
+    <h2>Folder limits</h2>
+    <p class="hint">
+      Limit what agents may change to chosen folders and everything in them. Elsewhere, changes are
+      refused without asking you; inside, the access settings above apply. The chosen folders
+      themselves cannot be renamed, moved, or deleted.
+    </p>
+    <div id="limits"></div>
+    <p id="limits-status" class="status" role="status"></p>
+
     <h2>Protected folders</h2>
     <p class="hint">
       Agents never see a protected folder or anything in it, cannot change it, and cannot delete a
@@ -87,8 +96,8 @@
     <h2>Export and import</h2>
     <p class="hint">
       Save these settings to a file, or load them from one made here or in another browser. The file
-      names your protected folders, so keep it as private as they are. Importing shows what would
-      change first. It adds protected folders and never removes any.
+      names your protected and chosen folders, so keep it as private as they are. Importing shows
+      what would change first. It adds protected folders and never removes any.
     </p>
     <div class="controls">
       <button id="export" type="button">Export settings</button>
@@ -98,8 +107,8 @@
     <div id="import-preview" hidden>
       <h3>What the import would change</h3>
       <p id="import-lost" class="warning" hidden>
-        The settings stored now cannot be read. Any folders they protect are unknown, and importing
-        stops protecting them unless the file names them too.
+        The settings stored now cannot be read. Any folders they protect or limit agents to are
+        unknown, and importing drops both unless the file names them too.
       </p>
       <ul id="import-changes"></ul>
       <div id="import-unmatched" hidden>

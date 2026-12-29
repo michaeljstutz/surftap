@@ -2,6 +2,7 @@
 import { browser } from 'wxt/browser';
 import type { PauseOption } from './access';
 import type { ConnectionStatus } from './connection';
+import type { LimitedCapability } from './limits';
 import type {
   Capability,
   CapabilitySetting,
@@ -28,6 +29,8 @@ export type PopupMessage =
   | { type: 'pause'; option: PauseOption }
   | { type: 'resume' }
   | { type: 'set-capability'; capability: Capability; setting: CapabilitySetting }
+  | { type: 'limit-capability'; capability: LimitedCapability; limited: boolean }
+  | { type: 'limit-folder'; capability: LimitedCapability; id: string; on: boolean }
   | { type: 'protect-folder'; id: string; protected: boolean }
   | { type: 'set-root-override'; id: string; override: Omit<RootOverride, 'id'> | null }
   | { type: 'reset-root-overrides' }

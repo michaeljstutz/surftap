@@ -1,5 +1,6 @@
 import { CAPABILITIES, loadAccess, LOCKED_POLICY, MAX_PROTECTED } from '../../src/access';
-import { applyPolicy, type TreeNode } from '../../src/bookmarks';
+import { applyPolicy, kindOf, type TreeNode } from '../../src/bookmarks';
+import { LIMITED, MAX_LIMIT_FOLDERS, type LimitedCapability } from '../../src/limits';
 import { extensionVersion } from '../../src/meta';
 import { describeRoot, describeRoots } from '../../src/roots';
 import type {
@@ -39,6 +40,8 @@ const saved = document.getElementById('saved')!;
 const hubEl = document.getElementById('hub')!;
 const protectedEl = document.getElementById('protected')!;
 const protectedStatus = document.getElementById('protected-status')!;
+const limitsEl = document.getElementById('limits')!;
+const limitsStatus = document.getElementById('limits-status')!;
 const rootsEl = document.getElementById('roots')!;
 const rootsStatus = document.getElementById('roots-status')!;
 const ROLES: RootRole[] = ['bar', 'other', 'menu', 'mobile', 'managed'];
@@ -205,6 +208,102 @@ function save(message: PopupMessage, status: HTMLElement): void {
       void render();
     },
   );
+}
+
+const LIMIT_TITLES: Record<LimitedCapability, string> = {
+  write: 'Where agents may write',
+  delete: 'Where agents may delete',
+};
+
+/** For each capability that can be limited: everywhere, or a choice of the
+ * folders agents could change. A folder inside a chosen one is chosen too. */
+function renderLimits(tree: TreeNode[], policy: PolicyConfig): void {
+  const shown = applyPolicy(tree, policy);
+  const roots = describeRoots(shown).roots;
+  const fieldsets = LIMITED.map((capability) => {
+    const chosen = policy.folderLimits?.[capability];
+    const fieldset = document.createElement('fieldset');
+    const legend = document.createElement('legend');
+    legend.textContent = LIMIT_TITLES[capability];
+    fieldset.append(legend);
+    for (const limited of [false, true]) {
+      const input = document.createElement('input');
+      input.type = 'radio';
+      input.name = `limit-${capability}`;
+      input.value = limited ? 'chosen' : 'everywhere';
+      input.checked = limited === (chosen != null);
+      input.addEventListener('change', () => {
+        if (!limited && !confirm(`Let agents ${capability} in every folder you do not protect?`)) {
+          void render();
+          return;
+        }
+        save({ type: 'limit-capability', capability, limited }, limitsStatus);
+      });
+      const label = document.createElement('label');
+      label.append(input, limited ? ' Only in chosen folders' : ' Everywhere');
+      fieldset.append(label);
+    }
+    if (chosen == null) {
+      return fieldset;
+    }
+    const seen = new Set<string>();
+    const list = (nodes: TreeNode[], covered: boolean): HTMLUListElement => {
+      const ul = document.createElement('ul');
+      ul.className = 'folders';
+      for (const node of nodes) {
+        if (kindOf(node) !== 'folder' || node.protected) {
+          continue;
+        }
+        seen.add(node.id);
+        const on = chosen.includes(node.id);
+        const input = document.createElement('input');
+        input.type = 'checkbox';
+        input.checked = on || covered;
+        input.disabled = covered;
+        input.addEventListener('change', () =>
+          save({ type: 'limit-folder', capability, id: node.id, on: input.checked }, limitsStatus),
+        );
+        const label = document.createElement('label');
+        label.append(input, ` ${node.title || '(untitled)'}`);
+        const li = document.createElement('li');
+        li.append(label, list(node.children ?? [], covered || on));
+        ul.append(li);
+      }
+      return ul;
+    };
+    const writable = (shown[0]?.children ?? []).filter(
+      (node) => !roots.find((root) => root.id === node.id)?.readOnly,
+    );
+    fieldset.append(list(writable, false));
+    const unusable = chosen.filter((id) => !seen.has(id));
+    if (unusable.length) {
+      const forget = document.createElement('button');
+      forget.type = 'button';
+      forget.textContent = 'Forget them';
+      forget.addEventListener('click', () => {
+        for (const id of unusable) {
+          save({ type: 'limit-folder', capability, id, on: false }, limitsStatus);
+        }
+      });
+      const note = paragraph(
+        `${unusable.length} chosen folder${unusable.length === 1 ? ' is' : 's are'} gone, protected, hidden, or read-only, and allow${unusable.length === 1 ? 's' : ''} nothing. `,
+        'hint',
+      );
+      note.append(forget);
+      fieldset.append(note);
+    }
+    if (unusable.length === chosen.length) {
+      fieldset.append(paragraph(`Agents cannot ${capability} anywhere.`, 'warning'));
+    }
+    if (capability === 'delete') {
+      fieldset.append(
+        paragraph('Agents cannot move items into these folders from outside them.', 'hint'),
+      );
+    }
+    fieldset.append(paragraph(`Up to ${MAX_LIMIT_FOLDERS} folders can be chosen.`, 'hint'));
+    return fieldset;
+  });
+  limitsEl.replaceChildren(...fieldsets);
 }
 
 /** Each top-level folder with a preview of what is in it, how the browser
@@ -447,6 +546,7 @@ async function render(): Promise<void> {
     getSession(),
     browser.bookmarks.getTree() as Promise<TreeNode[]>,
   ]);
+  renderLimits(tree, access.policy);
   renderProtected(tree, access.policy.protectedFolders ?? []);
   renderRoots(tree, access.policy.rootOverrides ?? []);
   renderImport(access.policy, tree);

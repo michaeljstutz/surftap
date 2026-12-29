@@ -6,6 +6,17 @@
       "description": "The browser's access settings and any open unlock window or pause.",
       "type": "object",
       "properties": {
+        "folderLimits": {
+          "description": "Leaves out folders that agents cannot see or change anyway.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FolderLimits"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "pause": {
           "anyOf": [
             {
@@ -1069,6 +1080,35 @@
         "browser"
       ]
     },
+    "FolderLimits": {
+      "description": "IDs of the folders the user limits a capability to. A capability with no\nlist is allowed in any folder; one with an empty list, in none. Items may\nbe created in a listed folder and changed anywhere inside it, but the\nlisted folder itself cannot be changed.",
+      "type": "object",
+      "properties": {
+        "delete": {
+          "description": "Where `delete` is allowed. Items outside these folders cannot be\nmoved into them.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100
+        },
+        "write": {
+          "description": "Where `write` is allowed.",
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 100
+        }
+      },
+      "additionalProperties": false
+    },
     "GetArgs": {
       "description": "`bookmarks_get` arguments, after the hub removes `target`.",
       "type": "object",
@@ -1462,6 +1502,16 @@
       "properties": {
         "capabilities": {
           "$ref": "#/$defs/CapabilitySettings"
+        },
+        "folderLimits": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/FolderLimits"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "protectedFolders": {
           "description": "IDs of folders, below the top-level ones, that agents never see or\nchange.",

@@ -27,6 +27,36 @@ window. The page
 also shows the hub this browser is paired with, whether it is connected, and
 the hub's and extension's versions; pairing starts from the popup.
 
+## Folder limits
+
+The settings page can limit `write`, `delete`, or both to chosen folders and
+everything in them, for example writing only inside `/other/Inbox`. Outside
+them the capability counts as not offered: the call fails with `not_offered`
+and the browser does not ask you. Inside them the access settings above apply
+as usual. `read` cannot be limited; protect folders to keep them from being
+read.
+
+- Agents can create items in a chosen folder and change anything inside it.
+  They cannot rename, move, or delete the chosen folder itself.
+- A move needs both the item and its destination inside the `write` folders.
+- While `delete` is limited, agents cannot move items into its folders from
+  outside them, even where they may write. Otherwise they could move any item
+  there and delete it.
+- A batch with one operation outside the limits is refused whole, and so is
+  its dry run. If you narrow a limit while a batch runs, it stops there; what
+  it already changed stays.
+- Protected, hidden, and read-only folders stay that way when chosen.
+- If you delete a chosen folder, the limit stays. With no usable folder left,
+  the capability is allowed nowhere. Lifting a limit asks you to confirm.
+
+Up to 100 folders can be chosen for each. A limit follows a folder when you
+rename or move it. Agents see the limits as folder IDs, without names, in
+`surftap_list_targets` and `surftap_get_capabilities`.
+
+The limits also apply to changes the hub admin starts, so a
+[restore](./backups.md#restore) that reaches outside them is refused until you
+lift them.
+
 ## Protected folders
 
 The settings page can also protect folders (any folder but the top-level
@@ -58,18 +88,20 @@ Reset to detected drops them all.
 
 ## Export and import
 
-The settings page can save the access settings, protected folders, and
-top-level folder overrides to a JSON file, and load them from one. The file
-leaves out the hub, pairing, unlock windows, and Pause all. It does name your
-protected folders and the folders above them, so keep it private. Settings
+The settings page can save the access settings, folder limits, protected
+folders, and top-level folder overrides to a JSON file, and load them from one.
+The file leaves out the hub, pairing, unlock windows, and Pause all. It does
+name your protected folders, the ones you limit agents to, and the folders
+above them, so keep it private. Settings
 for folders that no longer exist are left out, and the page says how many.
 
 Folder IDs differ between browsers, so the file identifies a top-level folder
-by its role, or by its title if it has none, and a protected folder by the
+by its role, or by its title if it has none, and any other folder by the
 titles leading to it. A folder renamed or moved since the export is not found,
 even in the browser that made the file. If several folders have the same path,
 all of them are protected. An override applies only if exactly one top-level
-folder fits it.
+folder fits it, and a folder limit includes a folder only if exactly one has
+its path. A limit with no match allows its capability nowhere.
 
 Importing first lists what would change, marks each change that gives agents
 more access, and names everything in the file that has no match in this
@@ -78,7 +110,8 @@ would get more access or something would be skipped. If the settings change in
 the meantime, the import is refused and the list is worked out again.
 
 An import replaces the access settings. It adds protected folders and never
-removes any, and it changes only the overrides the file names, so importing an
-older file does not undo protections added since. A file that is damaged, was
+removes any, and it changes only the overrides and folder limits the file
+names, so importing an older file does not undo protections or lift limits added
+since. A file that is damaged, was
 made by a newer version, has a field this version does not know, or would take
 the browser past 100 protected folders is refused whole.
