@@ -46,6 +46,10 @@
       .root {
         font-weight: 600;
       }
+      h3 {
+        font-size: 14px;
+        margin: 1rem 0 0.25rem;
+      }
       #roots fieldset label {
         display: inline;
         margin-right: 1rem;
@@ -79,6 +83,35 @@
     </p>
     <div id="roots"></div>
     <p id="roots-status" class="status" role="status"></p>
+
+    <h2>Export and import</h2>
+    <p class="hint">
+      Save these settings to a file, or load them from one made here or in another browser. The file
+      names your protected folders, so keep it as private as they are. Importing shows what would
+      change first. It adds protected folders and never removes any.
+    </p>
+    <div class="controls">
+      <button id="export" type="button">Export settings</button>
+      <button id="import" type="button">Import settings</button>
+      <input id="import-file" type="file" accept=".json,application/json" hidden />
+    </div>
+    <div id="import-preview" hidden>
+      <h3>What the import would change</h3>
+      <p id="import-lost" class="warning" hidden>
+        The settings stored now cannot be read. Any folders they protect are unknown, and importing
+        stops protecting them unless the file names them too.
+      </p>
+      <ul id="import-changes"></ul>
+      <div id="import-unmatched" hidden>
+        <p class="warning">Not found in this browser, or not clear which folder it is. Skipped:</p>
+        <ul></ul>
+      </div>
+      <div class="controls">
+        <button id="import-apply" type="button" class="primary">Apply</button>
+        <button id="import-cancel" type="button">Cancel</button>
+      </div>
+    </div>
+    <p id="transfer-status" class="status" role="status"></p>
 
     <h2>Hub</h2>
     <div id="hub"></div>

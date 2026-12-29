@@ -176,7 +176,7 @@ export function parsePath(path: string): string[] {
   return segments;
 }
 
-function kindOf(node: TreeNode): BookmarkKind {
+export function kindOf(node: TreeNode): BookmarkKind {
   if (node.type === 'separator' || node.type === 'bookmark' || node.type === 'folder') {
     return node.type;
   }

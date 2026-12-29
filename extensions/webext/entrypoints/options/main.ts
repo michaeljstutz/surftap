@@ -1,25 +1,32 @@
-import { CAPABILITIES, loadAccess, MAX_PROTECTED } from '../../src/access';
+import { CAPABILITIES, loadAccess, LOCKED_POLICY, MAX_PROTECTED } from '../../src/access';
 import { applyPolicy, type TreeNode } from '../../src/bookmarks';
 import { extensionVersion } from '../../src/meta';
-import { describeRoots } from '../../src/roots';
+import { describeRoot, describeRoots } from '../../src/roots';
 import type {
-  BookmarkRoot,
   Capability,
   CapabilitySetting,
+  PolicyConfig,
   RootOverride,
   RootRole,
 } from '../../src/protocol';
+import {
+  exportSettings,
+  parseSettings,
+  planImport,
+  SETTING_LABELS,
+  type SettingsFile,
+} from '../../src/settings-file';
 import { describeConnection, getHub, getSession, type PopupMessage } from '../../src/state';
 
 const CHOICES: [CapabilitySetting, string, string][] = [
-  ['prompt', 'Ask first', 'Runs while unlocked; otherwise asks you in the browser.'],
-  ['silent', 'Only while unlocked', 'Runs while unlocked; otherwise refused without asking.'],
+  ['prompt', SETTING_LABELS.prompt, 'Runs while unlocked; otherwise asks you in the browser.'],
+  ['silent', SETTING_LABELS.silent, 'Runs while unlocked; otherwise refused without asking.'],
   [
     'always',
-    'Always',
+    SETTING_LABELS.always,
     'Runs without asking, except large batches and changes the hub admin starts.',
   ],
-  ['not_offered', 'Not offered', 'Always refused.'],
+  ['not_offered', SETTING_LABELS.not_offered, 'Always refused.'],
 ];
 const WHAT: Record<Capability, string> = {
   read: 'Read: list, search, and export bookmarks',
@@ -200,14 +207,6 @@ function save(message: PopupMessage, status: HTMLElement): void {
   );
 }
 
-function describeRoot(root: BookmarkRoot | undefined): string {
-  if (!root) {
-    return 'not found';
-  }
-  const role = root.role ? `role ${root.role}` : 'no role';
-  return `${root.path}, ${role}, ${root.readOnly ? 'read-only' : 'writable'}${root.hidden ? ', hidden' : ''}`;
-}
-
 /** Each top-level folder with a preview of what is in it, how the browser
  * reports it, and the user's override. */
 function renderRoots(tree: TreeNode[], overrides: readonly RootOverride[]): void {
@@ -310,6 +309,137 @@ function renderRoots(tree: TreeNode[], overrides: readonly RootOverride[]): void
   rootsEl.replaceChildren(...fieldsets, ...extra);
 }
 
+const transferStatus = document.getElementById('transfer-status')!;
+const preview = document.getElementById('import-preview')!;
+const applyButton = document.getElementById('import-apply') as HTMLButtonElement;
+const fileInput = document.getElementById('import-file') as HTMLInputElement;
+/** The file being previewed, until the user applies or cancels it. */
+let importing: SettingsFile | undefined;
+
+function items(texts: string[]): HTMLLIElement[] {
+  return texts.map((text) => {
+    const li = document.createElement('li');
+    li.textContent = text;
+    return li;
+  });
+}
+
+function endImport(status: string): void {
+  importing = undefined;
+  preview.hidden = true;
+  transferStatus.textContent = status;
+}
+
+function notImported(error: unknown): void {
+  endImport(`Not imported: ${error instanceof Error ? error.message : 'it could not be read'}.`);
+}
+
+/** Works the preview out again on every redraw, so it always compares the
+ * file with the settings and folders as they are now. */
+function renderImport(policy: PolicyConfig, tree: TreeNode[]): void {
+  if (!importing) {
+    return;
+  }
+  let plan;
+  try {
+    plan = planImport(importing, policy, tree);
+  } catch (error) {
+    notImported(error);
+    return;
+  }
+  const { changes, unmatched } = plan;
+  const lost = policy === LOCKED_POLICY;
+  const looser = changes.filter((each) => each.loosens).map((each) => each.text);
+  document.getElementById('import-lost')!.hidden = !lost;
+  document.getElementById('import-changes')!.replaceChildren(
+    ...items(changes.length ? changes.map((each) => each.text) : ['Nothing.']).map((li, i) => {
+      if (changes[i]?.loosens) {
+        const mark = document.createElement('strong');
+        mark.className = 'warning';
+        mark.textContent = ' Gives agents more access.';
+        li.append(mark);
+      }
+      return li;
+    }),
+  );
+  const skipped = document.getElementById('import-unmatched')!;
+  skipped.hidden = !unmatched.length;
+  skipped.querySelector('ul')!.replaceChildren(...items(unmatched));
+  applyButton.disabled = !changes.length;
+  applyButton.onclick = () => {
+    const bullets = (texts: string[]) => texts.map((text) => `\n- ${text}`).join('');
+    const warnings = [
+      ...(looser.length ? [`Give agents more access?${bullets(looser)}`] : []),
+      ...(unmatched.length ? [`Import without these?${bullets(unmatched)}`] : []),
+      ...(lost ? ['Replace settings that cannot be read, and the folders they protect?'] : []),
+    ];
+    if (warnings.length && !confirm(warnings.join('\n\n'))) {
+      return;
+    }
+    applyButton.disabled = true;
+    const failed = () => {
+      transferStatus.textContent =
+        'Not imported. If the settings just changed, check the preview and apply it again.';
+      void render();
+    };
+    send({ type: 'import-settings', policy: plan.policy, basis: JSON.stringify(policy) }).then(
+      (ok) => {
+        if (ok !== true) {
+          failed();
+          return;
+        }
+        endImport('Imported.');
+        void render();
+      },
+      failed,
+    );
+  };
+  preview.hidden = false;
+}
+
+async function exportFile(): Promise<void> {
+  const [{ policy }, tree] = await Promise.all([
+    loadAccess(),
+    browser.bookmarks.getTree() as Promise<TreeNode[]>,
+  ]);
+  if (policy === LOCKED_POLICY) {
+    transferStatus.textContent = 'Not exported: the stored settings cannot be read.';
+    return;
+  }
+  const { file, omitted } = exportSettings(policy, tree);
+  const link = document.createElement('a');
+  link.href = `data:application/json,${encodeURIComponent(`${JSON.stringify(file, null, 2)}\n`)}`;
+  link.download = 'surftap-settings.json';
+  link.click();
+  transferStatus.textContent = omitted
+    ? `Exported without the settings for ${omitted} folder${omitted === 1 ? '' : 's'} that no longer exist${omitted === 1 ? 's' : ''}.`
+    : 'Exported.';
+}
+
+document.getElementById('export')!.addEventListener('click', () => {
+  exportFile().catch(() => {
+    transferStatus.textContent = 'Not exported.';
+  });
+});
+document.getElementById('import')!.addEventListener('click', () => fileInput.click());
+document.getElementById('import-cancel')!.addEventListener('click', () => endImport(''));
+fileInput.addEventListener('change', () => {
+  const file = fileInput.files?.[0];
+  if (!file) {
+    return;
+  }
+  endImport('');
+  file
+    .text()
+    .then((text) => {
+      importing = parseSettings(text);
+      return render();
+    })
+    .catch(notImported);
+  // So choosing the same file again fires another change.
+  fileInput.value = '';
+});
+
 async function render(): Promise<void> {
   const [access, hub, session, tree] = await Promise.all([
     loadAccess(),
@@ -319,6 +449,7 @@ async function render(): Promise<void> {
   ]);
   renderProtected(tree, access.policy.protectedFolders ?? []);
   renderRoots(tree, access.policy.rootOverrides ?? []);
+  renderImport(access.policy, tree);
   for (const capability of CAPABILITIES) {
     const setting = access.policy.capabilities[capability];
     const input = form.querySelector<HTMLInputElement>(

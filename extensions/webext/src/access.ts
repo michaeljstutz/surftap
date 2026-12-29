@@ -293,14 +293,36 @@ export function setCapability(capability: Capability, setting: CapabilitySetting
     if (!isCapability(capability) || !validate.PolicyConfig(policy)) {
       throw new Error('invalid capability setting');
     }
-    const gated = gatedCapabilities(policy.capabilities);
-    // One write, so the window never outlives the setting that narrowed it.
-    await browser.storage.local.set({
-      policy,
-      ...(state.unlockScope && {
-        unlockScope: state.unlockScope.filter((c) => gated.includes(c)),
-      }),
-    });
+    await savePolicy(state, policy);
+  });
+}
+
+async function savePolicy(state: AccessState, policy: PolicyConfig): Promise<void> {
+  const gated = gatedCapabilities(policy.capabilities);
+  // One write, so the window never outlives the setting that narrowed it.
+  await browser.storage.local.set({
+    policy,
+    ...(state.unlockScope && {
+      unlockScope: state.unlockScope.filter((c) => gated.includes(c)),
+    }),
+  });
+}
+
+/**
+ * Saves a whole policy the user reviewed as changes to `basis`, the JSON of
+ * the policy stored at the time. Refuses if the stored one has changed since,
+ * because the user has not seen what replacing that one would do.
+ */
+export function importPolicy(policy: PolicyConfig, basis: string): Promise<void> {
+  return serialized(async () => {
+    const state = await loadAccess();
+    if (JSON.stringify(state.policy) !== basis) {
+      throw new Error('the settings changed since the import was reviewed');
+    }
+    if (!validate.PolicyConfig(policy)) {
+      throw new Error('invalid settings');
+    }
+    await savePolicy(state, policy);
   });
 }
 

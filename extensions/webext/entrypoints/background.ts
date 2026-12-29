@@ -1,6 +1,7 @@
 import {
   AccessDenied,
   describeAccess,
+  importPolicy,
   loadAccess,
   lock,
   pause,
@@ -143,7 +144,8 @@ export default defineBackground(() => {
       case 'set-capability':
       case 'protect-folder':
       case 'set-root-override':
-      case 'reset-root-overrides': {
+      case 'reset-root-overrides':
+      case 'import-settings': {
         // Settings change only from the settings page. Answered through
         // sendResponse: Chrome versions this supports ignore a returned
         // promise.
@@ -158,7 +160,9 @@ export default defineBackground(() => {
               ? setFolderProtected(message.id, message.protected)
               : message.type === 'set-root-override'
                 ? setRootOverride(message.id, message.override)
-                : resetRootOverrides();
+                : message.type === 'import-settings'
+                  ? importPolicy(message.policy, message.basis)
+                  : resetRootOverrides();
         saved.then(
           () => {
             sendResponse(true);

@@ -118,3 +118,12 @@ export function describeRoots(tree: RootNode[]): {
   }
   return { roots: described, warnings };
 }
+
+/** One line on how SurfTap reads a top-level folder. */
+export function describeRoot(root: BookmarkRoot | undefined): string {
+  if (!root) {
+    return 'not found';
+  }
+  const role = root.role ? `role ${root.role}` : 'no role';
+  return `${root.path}, ${role}, ${root.readOnly ? 'read-only' : 'writable'}${root.hidden ? ', hidden' : ''}`;
+}

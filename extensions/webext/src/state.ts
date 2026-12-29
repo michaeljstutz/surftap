@@ -2,7 +2,13 @@
 import { browser } from 'wxt/browser';
 import type { PauseOption } from './access';
 import type { ConnectionStatus } from './connection';
-import type { Capability, CapabilitySetting, RootOverride, UnlockDuration } from './protocol';
+import type {
+  Capability,
+  CapabilitySetting,
+  PolicyConfig,
+  RootOverride,
+  UnlockDuration,
+} from './protocol';
 import type { PairRequest, PinnedHub } from './pair';
 import type { Decision, PromptInfo } from './prompts';
 
@@ -25,6 +31,7 @@ export type PopupMessage =
   | { type: 'protect-folder'; id: string; protected: boolean }
   | { type: 'set-root-override'; id: string; override: Omit<RootOverride, 'id'> | null }
   | { type: 'reset-root-overrides' }
+  | { type: 'import-settings'; policy: PolicyConfig; basis: string }
   | { type: 'decide'; requestId: string; decision: Decision };
 
 /** A tool call running now, for the popup. */
