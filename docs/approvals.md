@@ -55,3 +55,30 @@ extensions change stay read-only whatever their role. Two folders with one
 role get qualified paths, as when the browser has both account and local
 ones. Every override shows as a warning in `surftap_get_capabilities`, and
 Reset to detected drops them all.
+
+## Export and import
+
+The settings page can save the access settings, protected folders, and
+top-level folder overrides to a JSON file, and load them from one. The file
+leaves out the hub, pairing, unlock windows, and Pause all. It does name your
+protected folders and the folders above them, so keep it private. Settings
+for folders that no longer exist are left out, and the page says how many.
+
+Folder IDs differ between browsers, so the file identifies a top-level folder
+by its role, or by its title if it has none, and a protected folder by the
+titles leading to it. A folder renamed or moved since the export is not found,
+even in the browser that made the file. If several folders have the same path,
+all of them are protected. An override applies only if exactly one top-level
+folder fits it.
+
+Importing first lists what would change, marks each change that gives agents
+more access, and names everything in the file that has no match in this
+browser. Nothing is saved until you choose Apply, which asks again if agents
+would get more access or something would be skipped. If the settings change in
+the meantime, the import is refused and the list is worked out again.
+
+An import replaces the access settings. It adds protected folders and never
+removes any, and it changes only the overrides the file names, so importing an
+older file does not undo protections added since. A file that is damaged, was
+made by a newer version, has a field this version does not know, or would take
+the browser past 100 protected folders is refused whole.

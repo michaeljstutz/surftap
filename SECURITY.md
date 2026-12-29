@@ -139,6 +139,17 @@ folder writable without a role, nor managed bookmarks or a folder the
 browser marks unmodifiable writable at all, and each one shows as a
 warning in the capabilities report.
 
+These settings can be exported to a file and imported from one, only on that
+page; the hub cannot start or see either. The file is not signed or
+encrypted, and it holds the titles of protected folders and the folders above
+them. Anyone could have written a file, so the page lists what it would
+change, and asks again before giving agents more access or skipping a
+protected folder or override it cannot match. An import never removes a
+protected folder, and never adds a capability to an open unlock window. The
+background worker saves it in one write, and only if the settings are still
+the ones the user reviewed. A file from a newer version, or with any field
+this version does not know, is refused whole.
+
 Changes go through the same gate: creating, renaming, and moving need the
 `write` capability and deleting needs `delete`, both prompting by default. A
 change names its target by ID, refuses the top-level folders and anything in

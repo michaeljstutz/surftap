@@ -9,6 +9,7 @@ const {
   LOCKED_POLICY,
   describeAccess,
   gatedCapabilities,
+  importPolicy,
   loadAccess,
   lock,
   pause,
@@ -23,6 +24,7 @@ const {
 } = await import('./access');
 type AccessState = import('./access').AccessState;
 type Capability = import('./protocol').Capability;
+type PolicyConfig = import('./protocol').PolicyConfig;
 
 const NOW = 1_800_000_000_000;
 const MINUTE = 60_000;
@@ -304,6 +306,36 @@ describe('stored state', () => {
       code: 'approval_required',
     });
     await expect(requireAccess('write', () => NOW + MINUTE)).resolves.toBeUndefined();
+  });
+
+  it('imports a reviewed policy in one write that only narrows an open window', async () => {
+    await unlock('1h', NOW, ['read', 'write']);
+    const basis = JSON.stringify((await loadAccess()).policy);
+    const policy: PolicyConfig = {
+      version: 1,
+      capabilities: { read: 'silent', write: 'always', delete: 'prompt' },
+      protectedFolders: ['10'],
+    };
+    const set = vi.spyOn(fakeBrowser.storage.local, 'set');
+    await importPolicy(policy, basis);
+    expect(set.mock.calls).toEqual([[{ policy, unlockScope: ['read'] }]]);
+    set.mockRestore();
+    expect((await loadAccess()).policy).toEqual(policy);
+  });
+
+  it('refuses an import reviewed against other settings, or an invalid one', async () => {
+    const basis = JSON.stringify((await loadAccess()).policy);
+    const looser: PolicyConfig = {
+      version: 1,
+      capabilities: { read: 'always', write: 'always', delete: 'always' },
+    };
+    await setFolderProtected('10', true);
+    const stored = (await loadAccess()).policy;
+    await expect(importPolicy(looser, basis)).rejects.toThrow('changed');
+    await expect(importPolicy({ ...looser, version: 2 }, JSON.stringify(stored))).rejects.toThrow(
+      'invalid',
+    );
+    expect((await loadAccess()).policy).toEqual(stored);
   });
 
   it('pauses for a while or until resumed', async () => {

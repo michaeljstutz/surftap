@@ -250,6 +250,146 @@ describe('settings page', () => {
     expect(sent).toEqual([{ type: 'reset-root-overrides' }]);
   });
 
+  describe('export and import', () => {
+    const settings = (rest: object = {}) => ({
+      format: 'surftap-settings',
+      version: 1,
+      capabilities: { read: 'prompt', write: 'prompt', delete: 'prompt' },
+      protectedFolders: [],
+      rootOverrides: [],
+      ...rest,
+    });
+    async function choose(contents: unknown): Promise<void> {
+      const input = byId<HTMLInputElement>('import-file');
+      const text = typeof contents === 'string' ? contents : JSON.stringify(contents);
+      Object.defineProperty(input, 'files', {
+        configurable: true,
+        value: [new File([text], 'settings.json')],
+      });
+      input.dispatchEvent(new Event('change'));
+      await settle();
+    }
+
+    it('exports a file and says what it left out', async () => {
+      await fakeBrowser.storage.local.set(policy({ protectedFolders: ['6', 'gone'] }));
+      await loadPage('options', { tree });
+      const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+      byId('export').click();
+      await settle();
+      const link = click.mock.contexts[0] as HTMLAnchorElement;
+      click.mockRestore();
+      expect(link.download).toBe('surftap-settings.json');
+      expect(JSON.parse(decodeURIComponent(link.href.split(',').slice(1).join(',')))).toEqual(
+        settings({ protectedFolders: [{ root: { role: 'bar' }, path: ['Dev'] }] }),
+      );
+      expect(byId('transfer-status').textContent).toBe(
+        'Exported without the settings for 1 folder that no longer exists.',
+      );
+    });
+
+    it('does not export settings it cannot read', async () => {
+      await fakeBrowser.storage.local.set({ policy: { version: 99 } });
+      await loadPage('options', { tree });
+      const click = vi.spyOn(HTMLAnchorElement.prototype, 'click');
+      byId('export').click();
+      await settle();
+      expect(click).not.toHaveBeenCalled();
+      click.mockRestore();
+      expect(byId('transfer-status').textContent).toContain('cannot be read');
+    });
+
+    it('previews an import and applies a stricter one without another question', async () => {
+      const { sent, confirm } = await loadPage('options', { tree });
+      await choose(settings({ protectedFolders: [{ root: { role: 'bar' }, path: ['Dev'] }] }));
+      expect(byId('import-preview').hidden).toBe(false);
+      expect(byId('import-changes').textContent).toBe('Protect /bar/Dev');
+      expect(byId('import-unmatched').hidden).toBe(true);
+      expect(sent).toEqual([]);
+
+      const { policy: stored } = policy();
+      byId('import-apply').click();
+      byId('import-apply').click();
+      await settle();
+      expect(confirm).not.toHaveBeenCalled();
+      expect(sent).toEqual([
+        {
+          type: 'import-settings',
+          policy: { ...stored, protectedFolders: ['6'] },
+          basis: JSON.stringify(stored),
+        },
+      ]);
+      expect(byId('import-preview').hidden).toBe(true);
+      expect(byId('transfer-status').textContent).toBe('Imported.');
+    });
+
+    it('asks before loosening access or skipping a folder', async () => {
+      const { sent, confirm } = await loadPage('options', { tree, confirms: false });
+      await choose(
+        settings({
+          capabilities: { read: 'silent', write: 'always', delete: 'prompt' },
+          protectedFolders: [{ root: { role: 'bar' }, path: ['Missing'] }],
+        }),
+      );
+      expect([...byId('import-changes').children].map((li) => li.textContent)).toEqual([
+        'Read: Only while unlocked, was Ask first',
+        'Write: Always, was Ask first Gives agents more access.',
+      ]);
+      expect(byId('import-unmatched').textContent).toContain('Protected folder /bar/Missing');
+      byId('import-apply').click();
+      await settle();
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(
+        'Give agents more access?\n- Write: Always, was Ask first\n\n' +
+          'Import without these?\n- Protected folder /bar/Missing',
+      );
+      expect(sent).toEqual([]);
+      expect(byId('import-preview').hidden).toBe(false);
+
+      byId('import-cancel').click();
+      expect(byId('import-preview').hidden).toBe(true);
+    });
+
+    it('works the preview out again when the settings change', async () => {
+      const { sent } = await loadPage('options', { tree, reply: false });
+      await choose(settings({ protectedFolders: [{ root: { role: 'bar' }, path: ['Dev'] }] }));
+      byId('import-apply').click();
+      await settle();
+      expect(sent).toHaveLength(1);
+      expect(byId('transfer-status').textContent).toContain('Not imported.');
+      expect(byId<HTMLButtonElement>('import-apply').disabled).toBe(false);
+
+      await fakeBrowser.storage.local.set(policy({ protectedFolders: ['6'] }));
+      await settle();
+      expect(byId('import-changes').textContent).toBe('Nothing.');
+      expect(byId<HTMLButtonElement>('import-apply').disabled).toBe(true);
+    });
+
+    it('warns before replacing settings it cannot read', async () => {
+      await fakeBrowser.storage.local.set({ policy: { version: 99 } });
+      const { sent, confirm } = await loadPage('options', { tree, confirms: false });
+      await choose(settings());
+      expect(byId('import-lost').hidden).toBe(false);
+      byId('import-apply').click();
+      await settle();
+      expect(confirm).toHaveBeenCalledExactlyOnceWith(
+        expect.stringContaining('Replace settings that cannot be read'),
+      );
+      expect(sent).toEqual([]);
+    });
+
+    it('rejects a bad file and drops the preview of an earlier one', async () => {
+      const { sent } = await loadPage('options', { tree });
+      await choose(settings({ protectedFolders: [{ root: { role: 'bar' }, path: ['Dev'] }] }));
+      await choose({ ...settings(), version: 2 });
+      expect(byId('transfer-status').textContent).toBe(
+        'Not imported: a newer SurfTap made it; update this extension first.',
+      );
+      expect(byId('import-preview').hidden).toBe(true);
+      await choose('{');
+      expect(byId('transfer-status').textContent).toBe('Not imported: it is not JSON.');
+      expect(sent).toEqual([]);
+    });
+  });
+
   it('shows the hub and redraws when bookmarks change', async () => {
     await fakeBrowser.storage.local.set({
       hub: {
