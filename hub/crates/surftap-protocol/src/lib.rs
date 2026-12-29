@@ -20,10 +20,10 @@ pub use schema::protocol_schema;
 pub use tools::{
     Access, BackupArgs, BackupData, BackupResult, BatchArgs, BatchError, BatchOp, BatchOpKind,
     BatchOutcome, BatchResult, BatchStatus, BookmarkRoot, Capabilities, Capability,
-    CapabilitySetting, CapabilitySettings, CreateArgs, DeleteArgs, DuplicateGroup, GetArgs,
-    GetChildrenArgs, GetTreeArgs, MAX_BATCH_OPERATIONS, MoveArgs, MutationResult, NodesResult,
-    Pause, PolicyConfig, RootOverride, RootStorage, SearchArgs, SearchResult, ToolErrorCode,
-    Unlock, UpdateArgs,
+    CapabilitySetting, CapabilitySettings, CreateArgs, DeleteArgs, DuplicateGroup, FolderLimits,
+    GetArgs, GetChildrenArgs, GetTreeArgs, MAX_BATCH_OPERATIONS, MoveArgs, MutationResult,
+    NodesResult, Pause, PolicyConfig, RootOverride, RootStorage, SearchArgs, SearchResult,
+    ToolErrorCode, Unlock, UpdateArgs,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

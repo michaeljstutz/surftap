@@ -2,11 +2,13 @@
 // before they run, against state read fresh from storage.local.
 import { browser } from 'wxt/browser';
 import { ToolError } from './errors';
+import type { LimitedCapability } from './limits';
 import type {
   Access,
   Capability,
   CapabilitySetting,
   CapabilitySettings,
+  FolderLimits,
   PolicyConfig,
   RootOverride,
   ToolErrorCode,
@@ -193,14 +195,19 @@ export function checkAccess(
 /**
  * Checks every capability against one state at one time. A refusal other
  * than `approval_required` wins, so the user is asked only when approving
- * would let every capability run.
+ * would let every capability run. `outside`, why the folder limits refuse the
+ * call, counts as a capability not offered.
  */
 export function checkAccessAll(
   state: AccessState,
   capabilities: readonly Capability[],
   now: number,
   approved = false,
+  outside?: string,
 ): void {
+  if (outside !== undefined && !paused(state, now)) {
+    throw new AccessDenied('not_offered', outside);
+  }
   let ask: AccessDenied | undefined;
   for (const capability of capabilities) {
     try {
@@ -228,6 +235,7 @@ export function requireAccess(
   capabilities: Capability | readonly Capability[],
   now = Date.now,
   approved = false,
+  outside?: string,
 ): Promise<void> {
   const needs = typeof capabilities === 'string' ? [capabilities] : capabilities;
   return serialized(async () => {
@@ -236,7 +244,7 @@ export function requireAccess(
     if (state.unlockStartedAt !== undefined && time < state.unlockStartedAt) {
       await closeWindow();
     }
-    checkAccessAll(state, needs, time, approved);
+    checkAccessAll(state, needs, time, approved, outside);
   });
 }
 
@@ -347,6 +355,44 @@ export function setFolderProtected(id: string, on: boolean): Promise<void> {
   });
 }
 
+/** Limits `capability` to chosen folders, at first none, or lifts its limit. */
+export function setLimited(capability: LimitedCapability, limited: boolean): Promise<void> {
+  return changeLimit(capability, (folders) => (limited ? (folders ?? []) : undefined));
+}
+
+/** Adds folder `id` to the ones `capability` is limited to, or takes it out. */
+export function setLimitFolder(
+  capability: LimitedCapability,
+  id: string,
+  on: boolean,
+): Promise<void> {
+  return changeLimit(capability, (folders) => {
+    if (!folders || typeof id !== 'string' || id === '') {
+      throw new Error(`${capability} is not limited to folders`);
+    }
+    const rest = folders.filter((each) => each !== id);
+    return on ? [...rest, id] : rest;
+  });
+}
+
+function changeLimit(
+  capability: LimitedCapability,
+  change: (folders: string[] | undefined) => string[] | undefined,
+): Promise<void> {
+  return serialized(async () => {
+    const { policy } = await loadAccess();
+    const { folderLimits, ...kept } = policy;
+    const { [capability]: folders, ...others } = folderLimits ?? {};
+    const next = change(folders ?? undefined);
+    const limits = { ...others, ...(next && { [capability]: next }) };
+    const changed = Object.keys(limits).length ? { ...kept, folderLimits: limits } : kept;
+    if (!validate.PolicyConfig(changed)) {
+      throw new Error('invalid folder limit');
+    }
+    await browser.storage.local.set({ policy: changed });
+  });
+}
+
 /** Sets the user's override for top-level folder `id`, or with `null` or no
  * changes goes back to what the browser reports. */
 export function setRootOverride(
@@ -387,9 +433,17 @@ export function resume(): Promise<void> {
   return serialized(() => browser.storage.local.remove('pausedUntil'));
 }
 
-/** The `Capabilities.access` report: settings plus open window and pause. */
-export function describeAccess(state: AccessState, now: number): Access {
+/** The `Capabilities.access` report: settings, the folder limits agents may
+ * see, and any open window and pause. */
+export function describeAccess(
+  state: AccessState,
+  now: number,
+  folderLimits: FolderLimits = {},
+): Access {
   const access: Access = { settings: state.policy.capabilities };
+  if (Object.keys(folderLimits).length) {
+    access.folderLimits = folderLimits;
+  }
   if (unlocked(state, now) && state.unlockScope?.length) {
     access.unlock = {
       capabilities: state.unlockScope,

@@ -49,7 +49,10 @@ renamed. The hub compares the backup with the browser's
 bookmarks now (asking the browser as for `diff`), prints the plan, and once
 you answer `y` (or pass `--yes`) sends it as one batch from `SurfTap admin`
 that you approve in the browser; the browser asks every time, even in an
-unlock window. Unless the restore only recreates items, the batch saves a
+unlock window. If the browser [limits](./approvals.md#folder-limits) `write` or
+`delete` to folders and the plan reaches outside them, it refuses the whole
+restore; lift the limit in the extension's settings, restore, and set it again.
+Unless the restore only recreates items, the batch saves a
 backup first. Restoring that backup reverts the restore's moves and
 edits, but leaves the items it recreated, since a restore never deletes. A
 plan is good for 10 minutes and applies once. Plan again after changing

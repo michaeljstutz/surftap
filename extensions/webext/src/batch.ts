@@ -4,8 +4,10 @@
 // saves one backup (unless it only creates),
 // checks access before each step, and applies the steps in order, mapping
 // each create's `ref` to the ID the browser gives it.
+import { AccessDenied } from './access';
 import { Bookmarks, type NodeContent, type TreeNode } from './bookmarks';
 import { InvalidArgs, parse, ToolError } from './errors';
+import { limitRefusal } from './limits';
 import {
   checkCreate,
   checkDelete,
@@ -13,6 +15,7 @@ import {
   checkUnchanged,
   checkUpdate,
   backup,
+  limitedBy,
   type BookmarkWrites,
 } from './mutations';
 import type {
@@ -128,8 +131,7 @@ function failure(error: unknown) {
  * that could not run, or once the planned nodes pass what a result may hold,
  * before building the rest. */
 function plan(tree: TreeNode[], operations: BatchOp[]): Step[] {
-  const bookmarks = new Bookmarks(structuredClone(tree));
-  const refs = new Set<string>();
+  const planOne = planner(tree);
   let bytes = 0;
   const counted = (step: Step): Step => {
     // Each node's JSON plus its separating comma in the result.
@@ -142,6 +144,42 @@ function plan(tree: TreeNode[], operations: BatchOp[]): Step[] {
     }
     return step;
   };
+
+  return operations.map((op, i): Step => {
+    try {
+      return counted(planOne(op, i));
+    } catch (error) {
+      const code = error instanceof ToolError ? error.code : 'internal';
+      throw new ToolError(code, named(op, i, error));
+    }
+  });
+}
+
+function named(op: BatchOp, i: number, error: unknown): string {
+  return `operations[${i}] (${op.op}): ${message(error)}`;
+}
+
+/** Throws `AccessDenied` for the first operation the folder limits refuse.
+ * One that fails for another reason is passed over: this runs before the gate,
+ * so its answer must not show the agent whether that operation would work. */
+function checkLimits(tree: TreeNode[], operations: BatchOp[]): void {
+  const planOne = planner(tree);
+  for (const [i, op] of operations.entries()) {
+    try {
+      planOne(op, i);
+    } catch (error) {
+      if (error instanceof AccessDenied) {
+        throw new AccessDenied('not_offered', named(op, i, error));
+      }
+    }
+  }
+}
+
+/** Plans one operation at a time against a copy of `tree`, each as the ones
+ * before it leave the tree. */
+function planner(tree: TreeNode[]): (op: BatchOp, i: number) => Step {
+  const bookmarks = new Bookmarks(structuredClone(tree));
+  const refs = new Set<string>();
   const known = (id: string) => {
     if (id.startsWith('$') && !refs.has(id)) {
       throw new InvalidArgs(`${id} is not the ref of an earlier create`);
@@ -149,16 +187,7 @@ function plan(tree: TreeNode[], operations: BatchOp[]): Step[] {
     return id;
   };
 
-  return operations.map((op, i): Step => {
-    try {
-      return counted(planOne(op, i));
-    } catch (error) {
-      const code = error instanceof ToolError ? error.code : 'internal';
-      throw new ToolError(code, `operations[${i}] (${op.op}): ${message(error)}`);
-    }
-  });
-
-  function planOne(op: BatchOp, i: number): Step {
+  return (op, i) => {
     switch (op.op) {
       case 'create': {
         checkCreate(bookmarks, { ...op, parentId: known(op.parentId) });
@@ -203,26 +232,26 @@ function plan(tree: TreeNode[], operations: BatchOp[]): Step[] {
         return { op, node, inside, contents };
       }
     }
-  }
+  };
 }
 
 /** Throws unless every existing node the step changes, or puts something
- * in, is still outside the folders the user protects or hides now: sync may
- * have moved it, or a folder holding it, into one since the plan, and the
- * user may have protected one since. */
-async function outsideProtected(
+ * in, is still outside the folders the user protects or hides now and inside
+ * the ones they limit the change to: sync may have moved it, or a folder
+ * holding it, since the plan, and the user may have changed either setting. */
+async function checkFolders(
   step: Step,
   prepared: Prepared,
   real: (id: string) => string,
   ids: ReadonlyMap<string, string>,
-  { protectedFolders = [], rootOverrides = [] }: Partial<PolicyConfig>,
+  { protectedFolders = [], rootOverrides = [], folderLimits }: Partial<PolicyConfig>,
   writes: BookmarkWrites,
 ): Promise<void> {
   const protectedIds = new Set([
     ...protectedFolders,
     ...rootOverrides.filter((each) => each.hidden).map((each) => each.id),
   ]);
-  if (!protectedIds.size) {
+  if (!protectedIds.size && !folderLimits) {
     return;
   }
   const { op } = step;
@@ -241,6 +270,7 @@ async function outsideProtected(
   if (op.op === 'move' && op.parentId != null) {
     touched.push(real(op.parentId));
   }
+  const chains: string[][] = [];
   for (const id of touched) {
     const seen = new Set<string>();
     for (let at: string | undefined = id; at != null && !seen.has(at);) {
@@ -254,6 +284,17 @@ async function outsideProtected(
       const [node] = await writes.get(at);
       at = node?.parentId;
     }
+    chains.push([...seen]);
+  }
+  const [first = [], into] = chains;
+  const refusal = limitRefusal(
+    folderLimits ?? {},
+    op.op === 'create'
+      ? { op: op.op, into: first }
+      : { op: op.op, from: first.slice(1), ...(into && { into }) },
+  );
+  if (refusal !== undefined) {
+    throw new AccessDenied('not_offered', refusal);
   }
 }
 
@@ -287,6 +328,12 @@ export function batchTool(
     check: (args) => {
       checkSize(args);
       parse(validate.BatchArgs, args);
+    },
+    outside: async (args) => {
+      const { operations, dryRun } = parse(validate.BatchArgs, args);
+      return dryRun
+        ? undefined
+        : limitedBy(getTree, getPolicy, (tree) => checkLimits(tree, operations));
     },
     confirm: async (args) => {
       const { operations, dryRun } = parse(validate.BatchArgs, args);
@@ -346,6 +393,9 @@ export function batchTool(
         try {
           replanned = plan(now, operations);
         } catch (error) {
+          if (error instanceof ToolError && error.code === 'not_offered') {
+            throw error;
+          }
           throw new ToolError(
             'conflict',
             `the bookmarks changed while the backup was saved and nothing was changed: ${message(error)}`,
@@ -428,9 +478,13 @@ export function batchTool(
         let prepared: Prepared;
         try {
           prepared = await prepare(step, writes, real, ids, applied, diverged, before.firefox);
-          await outsideProtected(step, prepared, real, ids, await getPolicy(), writes);
+          await checkFolders(step, prepared, real, ids, await getPolicy(), writes);
         } catch (error) {
           fail(error);
+          // The folder limits refused it: access ended, as below.
+          if (error instanceof AccessDenied) {
+            break;
+          }
           await diverge();
           if (stopOnError) {
             break;

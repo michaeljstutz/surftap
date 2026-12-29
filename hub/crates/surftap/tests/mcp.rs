@@ -903,7 +903,10 @@ async fn get_capabilities_forwards_to_the_extension() {
                 "modules": ["bookmarks"],
                 "roots": [{"id": "1", "title": "Bar", "path": "/bar", "role": "bar", "readOnly": false}],
                 "warnings": [],
-                "access": {"settings": {"read": "prompt", "write": "prompt", "delete": "prompt"}},
+                "access": {
+                    "settings": {"read": "prompt", "write": "prompt", "delete": "prompt"},
+                    "folderLimits": {"write": ["12"]}
+                },
                 "futureField": true
             }
         }))
@@ -913,6 +916,7 @@ async fn get_capabilities_forwards_to_the_extension() {
     assert_eq!(result["instanceId"], extension_instance_id(), "{body}");
     assert_eq!(result["slug"], "mac-mini/brave/main");
     assert_eq!(result["displayName"], "Mac Mini");
+    assert_eq!(result["access"]["folderLimits"], json!({"write": ["12"]}));
     assert_eq!(result["modules"], json!(["bookmarks"]));
     assert_eq!(result["roots"][0]["path"], "/bar");
     assert!(result.get("futureField").is_none(), "{body}");
@@ -1625,6 +1629,7 @@ async fn list_targets_shows_the_reported_status() {
         &mut socket,
         json!({"type": "status", "pendingApprovals": 2, "access": {
             "settings": {"read": "prompt", "write": "prompt", "delete": "not_offered"},
+            "folderLimits": {"write": ["12"], "delete": [], "later": ["1"]},
             "pause": {}
         }}),
     )
@@ -1636,6 +1641,10 @@ async fn list_targets_shows_the_reported_status() {
             assert_eq!(target["pendingApprovals"], 2, "{body}");
             assert_eq!(target["access"]["settings"]["delete"], "not_offered");
             assert_eq!(target["access"]["pause"], json!({}));
+            assert_eq!(
+                target["access"]["folderLimits"],
+                json!({"write": ["12"], "delete": []})
+            );
             return;
         }
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;

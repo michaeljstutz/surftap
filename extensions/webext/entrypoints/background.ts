@@ -1,6 +1,5 @@
 import {
   AccessDenied,
-  describeAccess,
   importPolicy,
   loadAccess,
   lock,
@@ -8,6 +7,8 @@ import {
   resume,
   setCapability,
   setFolderProtected,
+  setLimited,
+  setLimitFolder,
   setRootOverride,
   resetRootOverrides,
   unlock,
@@ -19,7 +20,7 @@ import { Controller } from '../src/controller';
 import { deleteKeyPair, loadKeyPair, loadOrCreateKeyPair } from '../src/keys';
 import { collectMeta } from '../src/meta';
 import { Prompts, type PromptInfo } from '../src/prompts';
-import { browserDispatch } from '../src/tools';
+import { browserAccess, browserDispatch } from '../src/tools';
 import {
   getHub,
   getRepairNeeded,
@@ -100,7 +101,7 @@ export default defineBackground(() => {
     dispatch,
     status: async () => ({
       type: 'status',
-      access: describeAccess(await loadAccess(), Date.now()),
+      access: await browserAccess(),
       pendingApprovals: prompts.list().length,
     }),
     // The hub ends those calls itself; this only clears the cards.
@@ -142,6 +143,8 @@ export default defineBackground(() => {
       case 'resume':
         return resume().then(refresh);
       case 'set-capability':
+      case 'limit-capability':
+      case 'limit-folder':
       case 'protect-folder':
       case 'set-root-override':
       case 'reset-root-overrides':
@@ -156,13 +159,17 @@ export default defineBackground(() => {
         const saved =
           message.type === 'set-capability'
             ? setCapability(message.capability, message.setting)
-            : message.type === 'protect-folder'
-              ? setFolderProtected(message.id, message.protected)
-              : message.type === 'set-root-override'
-                ? setRootOverride(message.id, message.override)
-                : message.type === 'import-settings'
-                  ? importPolicy(message.policy, message.basis)
-                  : resetRootOverrides();
+            : message.type === 'limit-capability'
+              ? setLimited(message.capability, message.limited)
+              : message.type === 'limit-folder'
+                ? setLimitFolder(message.capability, message.id, message.on)
+                : message.type === 'protect-folder'
+                  ? setFolderProtected(message.id, message.protected)
+                  : message.type === 'set-root-override'
+                    ? setRootOverride(message.id, message.override)
+                    : message.type === 'import-settings'
+                      ? importPolicy(message.policy, message.basis)
+                      : resetRootOverrides();
         saved.then(
           () => {
             sendResponse(true);

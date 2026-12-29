@@ -229,7 +229,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Describe what a paired browser offers: its modules and how its bookmark roots map to paths such as /bar and /other, with warnings for duplicate or unknown roots. Never returns bookmark contents. `target` must be an exact `instanceId` from `surftap_list_targets`."
+        description = "Describe what a paired browser offers: its modules and how its bookmark roots map to paths such as /bar and /other, with warnings for duplicate or unknown roots, and its access settings. `access.folderLimits`, when present, lists the IDs of the only folders where write or delete is allowed; an empty list allows none. bookmarks_get shows where those folders are. Never returns bookmark contents. `target` must be an exact `instanceId` from `surftap_list_targets`."
     )]
     async fn surftap_get_capabilities(
         &self,
@@ -337,7 +337,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Create a bookmark in the folder `parentId`, or a folder when `url` is omitted, at `index` (the end by default). URLs must be http or https. Address folders by ID only; read tools give IDs and root IDs come from surftap_get_capabilities. Needs the browser's write access: the user may have to approve the call in the browser, in which case it waits up to 45 seconds and may fail with approval_pending; then follow that error's instructions and call surftap_await_approval."
+        description = "Create a bookmark in the folder `parentId`, or a folder when `url` is omitted, at `index` (the end by default). URLs must be http or https. Address folders by ID only; read tools give IDs and root IDs come from surftap_get_capabilities. If the browser's `access.folderLimits.write` is present, `parentId` must be one of its folders or inside one. Needs the browser's write access: the user may have to approve the call in the browser, in which case it waits up to 45 seconds and may fail with approval_pending; then follow that error's instructions and call surftap_await_approval."
     )]
     async fn bookmarks_create(
         &self,
@@ -355,7 +355,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Rename a bookmark or folder, or change a bookmark's http or https URL, by ID. Roots and managed bookmarks cannot be changed. The browser saves a backup of the whole tree on the hub first and returns its `backupId`; if the backup cannot be saved, nothing changes (code backup_failed). Needs the browser's write access, like bookmarks_create."
+        description = "Rename a bookmark or folder, or change a bookmark's http or https URL, by ID. Roots and managed bookmarks cannot be changed. The browser saves a backup of the whole tree on the hub first and returns its `backupId`; if the backup cannot be saved, nothing changes (code backup_failed). If the browser's `access.folderLimits.write` is present, the item must be inside one of its folders. Needs the browser's write access, like bookmarks_create."
     )]
     async fn bookmarks_update(
         &self,
@@ -373,7 +373,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Move a bookmark or folder, by ID, into the folder `parentId` and/or to `index`, its position counting from 0 once moved (the end by default). A folder cannot move into itself or a folder inside it; roots and managed bookmarks cannot move. Backups first like bookmarks_update. Needs the browser's write access, like bookmarks_create."
+        description = "Move a bookmark or folder, by ID, into the folder `parentId` and/or to `index`, its position counting from 0 once moved (the end by default). A folder cannot move into itself or a folder inside it; roots and managed bookmarks cannot move. If the browser's `access.folderLimits.write` is present, the item and the destination must both be inside its folders; if `access.folderLimits.delete` is, items cannot move into its folders from outside them. Backups first like bookmarks_update. Needs the browser's write access, like bookmarks_create."
     )]
     async fn bookmarks_move(
         &self,
@@ -391,7 +391,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Delete a bookmark or folder by ID and return it as it was. A folder that is not empty needs `recursive: true` (otherwise code not_empty, with its childCount). Roots and managed bookmarks cannot be deleted. Backups first like bookmarks_update, so the user can recover what was deleted; if the folder changed while the backup was saved, nothing is deleted (code conflict) and you should read it again. Needs the browser's delete access, which the user grants separately from write access."
+        description = "Delete a bookmark or folder by ID and return it as it was. A folder that is not empty needs `recursive: true` (otherwise code not_empty, with its childCount). Roots and managed bookmarks cannot be deleted. Backups first like bookmarks_update, so the user can recover what was deleted; if the folder changed while the backup was saved, nothing is deleted (code conflict) and you should read it again. If the browser's `access.folderLimits.delete` is present, the item must be inside one of its folders. Needs the browser's delete access, which the user grants separately from write access."
     )]
     async fn bookmarks_delete(
         &self,
@@ -409,7 +409,7 @@ impl McpServer {
     }
 
     #[tool(
-        description = "Run up to 5,000 create, update, move, and delete operations in order, with one approval and one backup. Each operation takes the same fields as its single tool plus `op`; a create may declare `ref` (such as `$daily`) and later operations can use it as an `id` or `parentId`, for example to create a folder and fill it. Every operation is checked against the tree as the earlier ones leave it before anything changes, so a batch that cannot run changes nothing. `dryRun: true` returns the planned changes with paths and needs only read access. Otherwise it needs write access for creates, updates, and moves and delete access for deletes, and saves a backup first unless it only creates. Unless it is a dry run, a batch of more than 200 operations, or whose deletes remove more than 50 items, always asks the user to approve and confirm it, even in an unlock window. With `stopOnError` (default true) it stops at the first failure; the result lists each operation's status, the IDs refs were given, and the `backupId` to restore from; if the nodes would make the result too large, later outcomes leave them out, so read those again."
+        description = "Run up to 5,000 create, update, move, and delete operations in order, with one approval and one backup. Each operation takes the same fields as its single tool plus `op`; a create may declare `ref` (such as `$daily`) and later operations can use it as an `id` or `parentId`, for example to create a folder and fill it. Every operation is checked against the tree as the earlier ones leave it before anything changes, so a batch that cannot run changes nothing; that includes one with any operation outside the browser's `access.folderLimits`. `dryRun: true` returns the planned changes with paths and needs only read access. Otherwise it needs write access for creates, updates, and moves and delete access for deletes, and saves a backup first unless it only creates. Unless it is a dry run, a batch of more than 200 operations, or whose deletes remove more than 50 items, always asks the user to approve and confirm it, even in an unlock window. With `stopOnError` (default true) it stops at the first failure; the result lists each operation's status, the IDs refs were given, and the `backupId` to restore from; if the nodes would make the result too large, later outcomes leave them out, so read those again."
     )]
     async fn bookmarks_batch(
         &self,

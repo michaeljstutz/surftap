@@ -106,6 +106,102 @@ describe('settings export', () => {
   });
 });
 
+describe('folder limits in a settings file', () => {
+  const nested = (): TreeNode[] => {
+    const tree = structuredClone(chromium);
+    const link = (node: TreeNode): void =>
+      node.children?.forEach((child) => {
+        child.parentId = node.id;
+        link(child);
+      });
+    link(tree[0]!);
+    return tree;
+  };
+  const bar = { role: 'bar' as const };
+  const work = { root: bar, path: ['Work'] };
+
+  it('are exported by path, keeping a limit whose folders are gone', () => {
+    const { file, omitted } = exportSettings(
+      policy({ folderLimits: { write: ['9', '1'], delete: ['gone'] } }),
+      nested(),
+    );
+    expect(omitted).toBe(1);
+    expect(file.folderLimits).toEqual({
+      write: [
+        { root: bar, path: [] },
+        { root: bar, path: ['Work', 'Clients'] },
+      ],
+      delete: [],
+    });
+    expect(parseSettings(JSON.stringify(file))).toEqual(file);
+    const plan = planImport(file, policy(), firefox);
+    expect(plan.policy.folderLimits).toEqual({ write: ['toolbar_____', 'ffClients'], delete: [] });
+    expect(plan.changes).toEqual([
+      {
+        text: 'Agents may write in only /bar, /bar/Work/Clients, was every folder',
+        loosens: false,
+      },
+      { text: 'Agents may delete in no folder, was every folder', loosens: false },
+    ]);
+  });
+
+  it('stay when the file does not mention them', () => {
+    const current = policy({ folderLimits: { write: ['6'], delete: ['9'] } });
+    expect(planImport(settings(), current, nested())).toMatchObject({
+      policy: { folderLimits: { write: ['6'], delete: ['9'] } },
+      changes: [],
+    });
+    const file = settings({ folderLimits: { delete: [] } });
+    expect(planImport(file, current, nested()).policy.folderLimits).toEqual({
+      write: ['6'],
+      delete: [],
+    });
+  });
+
+  it('allow nothing in place of a folder that is missing or has a namesake', () => {
+    const tree = top(
+      root('1', 'bookmarks-bar', [folder('a', 'Work'), folder('b', 'Work')]),
+      root('2', 'other'),
+    );
+    const missing = { root: { role: 'other' as const }, path: ['Inbox'] };
+    const file = settings({ folderLimits: { write: [work, missing] } });
+    const plan = planImport(file, policy(), tree);
+    expect(plan.policy.folderLimits).toEqual({ write: [] });
+    expect(plan.unmatched).toEqual([
+      'Folder to write in: /bar/Work',
+      'Folder to write in: /other/Inbox',
+    ]);
+  });
+
+  it.each([
+    ['wider', ['9'], true],
+    ['elsewhere', ['2'], true],
+    ['narrower', ['1'], false],
+    ['wider from a folder that is gone', ['gone'], true],
+  ])('are marked as more access when %s', (_, write, loosens) => {
+    const file = settings({ folderLimits: { write: [work] } });
+    const plan = planImport(file, policy({ folderLimits: { write } }), nested());
+    expect(plan.policy.folderLimits).toEqual({ write: ['6'] });
+    expect(plan.changes).toMatchObject([{ loosens }]);
+  });
+
+  it('are not a change when they are the same', () => {
+    const file = settings({ folderLimits: { write: [work] } });
+    const current = policy({ folderLimits: { write: ['6'] } });
+    expect(planImport(file, current, nested()).changes).toEqual([]);
+  });
+
+  it.each<[unknown, string]>([
+    [{ read: [] }, 'unknown field "read"'],
+    [{ write: null }, 'folderLimits.write'],
+    [{ write: [{ root: bar, path: 'Work' }] }, 'folderLimits.write[0].path'],
+    [{ write: Array.from({ length: 101 }, () => work) }, 'at most 100'],
+    [null, 'folderLimits'],
+  ])('are refused when malformed: %j', (folderLimits, message) => {
+    expect(() => parseSettings(JSON.stringify({ ...settings(), folderLimits }))).toThrow(message);
+  });
+});
+
 describe('settings file reading', () => {
   it.each<[string, unknown, string]>([
     ['another JSON file', { version: 1 }, 'not a SurfTap settings file'],

@@ -133,6 +133,22 @@ and backups taken before it still hold the folder in full. If the stored
 settings cannot be read, the browser offers no capability until they are
 saved again from the settings page.
 
+The same page can limit `write` and `delete` to chosen folders. The extension
+enforces this; the hub only passes the limit on to agents. A change outside is
+refused with `not_offered` before the user is asked, and the browser checks
+again after approval, once a backup is saved, and before each step of a batch,
+against the settings and folders as they are then. The same narrow window
+remains as for a delete, in which another change could slip in before the
+browser acts. Changes the hub admin starts get no exception. A chosen folder
+cannot itself be changed, a limit whose folders are gone allows nothing, and an
+item cannot be moved into a folder `delete` is limited to from outside, so write
+access cannot be used to delete more. Protected and hidden folders are cut out
+first, so choosing one allows nothing. Agents get folder IDs, not names,
+because `surftap_list_targets` and `surftap_get_capabilities` need no approval.
+A refusal can tell an agent, before any approval, whether an ID is inside the
+limit; IDs outside it, protected, and unknown get the same answer. An extension
+too old to know folder limits rejects settings that have one, and offers nothing.
+
 The same page can override how a top-level folder is read: give it a role,
 make it read-only, or hide it as if protected. An override never makes a
 folder writable without a role, nor managed bookmarks or a folder the
@@ -140,15 +156,16 @@ browser marks unmodifiable writable at all, and each one shows as a
 warning in the capabilities report.
 
 These settings can be exported to a file and imported from one, only on that
-page; the hub cannot start or see either. The file is not signed or
-encrypted, and it holds the titles of protected folders and the folders above
-them. Anyone could have written a file, so the page lists what it would
-change, and asks again before giving agents more access or skipping a
-protected folder or override it cannot match. An import never removes a
-protected folder, and never adds a capability to an open unlock window. The
-background worker saves it in one write, and only if the settings are still
-the ones the user reviewed. A file from a newer version, or with any field
-this version does not know, is refused whole.
+page; the hub cannot start or see either. The file is not signed or encrypted,
+and it holds the titles of protected folders, of folders `write` or `delete` is
+limited to, and of the folders above them. Anyone could have written a file, so
+the page lists what it would change, and asks again before giving agents more
+access or skipping a protected folder, override, or limit folder it cannot
+match. An import never removes a protected folder or lifts a folder limit, and
+never adds a capability to an open unlock window. The background worker saves
+it in one write, and only if the settings are still the ones the user reviewed.
+A file from a newer version, or with any field this version does not know, is
+refused whole.
 
 Changes go through the same gate: creating, renaming, and moving need the
 `write` capability and deleting needs `delete`, both prompting by default. A

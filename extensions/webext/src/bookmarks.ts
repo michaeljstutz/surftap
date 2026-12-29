@@ -1,12 +1,15 @@
 // One reading of the browser's bookmark tree, for the read tools and for
 // checking mutations before they run. Paths come from the roots report, so
 // agents never see browser-specific root IDs.
+import { AccessDenied } from './access';
 import { InvalidArgs, ToolError } from './errors';
+import { LIMITED, limitRefusal, type Reach } from './limits';
 import type {
   BookmarkKind,
   BookmarkNode,
   BookmarkRoot,
   DuplicateGroup,
+  FolderLimits,
   GetArgs,
   GetChildrenArgs,
   GetTreeArgs,
@@ -38,6 +41,8 @@ export interface TreeNode extends RootNode {
   /** Set by `protect` on a folder the user protected, and by `applyPolicy`
    * on a top-level folder the user hid. */
   protected?: true;
+  /** Set by `applyPolicy` on the browser's top-level node. */
+  folderLimits?: FolderLimits;
 }
 
 /**
@@ -76,12 +81,15 @@ export function protect(tree: TreeNode[], ids: readonly string[]): TreeNode[] {
  * The tree as the user's policy shows it to agents: protected folders
  * reduced to stand-ins, and each top-level folder carrying the user's
  * override, a hidden one emptied, untitled and marked `protected` like them.
+ * The top-level node carries the user's folder limits.
  */
 export function applyPolicy(
   tree: TreeNode[],
-  { protectedFolders = [], rootOverrides = [] }: Partial<PolicyConfig>,
+  { protectedFolders = [], rootOverrides = [], folderLimits }: Partial<PolicyConfig>,
 ): TreeNode[] {
-  const protectedTree = protect(tree, protectedFolders);
+  const protectedTree = protect(tree, protectedFolders).map((top) =>
+    folderLimits ? { ...top, folderLimits } : top,
+  );
   if (!rootOverrides.length) {
     return protectedTree;
   }
@@ -194,6 +202,7 @@ export class Bookmarks {
    * position; Chromium reads it as a position before the node is taken out.
    */
   readonly firefox: boolean;
+  private readonly limits: FolderLimits;
   private readonly entries = new Map<string, Entry>();
   /** Every entry below the browser's top-level node, in tree order. */
   private readonly ordered: Entry[] = [];
@@ -201,6 +210,7 @@ export class Bookmarks {
   constructor(tree: TreeNode[]) {
     this.roots = describeRoots(tree).roots;
     this.firefox = tree[0]?.type !== undefined;
+    this.limits = tree[0]?.folderLimits ?? {};
     const rootsById = new Map(this.roots.map((root) => [root.id, root]));
     const walk = (node: TreeNode, path: string, top: BookmarkRoot, root?: BookmarkRoot) => {
       const entry: Entry = { node, path, kind: kindOf(node), root, top };
@@ -300,6 +310,37 @@ export class Bookmarks {
     };
   }
 
+  /** Throws unless the user's folder limits allow a change to `id`, into
+   * `parentId`, or both. An ID agents cannot see is refused the same way as
+   * one outside, so the answer does not tell them apart. */
+  requireInLimits(op: Reach['op'], { id, parentId }: { id?: string; parentId?: string | null }) {
+    const refusal = limitRefusal(this.limits, {
+      op,
+      ...(id !== undefined && { from: this.chain(id).slice(1) }),
+      ...(parentId != null && { into: this.chain(parentId) }),
+    });
+    if (refusal !== undefined) {
+      throw new AccessDenied('not_offered', refusal);
+    }
+  }
+
+  /** The folder limits as agents may see them: without folders that are gone,
+   * protected, hidden, or read-only, which allow nothing. */
+  visibleLimits(): FolderLimits {
+    const usable = (id: string) => {
+      const entry = this.entries.get(id);
+      return entry?.kind === 'folder' && !entry.node.protected && !entry.top.readOnly;
+    };
+    const visible: FolderLimits = {};
+    for (const capability of LIMITED) {
+      const folders = this.limits[capability];
+      if (folders != null) {
+        visible[capability] = folders.filter(usable);
+      }
+    }
+    return visible;
+  }
+
   /** The node a mutation would change; roots and read-only nodes refuse. */
   changeable(id: string): BookmarkNode {
     const entry = this.entry(id);
@@ -315,6 +356,11 @@ export class Bookmarks {
     const entry = this.folder(folderId, null);
     this.requireWritable(entry);
     return this.toNode(entry, SHALLOW);
+  }
+
+  /** Whether agents can see a node with this ID. */
+  has(id: string): boolean {
+    return this.chain(id).length > 0;
   }
 
   /** The node with this ID. */
@@ -440,13 +486,22 @@ export class Bookmarks {
 
   /** Whether `id` is `ancestorId` or inside it. */
   within(id: string, ancestorId: string): boolean {
-    for (let entry = this.entries.get(id); entry;) {
-      if (entry.node.id === ancestorId) {
-        return true;
-      }
+    return this.chain(id).includes(ancestorId);
+  }
+
+  /** `id` and the folders it is in, innermost first; empty for an ID agents
+   * cannot see. */
+  private chain(id: string): string[] {
+    const ids: string[] = [];
+    let entry = this.entries.get(id);
+    if (entry?.node.protected) {
+      return ids;
+    }
+    while (entry) {
+      ids.push(entry.node.id);
       entry = entry.node.parentId == null ? undefined : this.entries.get(entry.node.parentId);
     }
-    return false;
+    return ids;
   }
 
   private entry(id: string): Entry {

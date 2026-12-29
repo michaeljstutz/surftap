@@ -70,6 +70,28 @@ pub struct PolicyConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(length(max = 50))]
     pub root_overrides: Vec<RootOverride>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_limits: Option<FolderLimits>,
+}
+
+/// IDs of the folders the user limits a capability to. A capability with no
+/// list is allowed in any folder; one with an empty list, in none. Items may
+/// be created in a listed folder and changed anywhere inside it, but the
+/// listed folder itself cannot be changed.
+// Strict only in the schema: an extension must refuse a stored limit it does
+// not know, while the hub tolerates new fields in a browser's report.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(deny_unknown_fields)]
+pub struct FolderLimits {
+    /// Where `write` is allowed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 100))]
+    pub write: Option<Vec<String>>,
+    /// Where `delete` is allowed. Items outside these folders cannot be
+    /// moved into them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(length(max = 100))]
+    pub delete: Option<Vec<String>>,
 }
 
 /// The user's change to one top-level folder. An override can take
@@ -96,6 +118,9 @@ pub struct RootOverride {
 #[serde(rename_all = "camelCase")]
 pub struct Access {
     pub settings: CapabilitySettings,
+    /// Leaves out folders that agents cannot see or change anyway.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_limits: Option<FolderLimits>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unlock: Option<Unlock>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

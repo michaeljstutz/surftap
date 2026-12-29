@@ -1,11 +1,12 @@
 // An in-memory browser bookmark tree and dispatcher for the mutation and
 // batch tool tests.
 import { vi } from 'vite-plus/test';
+import { AccessDenied } from '../access';
 import { applyPolicy, type TreeNode } from '../bookmarks';
 import type { ToolCall } from '../connection';
 import type { BookmarkWrites } from '../mutations';
 import type { Prompts } from '../prompts';
-import type { Capability, RootOverride, BackupData } from '../protocol';
+import type { BackupData, Capability, FolderLimits, RootOverride } from '../protocol';
 import { bundledTools, createDispatch } from '../tools';
 
 const chromiumTree = (): TreeNode => ({
@@ -137,6 +138,8 @@ export function setup({
   protectedIds = [] as string[],
   /** Likewise, the user's top-level folder overrides. */
   rootOverrides = [] as RootOverride[],
+  /** Likewise, the user's folder limits. */
+  folderLimits = undefined as FolderLimits | undefined,
 } = {}) {
   const browser = fakeBrowser(firefox);
   const { writes, getTree } = browser;
@@ -145,7 +148,7 @@ export function setup({
     if (++reads > readsAllowed) {
       throw new Error('the browser could not read bookmarks');
     }
-    return applyPolicy(await getTree(), { protectedFolders: protectedIds, rootOverrides });
+    return applyPolicy(await getTree(), await policy());
   };
   const saved: BackupData[] = [];
   const saveBackup = async (data: BackupData) => {
@@ -157,12 +160,21 @@ export function setup({
     return { backupId: `bak_${saved.length}`, folderCount: 0, bookmarkCount: 0 };
   };
   // Checks each capability with `access`, stopping at the first refusal.
-  const requireAccess = vi.fn(async (capabilities: readonly Capability[], approved?: boolean) => {
-    for (const capability of capabilities) {
-      await access(capability, approved);
-    }
+  const requireAccess = vi.fn(
+    async (capabilities: readonly Capability[], approved?: boolean, outside?: string) => {
+      if (outside !== undefined) {
+        throw new AccessDenied('not_offered', outside);
+      }
+      for (const capability of capabilities) {
+        await access(capability, approved);
+      }
+    },
+  );
+  const policy = async () => ({
+    protectedFolders: protectedIds,
+    rootOverrides,
+    ...(folderLimits && { folderLimits }),
   });
-  const policy = async () => ({ protectedFolders: protectedIds, rootOverrides });
   const dispatch = createDispatch(bundledTools(countedTree, writes, policy), {
     requireAccess,
     ...(prompts && { prompts }),

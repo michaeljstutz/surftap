@@ -17,6 +17,8 @@ const {
   resume,
   setCapability,
   setFolderProtected,
+  setLimited,
+  setLimitFolder,
   setRootOverride,
   resetRootOverrides,
   unlock,
@@ -265,6 +267,51 @@ describe('stored state', () => {
     }
     await expect(setFolderProtected('f100', true)).rejects.toThrow('at most 100');
     expect((await loadAccess()).policy.protectedFolders).toHaveLength(100);
+  });
+
+  it('limits a capability to folders, keeping the rest of the policy', async () => {
+    const limits = async () => (await loadAccess()).policy.folderLimits;
+    await setFolderProtected('10', true);
+    await expect(setLimitFolder('write', '5', true)).rejects.toThrow('not limited');
+    await setLimited('write', true);
+    expect(await limits()).toEqual({ write: [] });
+    await setLimitFolder('write', '5', true);
+    await setLimitFolder('write', '6', true);
+    await setLimited('write', true);
+    await setLimited('delete', true);
+    await setCapability('write', 'always');
+    expect((await loadAccess()).policy).toEqual({
+      version: 1,
+      capabilities: { read: 'prompt', write: 'always', delete: 'prompt' },
+      protectedFolders: ['10'],
+      folderLimits: { write: ['5', '6'], delete: [] },
+    });
+    // Taking out the last folder leaves none allowed, not all of them.
+    await setLimitFolder('write', '5', false);
+    await setLimitFolder('write', '6', false);
+    expect(await limits()).toEqual({ write: [], delete: [] });
+    for (let i = 0; i < 100; i++) {
+      await setLimitFolder('write', `f${i}`, true);
+    }
+    await expect(setLimitFolder('write', 'f100', true)).rejects.toThrow('folder limit');
+    await expect(setLimited('read' as 'write', true)).rejects.toThrow('folder limit');
+    await setLimited('write', false);
+    expect(await limits()).toEqual({ delete: [] });
+    await setLimited('delete', false);
+    expect((await loadAccess()).policy).not.toHaveProperty('folderLimits');
+  });
+
+  it('a call outside the folder limits is not offered, unless paused', async () => {
+    const outside = (approved = false) => requireAccess('write', () => NOW, approved, 'outside');
+    const refused = { code: 'not_offered', message: 'outside' };
+    await expect(outside()).rejects.toMatchObject(refused);
+    await expect(outside(true)).rejects.toMatchObject(refused);
+    await setCapability('write', 'silent');
+    await expect(outside()).rejects.toMatchObject(refused);
+    await setCapability('write', 'always');
+    await expect(outside()).rejects.toMatchObject(refused);
+    await pause('resume', NOW);
+    await expect(outside()).rejects.toMatchObject({ code: 'paused' });
   });
 
   it('overrides top-level folders, keeping the rest of the policy', async () => {

@@ -16,7 +16,7 @@ browser, which answers even while paused; the other two run on the hub.
 | Tool | Arguments | Returns |
 |---|---|---|
 | `surftap_list_targets` | `query` (optional): words matched against slugs, display names, aliases, machines, browsers, and profiles | The token's own access as `tokenAccess`; whether it is [limited to certain browsers](./agents.md#limit-a-token-to-certain-browsers) as `targetsLimited`; and the paired browsers it can use, with their online state and, for online ones, access settings; with `query`, ranked candidates and which field matched. It never picks one. |
-| `surftap_get_capabilities` | `target` | The browser's modules, its top-level folders and their paths (such as `/bar` and `/other`), warnings for duplicate, unknown, or overridden folders, and its access settings. Never bookmark contents. |
+| `surftap_get_capabilities` | `target` | The browser's modules, its top-level folders and their paths (such as `/bar` and `/other`), warnings for duplicate, unknown, or overridden folders, and its access settings, with the IDs of any folders `write` or `delete` is limited to. Never bookmark contents. |
 | `surftap_await_approval` | `requestId` from an `approval_pending` error | The original call's result under `result`, with the `tool` and browser it came from, after waiting up to 45 seconds more. Only the token that made the call can collect it, and only while it may use that browser. |
 
 ## Read tools
@@ -43,7 +43,8 @@ access; `bookmarks_delete` needs `delete`. Both the browser and the agent's
 cannot change, move, or delete a top-level folder itself (though one can be
 the `parentId` of a create or move unless it is read-only), touch items in
 read-only folders such as managed bookmarks, or use URLs other than `http`
-and `https`.
+and `https`. If the user [limits](./approvals.md#folder-limits) `write` or
+`delete` to folders, changes elsewhere are refused.
 
 | Tool | Arguments | Returns |
 |---|---|---|
