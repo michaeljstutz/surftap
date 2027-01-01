@@ -12,7 +12,7 @@ RUN --mount=type=cache,target=/build/hub/target \
     cargo build --release --locked --bin surftap \
     && cp target/release/surftap /usr/local/bin/surftap
 
-FROM debian:bookworm-slim@sha256:88200866dfff7ea7f5cbcb6ec7c8a701889efe6fe859fe64d6990e4b07ea4171 AS runtime
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
 # Debian point releases can retire exact package versions; keep the base image
 # digest-pinned and let security updates resolve from the current bookworm repo.
 # hadolint ignore=DL3008
